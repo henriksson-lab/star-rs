@@ -66,6 +66,8 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
         }
     }
 
+    // Upstream writes a BAM header into every temporary bin file; bam_cat
+    // keeps only the first one when concatenating (bamSortByCoordinate).
     let mut bgzf_bin = bamfunctions_l77_outbamwriteheader(
         &p.sam_header_sorted_coord,
         &genome.chr_name_all,
@@ -87,9 +89,12 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
             .unwrap_or(u64::MAX);
 
         loop {
-            let (record, bam_size, i_read) = current_records[it]
-                .take()
-                .expect("BAMbinSortUnmapped current record missing");
+            let Some((record, bam_size, i_read)) = current_records[it].take() else {
+                return Err(format!(
+                    "EXITING because of FATAL ERROR: malformed temporary bam file: {}",
+                    bam_in_file[it]
+                ));
+            };
             match crate::solo_bam_tags_add(&p.p_solo, &record[..bam_size as usize], i_read) {
                 Some(tagged) => bgzf_bin.extend_from_slice(&tagged),
                 None => bgzf_bin.extend_from_slice(&record[..bam_size as usize]),

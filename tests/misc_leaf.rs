@@ -361,9 +361,10 @@ fn parameters_input_parameters_scans_defaults_files_and_command_line() {
         p.command_line_full
             .contains("--outFileNamePrefix \"with space/\"")
     );
+    // C++ printValues: each vector value followed by three spaces
     assert!(
         p.command_line_full
-            .contains("--readFilesIn file_1.fq file_2.fq")
+            .contains("--readFilesIn file_1.fq   file_2.fq   ")
     );
     assert!(
         state
@@ -3671,7 +3672,9 @@ fn clipmate_clipchunk_records_cr4_clip_lengths_in_fastq_plus_lines() {
 
     clipmate_clipchunk_l7_clipmate_clipchunk(&mut clip_mate, &mut chunk, chunk_len).unwrap();
 
-    assert_eq!(chunk[plus1], 91);
+    // STAR's opal OV mode: the 25-base adapter matches the first 25 bases, so
+    // the clip length is 25 (the old 91 came from NW boundary conditions, F19)
+    assert_eq!(chunk[plus1], 25);
     assert_eq!(chunk[plus2], 0);
     let cr4 = clip_mate.cr4.as_ref().unwrap();
     assert_eq!(cr4.store_clip[0] as usize, plus1);
@@ -3805,6 +3808,7 @@ fn star_main_genome_generate_writes_index_and_removes_tmp() {
         version_genome: "test-version".to_string(),
         run_mode_in: vec!["genomeGenerate".to_string()],
         out_file_tmp: tmp.to_str().unwrap().to_string(),
+        out_file_tmp_created: true,
         limit_genome_generate_ram: 10_000,
         limit_sjdb_insert_nsj: 0,
         p_ge: ParametersGenome {
@@ -3882,6 +3886,7 @@ fn star_main_align_reads_with_injected_genome_finishes_and_closes_reads() {
         out_sam_type: vec!["None".to_string()],
         out_sam_mode: "None".to_string(),
         out_file_tmp: tmp.to_str().unwrap().to_string(),
+        out_file_tmp_created: true,
         out_tmp_keep: "None".to_string(),
         read_files_in: vec!["r1.fq".to_string()],
         read_in_open: vec![true],
@@ -6694,7 +6699,7 @@ fn read_align_chunk_constructor_wires_outputs_and_thread_files() {
 
     assert_eq!(chunk.i_thread, 4);
     assert_eq!(chunk.ra.i_read, 0);
-    assert_eq!(chunk.chunk_in, vec![vec![b'\n'; 5], vec![b'\n'; 5]]);
+    assert_eq!(chunk.chunk_in, vec![Vec::<u8>::new(), Vec::new()]);
     assert_eq!(chunk.read_in_stream_n, 2);
     assert_eq!(chunk.chunk_out_bam.len(), 90);
     assert!(chunk.chunk_out_bam_unsorted.is_some());
@@ -6903,6 +6908,7 @@ fn read_align_chunk_process_chunks_reads_fastq_chunks_and_finishes_outputs() {
         read_nends: 2,
         read_nmates: 2,
         chunk_in_size_bytes: 10_000,
+        read_map_number: u64::MAX,
         out_sam_bool: true,
         chunk_out_bam_size_bytes: 5,
         limit_out_sam_one_read_bytes: 3,
@@ -6991,6 +6997,8 @@ fn read_align_chunk_process_chunks_converts_paired_sam_to_fastq_shape() {
         read_nends: 2,
         read_nmates: 2,
         chunk_in_size_bytes: 10_000,
+        // -1 (parsed as u64::MAX) is STAR's default; 0 means "map no reads" (R5)
+        read_map_number: u64::MAX,
         out_sam_read_id: "Number".to_string(),
         read_files_index: 7,
         ..Default::default()
@@ -7945,7 +7953,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(disabled.wasp_type, -1);
     assert_eq!(ra.wasp_type, -1);
 
@@ -7965,7 +7974,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(no_variant_result.wasp_type, -1);
 
     let mut multi = ReadAlign {
@@ -7984,7 +7994,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(multi_result.wasp_type, 2);
 
     let mut n_base = ReadAlign {
@@ -8003,7 +8014,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(n_base_result.wasp_type, 3);
 }
 
@@ -8074,7 +8086,8 @@ fn read_align_wasp_map_generates_remap_requests_and_accepts_same_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 1);
     assert_eq!(ra.wasp_type, 1);
@@ -8145,7 +8158,8 @@ fn read_align_wasp_map_rejects_changed_remap_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 6);
     assert_eq!(ra.wasp_type, 6);
@@ -9337,7 +9351,7 @@ fn read_align_out_reads_unmapped_formats_fastx_mates_like_original() {
         2,
         2,
         &read_name_mates,
-        7,
+        b'Y' as i32,
         &read_name_extra,
         &[true, false],
         &read0,
@@ -9346,15 +9360,16 @@ fn read_align_out_reads_unmapped_formats_fastx_mates_like_original() {
         &mut out,
     );
 
-    assert_eq!(out[0], "@r/1 0:7: extra1 10\nACGT\n+\nIIII\n");
-    assert_eq!(out[1], "@r/2 1:7:  10\nTGCA\n+\nHHHH\n");
+    // readFilter is a char in STAR (R2)
+    assert_eq!(out[0], "@r/1 0:Y: extra1 10\nACGT\n+\nIIII\n");
+    assert_eq!(out[1], "@r/2 1:Y:  10\nTGCA\n+\nHHHH\n");
 
     readalign_outputalignments_l259_readalign_outreadsunmapped(
         "None",
         2,
         2,
         &read_name_mates,
-        7,
+        b'Y' as i32,
         &read_name_extra,
         &[true, false],
         &read0,
@@ -9362,7 +9377,7 @@ fn read_align_out_reads_unmapped_formats_fastx_mates_like_original() {
         &qual0,
         &mut out,
     );
-    assert_eq!(out[0], "@r/1 0:7: extra1 10\nACGT\n+\nIIII\n");
+    assert_eq!(out[0], "@r/1 0:Y: extra1 10\nACGT\n+\nIIII\n");
 }
 
 #[test]
@@ -9399,7 +9414,7 @@ fn read_align_out_filter_by_sjout_holds_unannotated_junction_reads() {
         &mut streams,
         &read_name_mates,
         77,
-        5,
+        b'N' as i32,
         3,
         &read_name_extra,
         &read0,
@@ -9414,8 +9429,9 @@ fn read_align_out_filter_by_sjout_holds_unannotated_junction_reads() {
     assert_eq!(unmap_type, -3);
     assert_eq!(stats.read_n, 11);
     assert_eq!(stats.read_bases, 90);
-    assert_eq!(streams[0], "@r/1 77 5 3 x1\nAAAA\n+\nIIII\n");
-    assert_eq!(streams[1], "@r/2 77 5 3\nCCCC\n+\nHHHH\n");
+    // readFilter is a char in STAR (R2)
+    assert_eq!(streams[0], "@r/1 77 N 3 x1\nAAAA\n+\nIIII\n");
+    assert_eq!(streams[1], "@r/2 77 N 3\nCCCC\n+\nHHHH\n");
 
     let mut early_unmap_type = 1;
     let mut early_pass = false;
@@ -9431,7 +9447,7 @@ fn read_align_out_filter_by_sjout_holds_unannotated_junction_reads() {
         &mut streams,
         &read_name_mates,
         77,
-        5,
+        b'N' as i32,
         3,
         &read_name_extra,
         &read0,
@@ -10138,7 +10154,8 @@ fn read_align_output_alignments_holds_unannotated_sj_for_stage_two() {
     assert_eq!(read_align.stats_ra.read_bases, 0);
     assert_eq!(chunk_out_sj.n, 0);
     assert_eq!(chunk_out_sj1.n, 1);
-    assert_eq!(held_fastq[0], "@held 42 78 0 RX:Z:1\nACGTGTA\n+\nIIIIIII\n");
+    // readFilter is a char in STAR (R2)
+    assert_eq!(held_fastq[0], "@held 42 N 0 RX:Z:1\nACGTGTA\n+\nIIIIIII\n");
     assert!(unmapped_fastx[0].is_empty());
     assert!(out_sam.is_empty());
 }
@@ -10847,7 +10864,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
 
     assert_eq!(tr_mult[0].haplo_type, 1);
@@ -10871,7 +10888,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
     assert_eq!(no_conversion.al_best, tr_mult[0]);
     assert_eq!(no_conversion.al_n, 0);
@@ -10979,10 +10996,10 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 100, 10, 0, 1, 0, 20, false, 0, 10, 3,
-    );
+    ).unwrap();
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 90, 5, 0, 1, 0, 5, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 2);
     assert_eq!(ra.wa[0][0][WA_R_START], 5);
     assert_eq!(ra.wa[0][1][WA_R_START], 20);
@@ -10990,7 +11007,7 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 102, 15, 0, 2, 0, 22, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 2);
     assert_eq!(ra.wa[0][1][WA_R_START], 22);
     assert_eq!(ra.wa[0][1][WA_LENGTH], 15);
@@ -10998,11 +11015,11 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 130, 3, 0, 1, 0, 60, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 3);
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 150, 7, 0, 1, 0, 80, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.wal_rec[0], 3);
     assert_eq!(ra.n_wa[0], 3);
     assert_eq!(ra.wa[0][0][WA_LENGTH], 5);
@@ -11031,7 +11048,7 @@ fn read_align_assign_align_to_window_prunes_all_anchor_overflow() {
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 20, 7, 0, 1, 0, 3, true, 0, 10, 2,
-    );
+    ).unwrap();
     assert_eq!(ra.map_marker, MARKER_TOO_MANY_ANCHORS_PER_WINDOW);
     assert_eq!(ra.n_w, 0);
     assert_eq!(ra.n_wa[0], 2);

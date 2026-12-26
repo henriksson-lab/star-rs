@@ -102,7 +102,7 @@ pub fn transcriptome_classifyalign_l8_aligntotranscript(
 #[doc = "Original `alignToTranscriptMinOverlap` at STAR/source/Transcriptome_classifyAlign.cpp:93. Args: aG: Transcript, trS1: uint, exSE1: uint32, exN1: uint16, minOverlapMinusOne: uint32"]
 pub fn transcriptome_classifyalign_l93_aligntotranscriptminoverlap(
     a_g: &crate::transcript::Transcript,
-    tr_s1: u32,
+    tr_s1: u64,
     ex_se1: &[u32],
     ex_n1: u16,
     min_overlap_minus_one: u32,
@@ -112,11 +112,26 @@ pub fn transcriptome_classifyalign_l93_aligntotranscriptminoverlap(
     let mut align_spans_exon_intr = false;
     let mut align_sj_concordant = true;
 
+    // Upstream does this block arithmetic in uint32 (wrapping); mirrored with
+    // wrapping u32 ops so that no debug-build overflow panics occur.
+    let mo = min_overlap_minus_one;
     let mut iab = 0_u64;
     while iab < a_g.n_exons {
-        let b_s = a_g.exons[iab as usize][EX_G] - tr_s1 as u64;
-        let ex1 = servicefuns_l192_binarysearch1(b_s as u32, ex_se1, 2 * ex_n1 as u32) / 2;
-        if ex1 == ex_n1 as u32 - 1 {
+        // STAR-DEVIATION: upstream does not check that the block starts at or
+        // after the transcript start (mates protruding left wrap around) or
+        // inside the transcript's exon range; binarySearch1 then returns -1
+        // and exSE1[2*0x7FFFFFFF+1] is a wild read. Such an align cannot be
+        // consistent with this transcript: return -1.
+        if a_g.exons[iab as usize][EX_G] < tr_s1 {
+            return -1;
+        }
+        let b_s = (a_g.exons[iab as usize][EX_G] - tr_s1) as u32;
+        let ex1_raw = servicefuns_l192_binarysearch1(b_s, ex_se1, 2 * ex_n1 as u32);
+        if ex1_raw == u32::MAX || ex1_raw / 2 >= ex_n1 as u32 {
+            return -1;
+        }
+        let ex1 = ex1_raw / 2;
+        if ex1 as u16 == ex_n1.wrapping_sub(1) {
             align_exonic = true;
             break;
         }
@@ -128,34 +143,37 @@ pub fn transcriptome_classifyalign_l93_aligntotranscriptminoverlap(
             iab += 1;
         }
 
-        let b_e = a_g.exons[iab as usize][EX_G] - tr_s1 as u64 + a_g.exons[iab as usize][EX_L] - 1;
-        if b_e - b_s < min_overlap_minus_one as u64 {
+        let b_e = (a_g.exons[iab as usize][EX_G]
+            .wrapping_sub(tr_s1)
+            .wrapping_add(a_g.exons[iab as usize][EX_L])
+            .wrapping_sub(1)) as u32;
+        if b_e.wrapping_sub(b_s) < mo {
             iab += 1;
             continue;
         }
 
-        let e_e = ex_se1[2 * ex1 as usize + 1] as u64;
-        let en_s = ex_se1[2 * ex1 as usize + 2] as u64;
-        let en_e = ex_se1[2 * ex1 as usize + 3] as u64;
+        let e_e = ex_se1[2 * ex1 as usize + 1];
+        let en_s = ex_se1[2 * ex1 as usize + 2];
+        let en_e = ex_se1[2 * ex1 as usize + 3];
 
-        if b_s + min_overlap_minus_one as u64 <= e_e {
-            if b_e <= e_e + min_overlap_minus_one as u64 {
+        if b_s.wrapping_add(mo) <= e_e {
+            if b_e <= e_e.wrapping_add(mo) {
                 align_exonic = true;
             } else {
                 align_spans_exon_intr = true;
             }
-        } else if b_s + (min_overlap_minus_one as u64) < en_s {
-            if b_e >= en_s + min_overlap_minus_one as u64 {
+        } else if b_s.wrapping_add(mo) < en_s {
+            if b_e >= en_s.wrapping_add(mo) {
                 align_spans_exon_intr = true;
-            } else if b_e > e_e + min_overlap_minus_one as u64 {
-                if en_s - e_e > 1_000_000 {
+            } else if b_e > e_e.wrapping_add(mo) {
+                if en_s.wrapping_sub(e_e) > 1_000_000 {
                     return -1;
                 }
                 align_intronic = true;
             }
-        } else if b_e > en_e + min_overlap_minus_one as u64 {
+        } else if b_e > en_e.wrapping_add(mo) {
             align_spans_exon_intr = true;
-        } else if b_e >= en_s + min_overlap_minus_one as u64 {
+        } else if b_e >= en_s.wrapping_add(mo) {
             align_exonic = true;
         }
 
@@ -215,7 +233,7 @@ pub fn transcriptome_classifyalign_l177_transcriptome_classifyalign(
 
     for (iag, a_g) in align_g.iter().enumerate() {
         let mut tr1 = servicefuns_l239_binarysearch1a(
-            a_g.exons[0][EX_G] as u32,
+            a_g.exons[0][EX_G],
             &transcriptome.tr_s,
             transcriptome.n_tr as i32,
         );
@@ -236,10 +254,10 @@ pub fn transcriptome_classifyalign_l177_transcriptome_classifyalign(
             } else {
                 1 - a_g.str_
             };
-            if a_g_end > transcriptome.tr_e[tr] as u64
+            if a_g_end > transcriptome.tr_e[tr]
                 || (p_solo.strand >= 0 && tr_stranded != p_solo.strand as u64)
             {
-                if !((transcriptome.tr_e_max[tr] as u64) >= a_g_end && tr1 > 0) {
+                if !(transcriptome.tr_e_max[tr] >= a_g_end && tr1 > 0) {
                     break;
                 }
                 continue;
@@ -249,7 +267,7 @@ pub fn transcriptome_classifyalign_l177_transcriptome_classifyalign(
             let mut dist_tr_ends = [0_u32; 2];
             let mut a_status = transcriptome_classifyalign_l8_aligntotranscript(
                 a_g,
-                transcriptome.tr_s[tr] as u64,
+                transcriptome.tr_s[tr],
                 transcriptome.tr_ex_n[tr],
                 &transcriptome.ex_se[2 * ex_i..],
                 &transcriptome.ex_len_cum[ex_i..],
@@ -307,7 +325,7 @@ pub fn transcriptome_classifyalign_l177_transcriptome_classifyalign(
                 }
             }
 
-            if !((transcriptome.tr_e_max[tr] as u64) >= a_g_end && tr1 > 0) {
+            if !(transcriptome.tr_e_max[tr] >= a_g_end && tr1 > 0) {
                 break;
             }
         }

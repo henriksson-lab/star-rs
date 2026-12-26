@@ -70,12 +70,54 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
     n_tr_out: u64,
     i_tr_out: u64,
     tr_chr_start: u64,
+    mate_chr: u64,
+    mate_start: u64,
+    mate_strand: i8,
+    align_type: i32,
+    mate_map: Option<[bool; 2]>,
+    out_sam_attr_order: &[i32],
+) -> Result<crate::quantifications::AlignBamResult, String> {
+    readalign_alignbam_with_annot(
+        read_align,
+        p,
+        gen_out,
+        tr_out,
+        n_tr_out,
+        i_tr_out,
+        tr_chr_start,
+        mate_chr,
+        mate_start,
+        mate_strand,
+        align_type,
+        mate_map,
+        out_sam_attr_order,
+        None,
+    )
+}
+
+/// Read annotation context for alignBAM: `ReadAlign::readAnnot` and `chunkTr`
+/// (needed for the GX/GN/gx/gn/sF attributes).
+pub type AlignBamAnnot<'a> = (
+    &'a crate::read_annotations::ReadAnnotations,
+    &'a crate::transcriptome::Transcriptome,
+);
+
+#[doc = "`ReadAlign::alignBAM` (ReadAlign_alignBAM.cpp:47) with the read annotation context used by the solo gene attributes."]
+pub fn readalign_alignbam_with_annot(
+    read_align: &mut crate::read_align::ReadAlign,
+    p: &crate::parameters_chimeric::Parameters,
+    gen_out: &crate::genome::Genome,
+    tr_out: &crate::transcript::Transcript,
+    n_tr_out: u64,
+    i_tr_out: u64,
+    tr_chr_start: u64,
     mut mate_chr: u64,
     mut mate_start: u64,
     mut mate_strand: i8,
     align_type: i32,
     mate_map: Option<[bool; 2]>,
     out_sam_attr_order: &[i32],
+    annot: Option<AlignBamAnnot<'_>>,
 ) -> Result<crate::quantifications::AlignBamResult, String> {
     if p.out_sam_mode == "None" {
         return Ok(crate::quantifications::AlignBamResult::default());
@@ -86,6 +128,9 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
     let flag_paired = p.read_nmates == 2;
     let mut n_mates = 1_u64;
     if align_type < 0 {
+        // C++ leaves the loop counter at nExons-1 when no mate gap is found
+        // (single-mate alignment): the first "mate" spans all exons.
+        i_ex_mate = tr_out.n_exons.saturating_sub(1);
         for ii in 0..tr_out.n_exons.saturating_sub(1) {
             if tr_out
                 .canon_sj
@@ -126,6 +171,54 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
         );
     }
 
+    let empty_annot_feature = crate::read_annotations::ReadAnnotFeature::default();
+    let sam_annot_feature = annot
+        .and_then(|(ra, _)| {
+            usize::try_from(p.p_solo.sam_attr_feature)
+                .ok()
+                .and_then(|i| ra.annot_features.get(i))
+        })
+        .unwrap_or(&empty_annot_feature);
+    let empty_f_align = std::collections::BTreeSet::<u32>::new();
+    let f_align_itr = sam_annot_feature
+        .f_align
+        .get(i_tr_out as usize)
+        .unwrap_or(&empty_f_align);
+    let mut gxgn_gene: i64 = -1;
+    if (p.out_sam_attr_present.gx || p.out_sam_attr_present.gn)
+        && sam_annot_feature.f_set.len() == 1
+        && f_align_itr.len() == 1
+    {
+        // iTrOut < fAlign.size() is implied by the .get() above
+        gxgn_gene = *f_align_itr.iter().next().unwrap() as i64;
+    }
+    let gene_field = |gene: i64, names_of: fn(&crate::transcriptome::Transcriptome) -> &Vec<String>| -> Vec<u8> {
+        if gene < 0 {
+            return b"-".to_vec();
+        }
+        annot
+            .and_then(|(_, tr)| names_of(tr).get(gene as usize))
+            .map(|s| s.as_bytes().to_vec())
+            .unwrap_or_else(|| b"-".to_vec())
+    };
+    let gene_list = |names_of: fn(&crate::transcriptome::Transcriptome) -> &Vec<String>| -> Vec<u8> {
+        let mut out = Vec::new();
+        if let Some((_, tr)) = annot {
+            for &gg in f_align_itr {
+                if let Some(name) = names_of(tr).get(gg as usize) {
+                    out.extend_from_slice(name.as_bytes());
+                }
+                out.push(b';');
+            }
+        }
+        if out.is_empty() {
+            b"-".to_vec()
+        } else {
+            out.pop();
+            out
+        }
+    };
+
     let mate_count = if align_type < 0 {
         n_mates
     } else {
@@ -146,8 +239,7 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
         let str_: u64;
         let mut packed_cigar: Vec<u32> = Vec::new();
         let mut mapq = 0_i32;
-        let mut attr_out_array = vec![0_u8; 131_072];
-        let mut attr_n = 0_usize;
+        let mut attr_out: Vec<u8> = Vec::with_capacity(256);
         let mut trim_l1 = 0_u64;
         let mut trim_r1 = 0_u64;
         let mut sam_flag: u16;
@@ -164,7 +256,13 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                         sam_flag |= 0x20;
                     }
                     mate_chr = tr_out.chr;
-                    mate_start = tr_out.exons[0][EX_G] - tr_chr_start;
+                    // C++: trChrStart=genOut.chrStart[mateChr]
+                    let mate_chr_start = gen_out
+                        .chr_start
+                        .get(mate_chr as usize)
+                        .copied()
+                        .unwrap_or(tr_chr_start);
+                    mate_start = tr_out.exons[0][EX_G].wrapping_sub(mate_chr_start);
                     mate_strand = if tr_out.str_ == (1 - imate) as u64 {
                         0
                     } else {
@@ -183,88 +281,38 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
             mate = imate as u64;
             str_ = mate;
 
-            attr_n += bamfunctions_l106_bamattrarraywrite(0, b"NH", &mut attr_out_array[attr_n..])
-                as usize;
-            attr_n += bamfunctions_l106_bamattrarraywrite(0, b"HI", &mut attr_out_array[attr_n..])
-                as usize;
-            attr_n += bamfunctions_l106_bamattrarraywrite(
-                tr_out.max_score,
-                b"AS",
-                &mut attr_out_array[attr_n..],
-            ) as usize;
-            attr_n += bamfunctions_l106_bamattrarraywrite(
-                tr_out.n_mm as i32,
-                b"nM",
-                &mut attr_out_array[attr_n..],
-            ) as usize;
-            attr_n += bamfunctions_l118_bamattrarraywrite(
-                (align_type as u32).to_string().as_bytes()[0],
-                b"uT",
-                &mut attr_out_array[attr_n..],
-            ) as usize;
+            bam_attr_push_int(&mut attr_out, (0) as i64, b"NH")?;
+            bam_attr_push_int(&mut attr_out, (0) as i64, b"HI")?;
+            bam_attr_push_int(&mut attr_out, (tr_out.max_score) as i64, b"AS")?;
+            bam_attr_push_int(&mut attr_out, (tr_out.n_mm) as i64, b"nM")?;
+            bam_attr_push_char(&mut attr_out, (align_type as u32).to_string().as_bytes()[0], b"uT");
 
             if p.out_sam_attr_present.rg && !p.out_sam_attr_rg.is_empty() {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &p.out_sam_attr_rg[read_align.read_files_index as usize],
-                    b"RG",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&p.out_sam_attr_rg[read_align.read_files_index as usize]).as_bytes(), b"RG");
             }
             if p.out_sam_attr_present.cr {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.cb_seq,
-                    b"CR",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.cb_seq).as_bytes(), b"CR");
             }
             if p.out_sam_attr_present.cy {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.cb_qual,
-                    b"CY",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.cb_qual).as_bytes(), b"CY");
             }
             if p.out_sam_attr_present.cb && !read_bar.cb_seq_corrected.is_empty() {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.cb_seq_corrected,
-                    b"CB",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.cb_seq_corrected).as_bytes(), b"CB");
             }
             if p.out_sam_attr_present.ur {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.umi_seq,
-                    b"UR",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.umi_seq).as_bytes(), b"UR");
             }
             if p.out_sam_attr_present.uy {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.umi_qual,
-                    b"UY",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.umi_qual).as_bytes(), b"UY");
             }
             if p.out_sam_attr_present.s_m {
-                attr_n += bamfunctions_l106_bamattrarraywrite(
-                    read_bar.cb_match,
-                    b"sM",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_i32(&mut attr_out, read_bar.cb_match, b"sM");
             }
             if p.out_sam_attr_present.s_s {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.b_seq,
-                    b"sS",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.b_seq).as_bytes(), b"sS");
             }
             if p.out_sam_attr_present.s_q {
-                attr_n += bamfunctions_l124_bamattrarraywrite(
-                    &read_bar.b_qual,
-                    b"sQ",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_str(&mut attr_out, (&read_bar.b_qual).as_bytes(), b"sQ");
             }
             if p.out_sam_attr_present.c_n {
                 let clip = if read_align.clip_mates.len() > imate {
@@ -275,11 +323,7 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                 } else {
                     vec![0, 0]
                 };
-                attr_n += bamfunctions_l138_bamattrarraywrite(
-                    &clip,
-                    b"cN",
-                    &mut attr_out_array[attr_n..],
-                ) as usize;
+                bam_attr_push_bi(&mut attr_out, &clip, b"cN");
             }
         } else {
             sam_flag = if flag_paired { 0x0001 } else { 0 };
@@ -431,60 +475,28 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
             for attr in out_sam_attr_order {
                 match *attr {
                     ATTR_NH => {
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            n_tr_out as i32,
-                            b"NH",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_int(&mut attr_out, (n_tr_out) as i64, b"NH")?
                     }
                     ATTR_HI => {
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            (i_tr_out + p.out_sam_attr_ih_start as u64) as i32,
-                            b"HI",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_int(&mut attr_out, ((i_tr_out + p.out_sam_attr_ih_start as u64)) as i64, b"HI")?
                     }
                     ATTR_AS => {
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            tr_out.max_score,
-                            b"AS",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_int(&mut attr_out, (tr_out.max_score) as i64, b"AS")?
                     }
                     ATTR_NM_LOWER => {
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            tr_out.n_mm as i32,
-                            b"nM",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_int(&mut attr_out, (tr_out.n_mm) as i64, b"nM")?
                     }
                     ATTR_JM => {
-                        attr_n += bamfunctions_l130_bamattrarraywrite(
-                            &sj_motif,
-                            b"jM",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_bc(&mut attr_out, &sj_motif, b"jM")
                     }
                     ATTR_JI => {
-                        attr_n += bamfunctions_l138_bamattrarraywrite(
-                            &sj_intron,
-                            b"jI",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_bi(&mut attr_out, &sj_intron, b"jI")
                     }
                     ATTR_XS => {
                         if tr_out.sj_motif_strand == 1 {
-                            attr_n += bamfunctions_l118_bamattrarraywrite(
-                                b'+',
-                                b"XS",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_char(&mut attr_out, b'+', b"XS");
                         } else if tr_out.sj_motif_strand == 2 {
-                            attr_n += bamfunctions_l118_bamattrarraywrite(
-                                b'-',
-                                b"XS",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_char(&mut attr_out, b'-', b"XS");
                         }
                     }
                     ATTR_NM => {
@@ -495,11 +507,7 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                             tag_nm = Some(nm);
                             tag_md = md;
                         }
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            tag_nm.unwrap() as i32,
-                            b"NM",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_int(&mut attr_out, (tag_nm.unwrap()) as i64, b"NM")?;
                     }
                     ATTR_MD => {
                         if tag_md.is_empty() {
@@ -509,18 +517,10 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                             tag_nm = Some(nm);
                             tag_md = md;
                         }
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &tag_md,
-                            b"MD",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&tag_md).as_bytes(), b"MD");
                     }
                     ATTR_RG => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &p.out_sam_attr_rg[read_align.read_files_index as usize],
-                            b"RG",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize
+                        bam_attr_push_str(&mut attr_out, (&p.out_sam_attr_rg[read_align.read_files_index as usize]).as_bytes(), b"RG")
                     }
                     ATTR_RB => {
                         let mut rb = Vec::new();
@@ -537,118 +537,104 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                                     + ex[EX_L] as u64) as i32,
                             );
                         }
-                        attr_n += bamfunctions_l138_bamattrarraywrite(
-                            &rb,
-                            b"rB",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_bi(&mut attr_out, &rb, b"rB");
                     }
                     ATTR_VG => {
                         if !tr_out.var_gen_coord.is_empty() {
                             let v: Vec<i32> =
                                 tr_out.var_gen_coord.iter().map(|&x| x as i32).collect();
-                            attr_n += bamfunctions_l138_bamattrarraywrite(
-                                &v,
-                                b"vG",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_bi(&mut attr_out, &v, b"vG");
                         }
                     }
                     ATTR_VA => {
                         if !tr_out.var_allele.is_empty() {
-                            attr_n += bamfunctions_l130_bamattrarraywrite(
-                                &tr_out.var_allele,
-                                b"vA",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_bc(&mut attr_out, &tr_out.var_allele, b"vA");
                         }
                     }
                     ATTR_VW => {
                         if read_align.wasp_type != -1 {
-                            attr_n += bamfunctions_l106_bamattrarraywrite(
-                                read_align.wasp_type,
-                                b"vW",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_i32(&mut attr_out, read_align.wasp_type, b"vW");
                         }
                     }
                     ATTR_CH => {
                         if align_type <= -10 {
-                            attr_n += bamfunctions_l118_bamattrarraywrite(
-                                b'1',
-                                b"ch",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_char(&mut attr_out, b'1', b"ch");
                         }
                     }
                     ATTR_MC => {
                         if n_mates > 1 {
-                            attr_n += bamfunctions_l124_bamattrarraywrite(
-                                &read_align.mates_cigar[1 - imate],
-                                b"MC",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_str(&mut attr_out, (&read_align.mates_cigar[1 - imate]).as_bytes(), b"MC");
                         }
                     }
                     ATTR_CR => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.cb_seq,
-                            b"CR",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.cb_seq).as_bytes(), b"CR");
                     }
                     ATTR_CY => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.cb_qual,
-                            b"CY",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.cb_qual).as_bytes(), b"CY");
                     }
                     ATTR_UR => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.umi_seq,
-                            b"UR",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.umi_seq).as_bytes(), b"UR");
                     }
                     ATTR_UY => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.umi_qual,
-                            b"UY",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.umi_qual).as_bytes(), b"UY");
                     }
                     ATTR_SM => {
-                        attr_n += bamfunctions_l106_bamattrarraywrite(
-                            read_bar.cb_match,
-                            b"sM",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_i32(&mut attr_out, read_bar.cb_match, b"sM");
                     }
                     ATTR_SS => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.b_seq,
-                            b"sS",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.b_seq).as_bytes(), b"sS");
                     }
                     ATTR_SQ => {
-                        attr_n += bamfunctions_l124_bamattrarraywrite(
-                            &read_bar.b_qual,
-                            b"sQ",
-                            &mut attr_out_array[attr_n..],
-                        ) as usize;
+                        bam_attr_push_str(&mut attr_out, (&read_bar.b_qual).as_bytes(), b"sQ");
                     }
                     ATTR_CB => {
                         if !read_bar.cb_seq_corrected.is_empty() {
-                            attr_n += bamfunctions_l124_bamattrarraywrite(
-                                &read_bar.cb_seq_corrected,
-                                b"CB",
-                                &mut attr_out_array[attr_n..],
-                            ) as usize;
+                            bam_attr_push_str(&mut attr_out, (&read_bar.cb_seq_corrected).as_bytes(), b"CB");
                         }
                     }
-                    ATTR_UB | ATTR_GX | ATTR_GN => {}
+                    ATTR_CN => {
+                        // C++ indexes clipMates by imate here (not Mate)
+                        let clip = if read_align.clip_mates.len() > imate {
+                            vec![
+                                read_align.clip_mates[imate][0].clipped_n as i32,
+                                read_align.clip_mates[imate][1].clipped_n as i32,
+                            ]
+                        } else {
+                            vec![0, 0]
+                        };
+                        bam_attr_push_bi(&mut attr_out, &clip, b"cN");
+                    }
+                    ATTR_HA => {
+                        if gen_out.p_ge.transform.type_ == 2 {
+                            bam_attr_push_i32(&mut attr_out, tr_out.haplo_type as i32, b"ha");
+                        }
+                    }
+                    ATTR_GX => {
+                        let genes = gene_field(gxgn_gene, |tr| &tr.ge_id);
+                        bam_attr_push_str(&mut attr_out, &genes, b"GX");
+                    }
+                    ATTR_GN => {
+                        let genes = gene_field(gxgn_gene, |tr| &tr.ge_name);
+                        bam_attr_push_str(&mut attr_out, &genes, b"GN");
+                    }
+                    ATTR_GX_LOWER => {
+                        let genes = gene_list(|tr| &tr.ge_id);
+                        bam_attr_push_str(&mut attr_out, &genes, b"gx");
+                    }
+                    ATTR_GN_LOWER => {
+                        let genes = gene_list(|tr| &tr.ge_name);
+                        bam_attr_push_str(&mut attr_out, &genes, b"gn");
+                    }
+                    ATTR_SF => {
+                        let ov_type = sam_annot_feature.ov_type as i32;
+                        let mut sf = [ov_type, sam_annot_feature.f_set.len() as i32];
+                        if (ov_type == 1 || ov_type == 3 || ov_type == 5) && f_align_itr.is_empty()
+                        {
+                            sf = [-1, -1];
+                        }
+                        bam_attr_push_bi(&mut attr_out, &sf, b"sF");
+                    }
+                    ATTR_UB => {}
                     _ => {
                         return Err(format!(
                             "EXITING because of FATAL BUG: unknown/unimplemented SAM/BAM atrribute (tag): {}\nSOLUTION: please make sure that SAM attributes in --outSAMattributes are compatible with the --outSAMtype option\n",
@@ -666,12 +652,12 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                 .get(mate as usize)
                 .map(String::as_str)
                 .unwrap_or("");
-            attr_n += bamfunctions_l147_bamattrarraywritesamtags(
+            bam_attr_push_sam_tags(
+                &mut attr_out,
                 extra,
-                &mut attr_out_array[attr_n..],
                 p.read_files_sam_attr_keep_all,
                 &keep,
-            )? as usize;
+            )?;
         }
 
         let read0 = read_align
@@ -725,6 +711,14 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
             core[2] = u32::MAX;
         }
         let read_name_len = read_align.read_name.len() as u32;
+        if read_name_len > 255 {
+            // STAR-DEVIATION: upstream ORs strlen(readName) into the 8-bit
+            // l_read_name field, corrupting MAPQ/bin (invalid BAM).
+            return Err(format!(
+                "EXITING because of fatal ERROR: read name is too long for BAM output (maximum 254 characters): {}\nSOLUTION: shorten the read names, or use SAM output\n",
+                read_align.read_name.get(1..).unwrap_or("")
+            ));
+        }
         if align_type < 0 {
             let beg = (tr_out.exons[i_ex1 as usize][EX_G] - tr_chr_start) as u32;
             let end = (tr_out.exons[i_ex2 as usize][EX_G] + tr_out.exons[i_ex2 as usize][EX_L]
@@ -791,7 +785,7 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
         } else {
             rec.extend(std::iter::repeat_n(0xFF, seq_mate_length as usize));
         }
-        rec.extend_from_slice(&attr_out_array[..attr_n]);
+        rec.extend_from_slice(&attr_out);
         let block_size = (rec.len() - 4) as u32;
         rec[0..4].copy_from_slice(&block_size.to_ne_bytes());
 

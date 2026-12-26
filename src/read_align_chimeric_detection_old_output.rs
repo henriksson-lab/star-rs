@@ -85,9 +85,9 @@ pub fn readalign_chimericdetectionoldoutput_l5_readalign_chimericdetectionoldout
     if p.p_ch.out_sam_old {
         result.chim_n = 2;
         let tr0_paired = tr_chim[0].exons[0][EX_IFRAG]
-            != tr_chim[0].exons[tr_chim[0].n_exons as usize - 1][EX_IFRAG];
+            != tr_chim[0].exons[(tr_chim[0].n_exons as usize).saturating_sub(1)][EX_IFRAG];
         let tr1_paired = tr_chim[1].exons[0][EX_IFRAG]
-            != tr_chim[1].exons[tr_chim[1].n_exons as usize - 1][EX_IFRAG];
+            != tr_chim[1].exons[(tr_chim[1].n_exons as usize).saturating_sub(1)][EX_IFRAG];
         if tr0_paired {
             tr_chim[0].primary_flag = true;
             tr_chim[1].primary_flag = false;
@@ -112,7 +112,8 @@ pub fn readalign_chimericdetectionoldoutput_l5_readalign_chimericdetectionoldout
                 let other = 1 - i_tr;
                 let mut iex = 0usize;
                 if tr_chim[other].exons[0][EX_IFRAG]
-                    != tr_chim[other].exons[tr_chim[other].n_exons as usize - 1][EX_IFRAG]
+                    != tr_chim[other].exons[(tr_chim[other].n_exons as usize).saturating_sub(1)]
+                        [EX_IFRAG]
                 {
                     while iex < tr_chim[other].n_exons as usize {
                         if tr_chim[other].exons[iex][EX_IFRAG] != tr_chim[i_tr].exons[0][EX_IFRAG] {
@@ -167,22 +168,30 @@ pub fn readalign_chimericdetectionoldoutput_l5_readalign_chimericdetectionoldout
         result.chim_junction.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             map_gen.chr_name[tr_chim[0].chr as usize],
-            chim_j0 as u64 - map_gen.chr_start[tr_chim[0].chr as usize] + 1,
+            (chim_j0 as u64)
+                .wrapping_sub(map_gen.chr_start[tr_chim[0].chr as usize])
+                .wrapping_add(1),
             if tr_chim[0].str_ == 0 { "+" } else { "-" },
             map_gen.chr_name[tr_chim[1].chr as usize],
-            chim_j1 as u64 - map_gen.chr_start[tr_chim[1].chr as usize] + 1,
+            (chim_j1 as u64)
+                .wrapping_sub(map_gen.chr_start[tr_chim[1].chr as usize])
+                .wrapping_add(1),
             if tr_chim[1].str_ == 0 { "+" } else { "-" },
             chim_motif,
             chim_repeat0,
             chim_repeat1,
             read_align.read_name.get(1..).unwrap_or(""),
-            tr_chim[0].exons[0][EX_G] as u64 - map_gen.chr_start[tr_chim[0].chr as usize] + 1,
+            (tr_chim[0].exons[0][EX_G] as u64)
+                .wrapping_sub(map_gen.chr_start[tr_chim[0].chr as usize])
+                .wrapping_add(1),
             readalign_outputtranscriptcigarp_l4_readalign_outputtranscriptcigarp(
                 read_align,
                 &tr_chim[0],
                 read_files_in_n,
             ),
-            tr_chim[1].exons[0][EX_G] as u64 - map_gen.chr_start[tr_chim[1].chr as usize] + 1,
+            (tr_chim[1].exons[0][EX_G] as u64)
+                .wrapping_sub(map_gen.chr_start[tr_chim[1].chr as usize])
+                .wrapping_add(1),
             readalign_outputtranscriptcigarp_l4_readalign_outputtranscriptcigarp(
                 read_align,
                 &tr_chim[1],
@@ -192,7 +201,10 @@ pub fn readalign_chimericdetectionoldoutput_l5_readalign_chimericdetectionoldout
         if p.out_sam_attr_present.rg {
             result.chim_junction.push_str(&format!(
                 "\t{}",
-                p.out_sam_attr_rg[read_align.read_files_index as usize]
+                p.out_sam_attr_rg
+                    .get(read_align.read_files_index as usize)
+                    .map(String::as_str)
+                    .unwrap_or("")
             ));
         }
         result.chim_junction.push('\n');

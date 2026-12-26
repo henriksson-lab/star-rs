@@ -22,7 +22,8 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
         timefunctions_l4_timemonthdaytime()
     ));
 
-    let n_gsj = map_gen.sjdb_length * map_gen.sjdb_n;
+    // C++ uint64 arithmetic (u32 overflows for >2^32 junction bases).
+    let n_gsj = map_gen.sjdb_length as u64 * map_gen.sjdb_n as u64;
     result.n_gsj = n_gsj;
     let needed = n_gsj as usize * 2 + 1;
     if gsj.len() < needed {
@@ -39,7 +40,7 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
     }
 
     let mut g1c = vec![0_u8; n_gsj as usize * 2 + 1];
-    sequencefuns_l4_complementseqnumbers(gsj, &mut g1c, (n_gsj * 2 + 1) as u64);
+    sequencefuns_l4_complementseqnumbers(gsj, &mut g1c, n_gsj * 2 + 1);
 
     let mut old_sj_ind = vec![0_u32; map_gen1.sjdb_n as usize];
     let n_indices_sj1 = map_gen.sjdb_length;
@@ -81,7 +82,7 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
         if sjdb_ind < 0 {
             for istart1 in 0..n_indices_sj1 {
                 let istart = istart1;
-                let seq_offset = isj * sjdb_length + istart;
+                let seq_offset = isj as u64 * sjdb_length as u64 + istart as u64;
                 if gsj[seq_offset as usize] > 3 {
                     continue;
                 }

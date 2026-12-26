@@ -56,7 +56,10 @@ pub struct ReadAlign {
     pub read_file_type: i32,
     pub out_bam_bytes: u64,
     pub rng_mult_order_seed: u64,
-    pub rng_uniform_real_0_to_1: [f64; 2],
+    /// C++ `rngMultOrder` (std::mt19937) + `rngUniformReal0to1`.
+    pub rng_mult_order: crate::std_random::Mt19937,
+    /// Index in trMult of the alignment C++ `trBest` points to (set by multMapSelect).
+    pub tr_mult_best_index: Option<usize>,
     pub align_tr_all: Vec<Transcript>,
     pub split_r: [Vec<u64>; 3],
     pub tr_array: Vec<Transcript>,
@@ -149,7 +152,10 @@ pub fn readalign_l6_readalign_readalign(
     let mut read_align = crate::read_align::ReadAlign {
         read_nmates,
         rng_mult_order_seed: (p.run_rng_seed as u64).wrapping_mul(i_chunk as u64 + 1),
-        rng_uniform_real_0_to_1: [0.0, 1.0],
+        // C++: rngMultOrder.seed(P.runRNGseed*(iChunk+1)); int product, reduced mod 2^32.
+        rng_mult_order: crate::std_random::Mt19937::new(
+            p.run_rng_seed.wrapping_mul(i_chunk as i32 + 1) as u32,
+        ),
         align_tr_all: if p.quant_tr_sam_yes {
             vec![crate::transcript::Transcript::default(); align_transcripts]
         } else {
@@ -237,4 +243,23 @@ pub fn readalign_l113_readalign_resetn(read_align: &mut crate::read_align::ReadA
     for ii in 0..read_align.read_nmates as usize {
         read_align.max_score_mate[ii] = 0;
     }
+}
+
+/// C++ constructs `peMergeRA` and `waspRA` in the ReadAlignChunk constructor as
+/// `new ReadAlign(P, mapGen, chunkTr, iChunk)`. The Rust chunk loop hands in a
+/// `ReadAlign::default()`; build it properly on first use. The mt19937 is
+/// seeded like the main ReadAlign of the same chunk (`runRNGseed*(iChunk+1)`).
+pub fn readalign_ensure_aux_initialized(
+    aux: &mut crate::read_align::ReadAlign,
+    main: &crate::read_align::ReadAlign,
+    p: &crate::parameters_chimeric::Parameters,
+    genome: &crate::genome::Genome,
+) {
+    if !aux.win_bin[0].is_empty() || p.win_bin_n == 0 {
+        return;
+    }
+    let mut ra = readalign_l6_readalign_readalign(p, genome, None, 0);
+    ra.rng_mult_order_seed = main.rng_mult_order_seed;
+    ra.rng_mult_order = crate::std_random::Mt19937::new(main.rng_mult_order_seed as u32);
+    *aux = ra;
 }

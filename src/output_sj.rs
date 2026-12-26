@@ -86,15 +86,29 @@ pub fn outputsj_l20_outputsj(
         }
 
         let motif_index = ((collapsed.motif + 1) / 2) as usize;
-        let count_total = collapsed.count_multiple + collapsed.count_unique;
+        let count_total = collapsed.count_multiple as u64 + collapsed.count_unique as u64;
         let intron_ok = count_total as usize > p.out_sjfilter_intron_max_vs_read_n.len()
+            || count_total == 0
             || collapsed.gap
-                <= p.out_sjfilter_intron_max_vs_read_n[count_total.saturating_sub(1) as usize];
+                <= p.out_sjfilter_intron_max_vs_read_n[count_total as usize - 1];
+        // C++ compares against `(uint) P.outSJfilter*Min[...]`: a negative
+        // minimum (documented "-1: no output for that motif") becomes a huge
+        // unsigned value that no junction reaches.
+        let min_u = |v: &Vec<i32>, name: &str| -> Result<u64, String> {
+            v.get(motif_index).map(|m| *m as i64 as u64).ok_or_else(|| {
+                format!(
+                    "EXITING because of fatal PARAMETERS error: {} has to contain 4 values\nSOLUTION: specify 4 values for --{}\n",
+                    name, name
+                )
+            })
+        };
+        let unique_min = min_u(&p.out_sjfilter_count_unique_min, "outSJfilterCountUniqueMin")?;
+        let total_min = min_u(&p.out_sjfilter_count_total_min, "outSJfilterCountTotalMin")?;
+        let overhang_min = min_u(&p.out_sjfilter_overhang_min, "outSJfilterOverhangMin")?;
         let sj_filter = collapsed.annot > 0
-            || ((collapsed.count_unique as i32 >= p.out_sjfilter_count_unique_min[motif_index]
-                || count_total as i32 >= p.out_sjfilter_count_total_min[motif_index])
-                && collapsed.overhang_left as i32 >= p.out_sjfilter_overhang_min[motif_index]
-                && collapsed.overhang_right as i32 >= p.out_sjfilter_overhang_min[motif_index]
+            || ((collapsed.count_unique as u64 >= unique_min || count_total >= total_min)
+                && collapsed.overhang_left as u64 >= overhang_min
+                && collapsed.overhang_right as u64 >= overhang_min
                 && intron_ok);
 
         if sj_filter {
@@ -134,7 +148,12 @@ pub fn outputsj_l20_outputsj(
                 .wrapping_sub(x1)
                 .min(x2.wrapping_sub(record.start));
             let motif_index = ((record.motif + 1) / 2) as usize;
-            sj_filter[ii] = min_dist >= p.out_sjfilter_dist_to_other_sj_min[motif_index] as u64;
+            sj_filter[ii] = min_dist
+                >= p
+                    .out_sjfilter_dist_to_other_sj_min
+                    .get(motif_index)
+                    .map(|m| *m as i64 as u64)
+                    .unwrap_or(u64::MAX);
             let motif_for_acceptor = if record.annot == 0 {
                 record.motif as u32
             } else {
@@ -161,7 +180,12 @@ pub fn outputsj_l20_outputsj(
                 let min_dist = sj_a[ii].0.wrapping_sub(x1).min(x2.wrapping_sub(sj_a[ii].0));
                 let motif_index = ((motif_for_acceptor + 1) / 2) as usize;
                 sj_filter[original_index] = sj_filter[original_index]
-                    && min_dist >= p.out_sjfilter_dist_to_other_sj_min[motif_index] as u64;
+                    && min_dist
+                        >= p
+                            .out_sjfilter_dist_to_other_sj_min
+                            .get(motif_index)
+                            .map(|m| *m as i64 as u64)
+                            .unwrap_or(u64::MAX);
             }
         }
     }

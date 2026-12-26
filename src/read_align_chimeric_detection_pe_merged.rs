@@ -22,8 +22,7 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
         result.mult_map_select_requested = true;
         result.mapped_filter_requested = true;
         if detector_result.is_none() {
-            let rng_snapshot = se_ra.rng_uniform_real_0_to_1;
-            readalign_multmapselect_inner(
+            se_ra.tr_mult_best_index = readalign_multmapselect_inner(
                 &mut se_ra.n_tr,
                 &mut se_ra.tr_best,
                 se_ra.l_read,
@@ -36,7 +35,7 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
                 p.out_multimapper_order_random,
                 p.out_sam_mult_nmax_is_limited,
                 &p.out_sam_primary_flag,
-                &rng_snapshot,
+                &mut se_ra.rng_mult_order,
                 &mut se_ra.tr_mult,
             )?;
             readalign_mappedfilter_l3_readalign_mappedfilter(
@@ -109,11 +108,15 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
                     &qual0_strings,
                     &read_align.read_name_extra,
                     p.read_files_in.len(),
-                    read_align.chim_j0,
-                    read_align.chim_j1,
-                    read_align.chim_motif,
-                    read_align.chim_repeat0,
-                    read_align.chim_repeat1,
+                    // STAR passes the PE RA's chimJ0/chimJ1/chimMotif/chimRepeat*,
+                    // which were never set for this read (stale values, upstream
+                    // bug); the junction was detected on seRA, whose values are
+                    // genomic coordinates valid for the PE record.
+                    se_ra.chim_j0,
+                    se_ra.chim_j1,
+                    se_ra.chim_motif,
+                    se_ra.chim_repeat0,
+                    se_ra.chim_repeat1,
                     p.p_ge.sjdb_score,
                     p.score_ins_base,
                     p.score_ins_open,

@@ -201,32 +201,20 @@ pub fn readalign_maponeread_l6_readalign_maponeread(
         read_align.tr_best.r_length = read_align.mult_nmin_l;
         read_align.n_w = 0;
     } else if read_align.n_split > 0 && read_align.n_a > 0 {
-        let read1_ptrs = [
-            read_align.read1[0].as_ptr(),
-            read_align.read1[1].as_ptr(),
-            read_align.read1[2].as_ptr(),
-        ];
-        let read1_lens = [
-            read_align.read1[0].len(),
-            read_align.read1[1].len(),
-            read_align.read1[2].len(),
-        ];
-        let r = unsafe {
-            [
-                std::slice::from_raw_parts(read1_ptrs[0], read1_lens[0]),
-                std::slice::from_raw_parts(read1_ptrs[1], read1_lens[1]),
-                std::slice::from_raw_parts(read1_ptrs[2], read1_lens[2]),
-            ]
-        };
-        readalign_stitchpieces_l12_readalign_stitchpieces(
+        // Move the read buffers out so they can be borrowed alongside
+        // `&mut read_align` (stitchPieces never modifies Read1).
+        let read1 = std::mem::take(&mut read_align.read1);
+        let r = [&read1[0][..], &read1[1][..], &read1[2][..]];
+        let res = readalign_stitchpieces_l12_readalign_stitchpieces(
             read_align,
             r,
             read_align.l_read,
             map_gen,
             p,
-        )?;
+        );
+        read_align.read1 = read1;
+        res?;
     }
-
     read_align.stored_aligns_buf = stored_aligns;
     Ok(0)
 }

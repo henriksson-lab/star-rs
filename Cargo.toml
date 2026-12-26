@@ -12,6 +12,11 @@ categories = ["science", "command-line-utilities"]
 [features]
 default = []
 binary = []
+# Extra input validation on hot paths (per-base / per-seed checks). Cheap checks
+# (once per file, parameter, or record) are always on; this feature only gates
+# checks whose cost could slow down mapping. Without it, invalid input that
+# upstream STAR would also mishandle may produce garbage or a panic, never UB.
+validateinput = []
 tracehash = ["dep:tracehash-rs"]
 
 [[bin]]
@@ -20,7 +25,6 @@ path = "src/main.rs"
 required-features = ["binary"]
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
 crc32fast = "1.5"
 flate2 = "1.0"
 libc = "0.2"

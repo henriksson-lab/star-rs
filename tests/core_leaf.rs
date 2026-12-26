@@ -106,6 +106,8 @@ fn bam_record_with_seq_aux(
     let write_u32 = |bytes: &mut [u8], idx: usize, value: u32| {
         bytes[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_ne_bytes());
     };
+    // block_size (record length without this field), as in real BAM records
+    write_u32(&mut bytes, 0, (bytes_len - 4) as u32);
     write_u32(&mut bytes, 2, pos);
     write_u32(&mut bytes, 3, name.len() as u32);
     write_u32(&mut bytes, 4, (flag << 16) | cigar.len() as u32);
@@ -432,11 +434,9 @@ fn bam_remove_duplicates_reports_malformed_records_without_panic() {
         1,
         Some(20),
     )];
-    assert!(
-        bamremoveduplicates_l114_bamremoveduplicates(&mut too_short, 6, false)
-            .unwrap_err()
-            .contains("shorter than bamRemoveDuplicatesMate2basesN")
-    );
+    // Upstream never rejects a sequence shorter than
+    // --bamRemoveDuplicatesMate2basesN (sequence reads are bounded instead).
+    assert!(bamremoveduplicates_l114_bamremoveduplicates(&mut too_short, 6, false).is_ok());
 }
 
 #[test]
@@ -1202,7 +1202,7 @@ fn primary_align_mark_matches_best_reordering_and_flag_rules() {
         max_score: 5,
         ..Default::default()
     }];
-    funprimaryalignmark_l3_funprimaryalignmark(&mut unique, 1, 5, false, false, "", &[]);
+    funprimaryalignmark_l3_funprimaryalignmark(&mut unique, 1, 5, false, false, "", star_rs::std_random::Mt19937::default());
     assert!(unique[0].primary_flag);
 
     let mut all_best = vec![
@@ -1229,7 +1229,7 @@ fn primary_align_mark_matches_best_reordering_and_flag_rules() {
         false,
         false,
         "AllBestScore",
-        &[],
+        star_rs::std_random::Mt19937::default(),
     );
     assert_eq!(
         all_best
@@ -1256,7 +1256,7 @@ fn primary_align_mark_matches_best_reordering_and_flag_rules() {
             ..Default::default()
         },
     ];
-    funprimaryalignmark_l3_funprimaryalignmark(&mut limited, 3, 7, false, true, "", &[]);
+    funprimaryalignmark_l3_funprimaryalignmark(&mut limited, 3, 7, false, true, "", star_rs::std_random::Mt19937::default());
     assert_eq!(limited[0].c_start, 20);
     assert!(limited[0].primary_flag);
 
@@ -1282,10 +1282,11 @@ fn primary_align_mark_matches_best_reordering_and_flag_rules() {
             ..Default::default()
         },
     ];
-    funprimaryalignmark_l3_funprimaryalignmark(&mut random, 4, 9, true, false, "", &[0.0, 0.0]);
+    funprimaryalignmark_l3_funprimaryalignmark(&mut random, 4, 9, true, false, "", star_rs::std_random::Mt19937::default());
     assert_eq!(
         random.iter().map(|tr| tr.c_start).collect::<Vec<_>>(),
-        vec![2, 1, 4, 3]
+        // mt19937(5489): first draw 0.135 -> swap best pair, second 0.835 -> keep rest.
+        vec![2, 1, 3, 4]
     );
     assert!(random[0].primary_flag);
 }
@@ -1354,7 +1355,6 @@ fn read_align_mult_map_select_filters_sets_coordinates_and_primary_flags() {
         false,
         false,
         "AllBestScore",
-        &[],
     )
     .unwrap();
 
@@ -1422,7 +1422,6 @@ fn read_align_mult_map_select_preserves_old_primary_and_limit_paths() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
     assert_eq!(selected.iter().filter(|tr| tr.primary_flag).count(), 1);
@@ -1448,7 +1447,6 @@ fn read_align_mult_map_select_preserves_old_primary_and_limit_paths() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
     assert_eq!(too_multi.n_tr, 2);
@@ -1509,7 +1507,6 @@ fn read_align_mult_map_select_orders_compact_nonbest_repeat_ties() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -1567,7 +1564,6 @@ fn read_align_mult_map_select_orders_compact_nonbest_repeat_ties() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -1632,7 +1628,6 @@ fn read_align_mult_map_select_orders_nonbest_softclip_before_insertion_tie() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -1724,7 +1719,6 @@ fn read_align_mult_map_select_marks_nonfirst_tr_best_primary_after_coordinate_fi
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -1772,7 +1766,6 @@ fn read_align_mult_map_select_uses_recorded_transcripts_not_anchor_counts() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -1831,7 +1824,6 @@ fn read_align_mult_map_select_recovers_zero_anchor_singleton_best_window() {
         false,
         false,
         "",
-        &[],
     )
     .unwrap();
 
@@ -2561,7 +2553,8 @@ fn read_align_align_bam_writes_mapped_single_end_record_bytes() {
     );
     assert_eq!(&rec[43..45], &[0x12, 0x48]);
     assert_eq!(&rec[45..49], &[40, 40, 40, 40]);
-    assert!(rec.windows(3).any(|w| w == b"NH\x69"));
+    // bamAttrArrayWriteInt: NH=1 is stored as 'C' (uint8), like upstream
+    assert!(rec.windows(4).any(|w| w == b"NHC\x01"));
     assert!(rec.windows(3).any(|w| w == b"MDZ"));
     assert!(rec.windows(3).any(|w| w == b"RGZ"));
 }

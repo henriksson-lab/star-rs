@@ -18,6 +18,8 @@ pub struct ParametersGenome {
     pub g_sasparse_d: u32,
     pub g_suffix_length_max: u32,
     pub sjdb_overhang: u32,
+    /// inputLevel of --sjdbOverhang (0 = default value, >0 = set by the user).
+    pub sjdb_overhang_input_level: i32,
     pub sjdb_file_chr_start_end: Vec<String>,
     pub sjdb_gtf_file: String,
     pub sjdb_gtf_chr_prefix: String,

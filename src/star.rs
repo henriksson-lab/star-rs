@@ -124,10 +124,8 @@ pub fn star_l58_main(
             result.genome_generate.push(gen_orig);
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result
             .log_main
@@ -615,10 +613,8 @@ pub fn star_l58_main(
             return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result.exit_code = 0;
         result.parameters = p;
@@ -706,6 +702,17 @@ pub fn star_l58_main(
     } else {
         crate::cli::load_genome_from_parameters(&mut p)?
     };
+    if p.var_yes {
+        // genomeMain.Var = new Variation(P, chrStart, chrNameIndex, P.var.yes)
+        let (var, log_main, log_stdout) = crate::variation::variation_load_from_parameters(
+            &p,
+            &genome_main.chr_start,
+            &genome_main.chr_name_index,
+        )?;
+        genome_main.var = var;
+        result.log_main.push_str(&log_main);
+        result.log_stdout.push_str(&log_stdout);
+    }
 
     let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_main, "", "", "", ".")?;
     result.log_stdout.push_str(&solo_cell_filter.log_stdout);
@@ -727,6 +734,9 @@ pub fn star_l58_main(
             &mut sjdb_loci,
         )?;
         result.log_main.push_str(&sjdb.log_main);
+        result
+            .log_stdout
+            .push_str(&sjdb_insert_stdout_lines(&sjdb));
         result.sjdb_insert = Some(sjdb);
     }
 
@@ -774,11 +784,18 @@ pub fn star_l58_main(
     } else {
         String::new()
     };
+    // samHeaders.cpp:35-53: extra references listed in genomeDir
+    let extra_references_txt = star_read_extra_references(&p.p_ge.g_dir)?;
+    // Parameters_openReadsFiles.cpp:106-108: @PG/@CO/@RG/... header lines of
+    // input SAM reads are copied to the output header
+    if p.read_files_type_n == 10 && p.sam_header_extra.is_empty() {
+        p.sam_header_extra = star_read_input_sam_header(&p)?;
+    }
     samheaders_l5_samheaders(
         &mut p,
         &mut genome_main,
         &transcriptome_main,
-        "",
+        &extra_references_txt,
         &sam_header_comment_txt,
     );
     let sam_header_for_chim = p.sam_header.clone();
@@ -810,100 +827,15 @@ pub fn star_l58_main(
     let mut thread_chunks = crate::thread_control::ThreadControl::default();
 
     if p.run_restart_type != 1 {
-        let (input_mates, mut input_readers) = if map_chunks_injected {
-            (Vec::new(), None)
-        } else if !p.read_files_command_string.is_empty() {
-            let mut input_mates = vec![String::new(); p.read_nends as usize];
-            for imate in 0..p.read_nends as usize {
-                for ifile in 0..p.read_files_n as usize {
-                    let file_name = p
-                        .read_files_names
-                        .get(imate)
-                        .and_then(|v| v.get(ifile))
-                        .ok_or_else(|| {
-                            "EXITING: because of fatal INPUT file error: could not open read file: \nSOLUTION: check that this file exists and has read permision.\n".to_string()
-                        })?;
-                    input_mates[imate].push_str(&format!("FILE {}\n", ifile));
-                    let contents = if p.read_files_command.first().map(|s| s.as_str()) == Some("-")
-                        && p.read_files_command_string.trim() == "cat"
-                    {
-                        crate::io_utils::read_to_string_auto_gzip(file_name).map_err(|_| {
-                            format!(
-                                "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
-                                file_name
-                            )
-                        })?
-                    } else {
-                        let command_words = if p.read_files_command.first().map(|s| s.as_str())
-                            == Some("-")
-                            && p.read_files_command_string.trim() == "cat"
-                        {
-                            vec!["cat".to_string()]
-                        } else {
-                            p.read_files_command.clone()
-                        };
-                        if command_words.is_empty() {
-                            crate::io_utils::read_to_string_auto_gzip(file_name).map_err(|_| {
-                                format!(
-                                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                                    file_name
-                                )
-                            })?
-                        } else {
-                            let output = std::process::Command::new(&command_words[0])
-                                .args(&command_words[1..])
-                                .arg(file_name)
-                                .output()
-                                .map_err(|e| {
-                                    format!(
-                                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
-                                        command_words.join(" "),
-                                        file_name,
-                                        e
-                                    )
-                                })?;
-                            if !output.status.success() {
-                                return Err(format!(
-                                    "EXITING: because of fatal EXECUTION error: readFilesCommand {} failed for {}\n",
-                                    command_words.join(" "),
-                                    file_name
-                                ));
-                            }
-                            String::from_utf8_lossy(&output.stdout).into_owned()
-                        }
-                    };
-                    input_mates[imate].push_str(&contents);
-                    if !contents.ends_with('\n') {
-                        input_mates[imate].push('\n');
-                    }
-                }
-            }
-            (input_mates, None)
+        // Streaming read input (STAR: Parameters::openReadsFiles): files are
+        // read chunk by chunk; readFilesCommand output is streamed from a pipe.
+        let mut input_readers = if map_chunks_injected {
+            None
         } else {
-            let mut input_readers = Vec::new();
-            for imate in 0..p.read_nends as usize {
-                let rf_name = p
-                    .read_files_names
-                    .get(imate)
-                    .and_then(|v| v.first())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{}{}",
-                            p.read_files_prefix_final,
-                            p.read_files_in.get(imate).cloned().unwrap_or_default()
-                        )
-                    });
-                input_readers.push(
-                    crate::io_utils::open_bufread_auto_gzip(&rf_name).map_err(|_| {
-                        format!(
-                            "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                            rf_name
-                        )
-                    })?,
-                );
-            }
-            (Vec::new(), Some(input_readers))
+            let (streams, open_log) =
+                crate::parameters_open_reads_files::parameters_open_read_input_streams(&p)?;
+            result.log_main.push_str(&open_log);
+            Some(streams)
         };
         let mut process_chunks_result =
             Option::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::None;
@@ -917,7 +849,10 @@ pub fn star_l58_main(
                     if map_chunks_injected || ra_chunks.is_empty() {
                         return Ok(String::new());
                     }
-                    let process = if let Some(readers) = input_readers.as_mut() {
+                    let Some(readers) = input_readers.as_mut() else {
+                        return Ok(String::new());
+                    };
+                    let process =
                         readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
                             &mut ra_chunks[0],
                             &mut p,
@@ -927,29 +862,24 @@ pub fn star_l58_main(
                             readers,
                             |_ra| -1,
                             Some((&genome_main, &mut transcriptome_main)),
-                        )?
-                    } else {
-                        readalignchunk_processchunks_l11_readalignchunk_processchunks(
-                            &mut ra_chunks[0],
-                            &mut p,
-                            &mut thread_chunks,
-                            &mut stats_all,
-                            raw_time_map,
-                            &input_mates,
-                            |_ra| -1,
-                            Some((&genome_main, &mut transcriptome_main)),
-                        )?
-                    };
+                        )?;
                     let log_main = process.log_main.clone();
                     process_chunks_result = Some(process);
                     Ok(log_main)
                 },
             )?);
-        if let Some(process) = process_chunks_result {
+        if let Some(mut process) = process_chunks_result {
             if p.out_sam_bool {
-                for map_chunk in &process.map_chunks {
-                    p.out_sam_contents
-                        .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                // move (not copy) the SAM text: keeps one copy in memory
+                for map_chunk in &mut process.map_chunks {
+                    let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                    match String::from_utf8(sam) {
+                        Ok(text) if p.out_sam_contents.is_empty() => p.out_sam_contents = text,
+                        Ok(text) => p.out_sam_contents.push_str(&text),
+                        Err(e) => p
+                            .out_sam_contents
+                            .push_str(&String::from_utf8_lossy(e.as_bytes())),
+                    }
                 }
             }
             for map_chunk in &process.map_chunks {
@@ -1004,11 +934,12 @@ pub fn star_l58_main(
                         |_ra| -1,
                         Some((&genome_main, &mut transcriptome_main)),
                     )?;
+                    let mut process = process;
                     let log_main = process.log_main.clone();
                     if p.out_sam_bool {
-                        for map_chunk in &process.map_chunks {
-                            p.out_sam_contents
-                                .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                        for map_chunk in &mut process.map_chunks {
+                            let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                            p.out_sam_contents.push_str(&String::from_utf8_lossy(&sam));
                         }
                     }
                     for map_chunk in &process.map_chunks {
@@ -1169,24 +1100,12 @@ pub fn star_l58_main(
             .push_str(&String::from_utf8_lossy(&chunk_cat));
     }
 
-    let mut chunk_bam_bin_files = Vec::<Vec<Vec<u8>>>::new();
+    let chunk_bam_bin_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
+        crate::bam_sort_by_coordinate::bamsortbycoordinate_collect_temp_files(&p, &ra_chunks)
+    } else {
+        Vec::new()
+    };
     let bam_temp_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
-        let n_bins = p.out_bam_coord_nbins as usize;
-        chunk_bam_bin_files.resize_with(n_bins, Vec::new);
-        for ibin in 0..n_bins {
-            for chunk in ra_chunks.iter().take(p.run_thread_n as usize) {
-                let stream = chunk
-                    .chunk_out_bam_coord
-                    .bin_streams
-                    .get(ibin)
-                    .cloned()
-                    .unwrap_or_default();
-                chunk_bam_bin_files[ibin].push(stream);
-                if ibin == n_bins - 1 {
-                    chunk_bam_bin_files[ibin].push(Vec::new());
-                }
-            }
-        }
         chunk_bam_bin_files.as_slice()
     } else {
         temp_files_by_bam_bin
@@ -1264,10 +1183,8 @@ pub fn star_l58_main(
     ));
     result.log_main.push_str("ALL DONE!\n");
 
-    if p.out_tmp_keep == "None" && !p.out_file_tmp.is_empty() {
-        if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-            result.removed_tmp = true;
-        }
+    if p.out_tmp_keep == "None" && sysremovedir_remove_created_tmp(&p) {
+        result.removed_tmp = true;
     }
     result.killed_read_command_pids =
         parameters_closereadsfiles_l5_parameters_closereadsfiles(&mut p);
@@ -1278,4 +1195,130 @@ pub fn star_l58_main(
     result.stats_all = stats_all;
     result.read_chunks = ra_chunks;
     Ok(result)
+}
+
+/// Lines of the junction-insertion log that C++ also writes to stdout
+/// (GTF.cpp:21, sjdbBuildIndex.cpp:28).
+pub fn sjdb_insert_stdout_lines(
+    sjdb: &crate::parameters_chimeric::SjdbInsertJunctionsResult,
+) -> String {
+    let mut out = Vec::<&str>::new();
+    for line in sjdb
+        .log_main
+        .lines()
+        .chain(sjdb.sjdb_build_index.log_main.lines())
+    {
+        if (line.ends_with(" ..... processing annotations GTF")
+            || line.ends_with(" ..... inserting junctions into the genome indices"))
+            && !out.contains(&line)
+        {
+            out.push(line);
+        }
+    }
+    let mut text = String::new();
+    for line in out {
+        if line.starts_with(' ') {
+            // gtf.rs logs this line without the time stamp
+            text.push_str(&timefunctions_l4_timemonthdaytime());
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Contents of `<genomeDir>/extraReferences.txt` (empty if absent). Lines are
+/// validated here because upstream `stoll` aborts on a malformed length
+/// (upstream bug U10).
+fn star_read_extra_references(g_dir: &str) -> Result<String, String> {
+    let path = format!("{}/extraReferences.txt", g_dir);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return Ok(String::new());
+    };
+    for line in contents.lines() {
+        let mut fields = line.split(crate::parameter_info::cpp_is_space).filter(|f| !f.is_empty());
+        if fields.next().is_none() {
+            continue;
+        }
+        let name_ok = fields.next().is_some_and(|f| f.len() > 3);
+        let length_ok = fields
+            .next()
+            .and_then(|f| f.get(3..))
+            .is_some_and(|f| f.parse::<u64>().is_ok());
+        if !name_ok || !length_ok {
+            return Err(crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_GENOME_FILES,
+                format!(
+                    "EXITING because of FATAL ERROR: malformed line in {}: {}\nSOLUTION: each line has to be an @SQ header line: @SQ SN:name LN:length\n",
+                    path, line
+                ),
+            ));
+        }
+    }
+    Ok(contents)
+}
+
+/// Header lines (except @HD/@SQ) of the input SAM read files
+/// (Parameters_readSAMheader.cpp).
+fn star_read_input_sam_header(
+    p: &crate::parameters_chimeric::Parameters,
+) -> Result<String, String> {
+    let mut extra = String::new();
+    let Some(files) = p.read_files_names.first() else {
+        return Ok(extra);
+    };
+    let mut add_header = |text: &str| {
+        for line in text.lines() {
+            if !line.starts_with('@') {
+                break;
+            }
+            if line.get(1..3) != Some("HD") && line.get(1..3) != Some("SQ") {
+                extra.push_str(line);
+                extra.push('\n');
+            }
+        }
+    };
+    let plain = p.read_files_command_string.is_empty()
+        || (p.read_files_command.first().map(String::as_str) == Some("-"));
+    if plain {
+        // C++ reads the header of the first input stream only
+        if let Some(file_name) = files.first() {
+            let mut reader = crate::io_utils::open_bufread_auto_gzip(file_name).map_err(|_| {
+                format!(
+                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
+                    file_name
+                )
+            })?;
+            let mut header = String::new();
+            loop {
+                let buf = std::io::BufRead::fill_buf(&mut reader).map_err(|e| e.to_string())?;
+                if buf.first() != Some(&b'@') {
+                    break;
+                }
+                let mut line = Vec::new();
+                std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                header.push_str(&String::from_utf8_lossy(&line));
+            }
+            add_header(&header);
+        }
+    } else {
+        for file_name in files {
+            let command_words = &p.read_files_command;
+            let output = std::process::Command::new(&command_words[0])
+                .args(&command_words[1..])
+                .arg(file_name)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
+                        command_words.join(" "),
+                        file_name,
+                        e
+                    )
+                })?;
+            add_header(&String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    Ok(extra)
 }

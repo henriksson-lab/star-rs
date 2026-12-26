@@ -11,6 +11,8 @@ pub struct Parameters {
     pub command_line: String,
     pub version_genome: String,
     pub out_file_tmp: String,
+    /// true only when this run created `out_file_tmp` (it may then be removed)
+    pub out_file_tmp_created: bool,
     pub run_thread_n: i32,
     pub run_rng_seed: i32,
     pub run_dir_perm: u32,
@@ -135,6 +137,10 @@ pub struct Parameters {
     pub read_name_separator_char: Vec<char>,
     pub out_qs_conversion_add: i32,
     pub var_yes: bool,
+    /// --varVCFfile (P.var.vcfFile)
+    pub var_vcf_file: String,
+    /// P.var.heteroOnly (set by --waspOutputMode SAMtag)
+    pub var_hetero_only: bool,
     pub wasp_yes: bool,
     pub quant_ge_count_yes: bool,
     pub quant_gene_yes: bool,
@@ -168,6 +174,10 @@ pub struct Parameters {
     pub limit_sjdb_insert_nsj: u32,
     pub out_bam_sorting_bin_start: Vec<u64>,
     pub bam_sorting_log: String,
+    /// Run-time state that upstream writes into the shared `P` during mapping
+    /// and that all chunks/threads must see. Clones of `Parameters` share it.
+    /// See `read_align_chunk_map_chunk::SharedMapState`.
+    pub shared_map_state: crate::read_align_chunk_map_chunk::SharedMapStateHandle,
     pub limit_bam_sort_ram: u64,
     pub limit_genome_generate_ram: u64,
     pub limit_nreads_soft: u64,
@@ -266,7 +276,7 @@ pub struct SjdbPrepareResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SjdbBuildIndexResult {
     pub log_main: String,
-    pub n_gsj: u32,
+    pub n_gsj: u64,
     pub sj_new: u64,
     pub n_ind: u32,
     pub ind_array: Vec<[u64; 2]>,

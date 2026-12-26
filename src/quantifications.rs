@@ -134,6 +134,9 @@ pub struct WriteSamResult {
     pub mate_mapped: [bool; 2],
     pub sam: String,
     pub bam_requests: Vec<AlignBamRequest>,
+    /// Which writeSAM branch produced each entry of `bam_requests` (decides
+    /// which BAM outputs it goes to); same length as `bam_requests`.
+    pub bam_request_kinds: Vec<crate::read_align_chunk_map_chunk::BamRequestKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -145,6 +148,8 @@ pub struct OutputAlignmentsResult {
     pub sam: String,
     pub write_sam: WriteSamResult,
     pub quant_transcriptome: Option<QuantTranscriptomeResult>,
+    /// ReadAlign::readAnnot after alignedAnnotation(); alignBAM needs it for GX/GN/gx/gn/sF.
+    pub read_annot: crate::read_annotations::ReadAnnotations,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

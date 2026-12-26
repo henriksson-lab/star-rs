@@ -179,27 +179,30 @@ pub fn sequencefuns_l148_convertcapitalbasestonum(rs: &mut [u8], n: u64) {
 pub fn sequencefuns_l170_convertnucleotidestonumbersremovecontrols(
     r0: &[u8],
     r1: &mut [u8],
-    lread: u32,
-) -> u32 {
-    let mut ir1 = 0;
-    let lread = std::cmp::min(lread as usize, std::cmp::min(r0.len(), r1.len()));
-    for jj in 0..lread {
-        match r0[jj] {
-            b'A' | b'a' => r1[jj] = 0,
-            b'C' | b'c' => r1[jj] = 1,
-            b'G' | b'g' => r1[jj] = 2,
-            b'T' | b't' => r1[jj] = 3,
-            value => {
-                if value < 32 {
-                    continue;
-                } else {
-                    r1[jj] = 4;
-                }
-            }
+    lread: u64,
+) -> u64 {
+    // C++ writes R1[jj] (input index) but returns the count of kept bases, so a
+    // control character inside a line shifts the following bases and leaves a
+    // stale byte (upstream bug). Here bases are written compactly at R1[iR1].
+    // Bytes >= 0x80 are negative `char`s in C++ and are skipped like controls.
+    let mut ir1 = 0usize;
+    let lread = std::cmp::min(lread as usize, r0.len());
+    for &c in &r0[..lread] {
+        let v = match c {
+            b'A' | b'a' => 0,
+            b'C' | b'c' => 1,
+            b'G' | b'g' => 2,
+            b'T' | b't' => 3,
+            value if value < 32 || value >= 128 => continue,
+            _ => 4,
+        };
+        if ir1 >= r1.len() {
+            break;
         }
+        r1[ir1] = v;
         ir1 += 1;
     }
-    ir1
+    ir1 as u64
 }
 
 #[doc = "Original `convertNt01234` at STAR/source/SequenceFuns.cpp:195. Args: R0: char"]

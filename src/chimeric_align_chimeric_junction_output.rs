@@ -22,18 +22,27 @@ pub fn chimericalign_chimericjunctionoutput_l4_chimericalign_chimericjunctionout
     let mut out_stream = format!(
         "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         map_gen.chr_name[chim.al1.chr as usize],
-        chim.chim_j1 - map_gen.chr_start[chim.al1.chr as usize] + 1,
+        // STAR uses modular uint arithmetic here
+        chim.chim_j1
+            .wrapping_sub(map_gen.chr_start[chim.al1.chr as usize])
+            .wrapping_add(1),
         if chim.al1.str_ == 0 { "+" } else { "-" },
         map_gen.chr_name[chim.al2.chr as usize],
-        chim.chim_j2 - map_gen.chr_start[chim.al2.chr as usize] + 1,
+        chim.chim_j2
+            .wrapping_sub(map_gen.chr_start[chim.al2.chr as usize])
+            .wrapping_add(1),
         if chim.al2.str_ == 0 { "+" } else { "-" },
         chim.chim_motif,
         chim.chim_repeat1,
         chim.chim_repeat2,
         read_name_out,
-        chim.al1.exons[0][EX_G] as u64 - map_gen.chr_start[chim.al1.chr as usize] + 1,
+        (chim.al1.exons[0][EX_G] as u64)
+            .wrapping_sub(map_gen.chr_start[chim.al1.chr as usize])
+            .wrapping_add(1),
         transcript_generatecigarp_l4_transcript_generatecigarp(&chim.al1),
-        chim.al2.exons[0][EX_G] as u64 - map_gen.chr_start[chim.al2.chr as usize] + 1,
+        (chim.al2.exons[0][EX_G] as u64)
+            .wrapping_sub(map_gen.chr_start[chim.al2.chr as usize])
+            .wrapping_add(1),
         transcript_generatecigarp_l4_transcript_generatecigarp(&chim.al2),
         chim_n,
         max_possible_align_score,
@@ -46,7 +55,10 @@ pub fn chimericalign_chimericjunctionoutput_l4_chimericalign_chimericjunctionout
     if p.out_sam_attr_present.rg {
         out_stream.push_str(&format!(
             "\t{}",
-            p.out_sam_attr_rg[read_files_index as usize]
+            p.out_sam_attr_rg
+                .get(read_files_index as usize)
+                .map(String::as_str)
+                .unwrap_or("")
         ));
     }
     if p.p_solo.solo_type > 0 {

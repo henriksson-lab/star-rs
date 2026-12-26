@@ -581,6 +581,94 @@ pub fn opal_l589_set1(a: i32) -> [i32; 8] {
     [a; 8]
 }
 
+/// Scalar port of STAR's opal `searchDatabase<MODE>` for one target sequence
+/// (NW, HW or OV): returns (score, endLocationQuery, endLocationTarget) as the
+/// SIMD code computes them (end locations as for a non-score search type).
+/// Boundary conditions follow opal.cpp:670-695 (OV: first column H = 0; HW/OV:
+/// top row uH = ulH = 0 in every column; NW: -Q - r*R / -Q - c*R) and the OV
+/// end location follows opal.cpp:860-905.
+fn opal_scalar_nw_hw_ov(
+    query: &[u8],
+    query_length: i32,
+    target: &[u8],
+    target_length: i32,
+    gap_open: i32,
+    gap_ext: i32,
+    score_matrix: &[i32],
+    alphabet_length: i32,
+    mode: i32,
+) -> (i32, i32, i32) {
+    let qlen = (query_length.max(0) as usize).min(query.len());
+    let tlen = (target_length.max(0) as usize).min(target.len());
+    let lower_bound = i32::MIN / 2;
+    let lower_score_bound = lower_bound + gap_ext.max(gap_open);
+    let mut prev_h = vec![0i32; qlen];
+    let mut prev_e = vec![lower_score_bound; qlen];
+    if mode != OPAL_MODE_OV {
+        for r in 0..qlen {
+            prev_h[r] = -gap_open - r as i32 * gap_ext;
+        }
+    }
+    let mut h = lower_bound;
+    let mut max_h = lower_bound; // max H in the current (finally: last) column
+    let mut max_last_row_h = lower_bound;
+    let mut prev_max_last_row_h = lower_bound;
+    let mut best_column = -1i32;
+    for c in 0..tlen {
+        let (mut u_h, mut ul_h) = if mode == OPAL_MODE_NW {
+            let u_h = -gap_open - c as i32 * gap_ext;
+            (u_h, if c == 0 { 0 } else { u_h + gap_ext })
+        } else {
+            (0, 0)
+        };
+        let mut u_f = lower_score_bound;
+        max_h = lower_bound;
+        prev_max_last_row_h = max_last_row_h;
+        for r in 0..qlen {
+            let e = (prev_h[r] - gap_open).max(prev_e[r] - gap_ext);
+            let f = (u_h - gap_open).max(u_f - gap_ext);
+            let score = score_matrix
+                .get(query[r] as usize * alphabet_length as usize + target[c] as usize)
+                .copied()
+                .unwrap_or(0);
+            h = e.max(f).max(ul_h + score);
+            max_h = max_h.max(h);
+            u_f = f;
+            u_h = h;
+            ul_h = prev_h[r];
+            prev_e[r] = e;
+            prev_h[r] = h;
+        }
+        if qlen > 0 {
+            max_last_row_h = max_last_row_h.max(h);
+        }
+        if max_last_row_h > prev_max_last_row_h {
+            best_column = c as i32;
+        }
+    }
+    if mode == OPAL_MODE_NW {
+        (h, query_length - 1, target_length - 1)
+    } else if mode == OPAL_MODE_HW {
+        (max_last_row_h, query_length - 1, best_column)
+    } else {
+        let best_score = max_h.max(max_last_row_h);
+        let mut max_score = prev_max_last_row_h;
+        if max_h > max_score {
+            // the last column contains the best score: determine its row
+            let mut end_query = query_length - 1;
+            for r in 0..qlen {
+                if prev_h[r] > max_score {
+                    end_query = r as i32;
+                    max_score = prev_h[r];
+                }
+            }
+            (best_score, end_query, target_length - 1)
+        } else {
+            (best_score, query_length - 1, best_column)
+        }
+    }
+}
+
 #[doc = "Original `searchDatabase_` at STAR/source/opal/opal.cpp:597. Args: query: unsigned char, queryLength: int, db: unsigned char, dbLength: int, dbSeqLengths: int, gapOpen: int, gapExt: int, scoreMatrix: int, alphabetLength: int, results: OpalSearchResult, searchType: int, calculated: bool, overflowMethod: int"]
 pub fn opal_l597_searchdatabase(
     query: &[u8],
@@ -607,88 +695,25 @@ pub fn opal_l597_searchdatabase(
             continue;
         }
 
-        let target = db[i];
         let target_length = db_seq_lengths[i];
-        let lower_score_bound = i32::MIN + gap_open.max(gap_ext);
-        let mut initial_column = vec![0i32; query_length as usize];
-        let initial_e = vec![lower_score_bound; query_length as usize];
-        for r in 0..query_length as usize {
-            initial_column[r] = -gap_open - r as i32 * gap_ext;
-        }
-        let mut prev_h = initial_column;
-        let mut prev_e = initial_e;
-        let mut h = i32::MIN;
-        let mut max_score = i32::MIN;
-        let mut max_score_column = -1i32;
-        let mut last_column = vec![lower_score_bound; query_length as usize];
-
-        for c in 0..target_length as usize {
-            let mut curr_h = vec![lower_score_bound; query_length as usize];
-            let mut curr_e = vec![lower_score_bound; query_length as usize];
-            let mut u_f = lower_score_bound;
-            let mut u_h = -gap_open - c as i32 * gap_ext;
-            let mut ul_h = if c == 0 { 0 } else { u_h + gap_ext };
-
-            for r in 0..query_length as usize {
-                let e = (prev_h[r] - gap_open).max(prev_e[r] - gap_ext);
-                let f = (u_h - gap_open).max(u_f - gap_ext);
-                let score =
-                    score_matrix[query[r] as usize * alphabet_length as usize + target[c] as usize];
-                h = e.max(f.max(ul_h + score));
-                u_f = f;
-                u_h = h;
-                ul_h = prev_h[r];
-                curr_h[r] = h;
-                curr_e[r] = e;
-            }
-
-            if mode == OPAL_MODE_HW || mode == OPAL_MODE_OV {
-                if h > max_score {
-                    max_score = h;
-                    max_score_column = c as i32;
-                }
-            }
-            last_column = curr_h.clone();
-            prev_h = curr_h;
-            prev_e = curr_e;
-        }
-
-        if mode == OPAL_MODE_NW {
-            opal_l1565_opalsearchresultsetscore(&mut results[i], h);
-            if search_type != OPAL_SEARCH_SCORE {
-                results[i].end_location_query = query_length - 1;
-                results[i].end_location_target = target_length - 1;
-            } else {
-                results[i].end_location_query = -1;
-                results[i].end_location_target = -1;
-            }
-        } else if mode == OPAL_MODE_HW {
-            opal_l1565_opalsearchresultsetscore(&mut results[i], max_score);
-            if search_type != OPAL_SEARCH_SCORE {
-                results[i].end_location_query = query_length - 1;
-                results[i].end_location_target = max_score_column;
-            } else {
-                results[i].end_location_query = -1;
-                results[i].end_location_target = -1;
-            }
+        let (score, end_query, end_target) = opal_scalar_nw_hw_ov(
+            query,
+            query_length,
+            db[i],
+            target_length,
+            gap_open,
+            gap_ext,
+            score_matrix,
+            alphabet_length,
+            mode,
+        );
+        opal_l1565_opalsearchresultsetscore(&mut results[i], score);
+        if search_type != OPAL_SEARCH_SCORE {
+            results[i].end_location_query = end_query;
+            results[i].end_location_target = end_target;
         } else {
-            for r in 0..query_length as usize {
-                if last_column[r] > max_score {
-                    max_score = last_column[r];
-                }
-            }
-            opal_l1565_opalsearchresultsetscore(&mut results[i], max_score);
-            if search_type != OPAL_SEARCH_SCORE {
-                let mut row = 0i32;
-                while row < query_length && last_column[row as usize] != max_score {
-                    row += 1;
-                }
-                results[i].end_location_query = row;
-                results[i].end_location_target = target_length - 1;
-            } else {
-                results[i].end_location_query = -1;
-                results[i].end_location_target = -1;
-            }
+            results[i].end_location_query = -1;
+            results[i].end_location_target = -1;
         }
     }
 
@@ -1220,85 +1245,22 @@ pub fn opal_l1437_opalsearchdatabase(
             if skip[i] {
                 continue;
             }
-            let target = db[i];
             let target_length = db_seq_lengths[i];
-            let lower_score_bound = i32::MIN + gap_open.max(gap_ext);
-            let mut initial_column = vec![0i32; query_length as usize];
-            let initial_e = vec![lower_score_bound; query_length as usize];
-            for r in 0..query_length as usize {
-                initial_column[r] = -gap_open - r as i32 * gap_ext;
-            }
-            let mut prev_h = initial_column;
-            let mut prev_e = initial_e;
-            let mut h = i32::MIN;
-            let mut max_score = i32::MIN;
-            let mut max_score_column = -1i32;
-            let mut last_column = vec![lower_score_bound; query_length as usize];
-
-            for c in 0..target_length as usize {
-                let mut curr_h = vec![lower_score_bound; query_length as usize];
-                let mut curr_e = vec![lower_score_bound; query_length as usize];
-                let mut u_f = lower_score_bound;
-                let mut u_h = -gap_open - c as i32 * gap_ext;
-                let mut ul_h = if c == 0 { 0 } else { u_h + gap_ext };
-
-                for r in 0..query_length as usize {
-                    let e = (prev_h[r] - gap_open).max(prev_e[r] - gap_ext);
-                    let f = (u_h - gap_open).max(u_f - gap_ext);
-                    let score = score_matrix
-                        [query[r] as usize * alphabet_length as usize + target[c] as usize];
-                    h = e.max(f.max(ul_h + score));
-                    u_f = f;
-                    u_h = h;
-                    ul_h = prev_h[r];
-                    curr_h[r] = h;
-                    curr_e[r] = e;
-                }
-
-                if mode == OPAL_MODE_HW || mode == OPAL_MODE_OV {
-                    if h > max_score {
-                        max_score = h;
-                        max_score_column = c as i32;
-                    }
-                }
-                last_column = curr_h.clone();
-                prev_h = curr_h;
-                prev_e = curr_e;
-            }
-
-            if mode == OPAL_MODE_NW {
-                opal_l1565_opalsearchresultsetscore(&mut results[i], h);
-                if search_type != OPAL_SEARCH_SCORE {
-                    results[i].end_location_query = query_length - 1;
-                    results[i].end_location_target = target_length - 1;
-                }
-            } else if mode == OPAL_MODE_HW {
-                opal_l1565_opalsearchresultsetscore(&mut results[i], max_score);
-                if search_type != OPAL_SEARCH_SCORE {
-                    results[i].end_location_query = query_length - 1;
-                    results[i].end_location_target = max_score_column;
-                }
-            } else {
-                for r in 0..query_length as usize {
-                    if last_column[r] > max_score {
-                        max_score = last_column[r];
-                    }
-                }
-                opal_l1565_opalsearchresultsetscore(&mut results[i], max_score);
-                if search_type != OPAL_SEARCH_SCORE {
-                    let mut row = 0i32;
-                    while row < query_length && last_column[row as usize] != max_score {
-                        row += 1;
-                    }
-                    results[i].end_location_query = row;
-                    results[i].end_location_target = target_length - 1;
-                }
-            }
+            let (score, end_query, end_target) = opal_scalar_nw_hw_ov(
+                query,
+                query_length,
+                db[i],
+                target_length,
+                gap_open,
+                gap_ext,
+                score_matrix,
+                alphabet_length,
+                mode,
+            );
+            opal_l1565_opalsearchresultsetscore(&mut results[i], score);
             if search_type != OPAL_SEARCH_SCORE {
-                if mode == OPAL_MODE_NW {
-                    results[i].end_location_query = query_length - 1;
-                    results[i].end_location_target = target_length - 1;
-                }
+                results[i].end_location_query = end_query;
+                results[i].end_location_target = end_target;
             } else {
                 results[i].end_location_query = -1;
                 results[i].end_location_target = -1;
@@ -1416,9 +1378,7 @@ pub fn opal_l1553_opalinitsearchresult(result: &mut crate::opal::opal::OpalSearc
 }
 
 #[doc = "Original `opalSearchResultIsEmpty` at STAR/source/opal/opal.cpp:1561. Args: result: OpalSearchResult"]
-pub fn opal_l1561_opalsearchresultisempty(
-    result: &crate::opal::opal::OpalSearchResult,
-) -> i32 {
+pub fn opal_l1561_opalsearchresultisempty(result: &crate::opal::opal::OpalSearchResult) -> i32 {
     if result.score_set == 0 { 1 } else { 0 }
 }
 

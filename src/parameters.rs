@@ -243,12 +243,63 @@ pub fn parameters_l310_parameters_inputparameters(
     manifest_contents: Option<&str>,
     whitelist_contents: &[(String, String)],
 ) -> Result<crate::parameter_info::ParametersScanState, String> {
+    let mut log_on_error = String::new();
+    parameters_inputparameters_logged(
+        p,
+        arg_in,
+        parameters_default,
+        parameter_files,
+        manifest_contents,
+        whitelist_contents,
+        &mut log_on_error,
+    )
+}
+
+/// Like [`parameters_l310_parameters_inputparameters`], but on error the
+/// Log.out text accumulated so far is stored in `log_on_error` (C++ writes it
+/// to Log.out progressively, followed by the fatal error message).
+pub fn parameters_inputparameters_logged(
+    p: &mut crate::parameters_chimeric::Parameters,
+    arg_in: &[String],
+    parameters_default: &str,
+    parameter_files: &[(String, String)],
+    manifest_contents: Option<&str>,
+    whitelist_contents: &[(String, String)],
+    log_on_error: &mut String,
+) -> Result<crate::parameter_info::ParametersScanState, String> {
+    let mut state = crate::parameter_info::ParametersScanState::default();
+    match parameters_inputparameters_body(
+        p,
+        arg_in,
+        parameters_default,
+        parameter_files,
+        manifest_contents,
+        whitelist_contents,
+        &mut state,
+    ) {
+        Ok(()) => Ok(state),
+        Err(err) => {
+            *log_on_error = std::mem::take(&mut state.log_main);
+            Err(err)
+        }
+    }
+}
+
+fn parameters_inputparameters_body(
+    p: &mut crate::parameters_chimeric::Parameters,
+    arg_in: &[String],
+    parameters_default: &str,
+    parameter_files: &[(String, String)],
+    manifest_contents: Option<&str>,
+    whitelist_contents: &[(String, String)],
+    state: &mut crate::parameter_info::ParametersScanState,
+) -> Result<(), String> {
     const PAR_NAME_PRINT_WIDTH: usize = 30;
 
     p.run_restart_type = 0;
-    let mut state = parameters_l19_parameters_parameters();
+    *state = parameters_l19_parameters_parameters();
 
-    parameters_l1197_parameters_scanalllines(parameters_default, 0, -1, &mut state)?;
+    parameters_l1197_parameters_scanalllines(parameters_default, 0, -1, state)?;
     for par in state.par_array.iter() {
         if par.input_level < 0 {
             return Err(format!(
@@ -261,47 +312,25 @@ pub fn parameters_l310_parameters_inputparameters(
     p.command_line.clear();
     let mut command_line_file = String::new();
     if arg_in.len() > 1 {
-        p.command_line.push_str(&arg_in[0]);
-        for one_arg_in in arg_in.iter().skip(1) {
-            let mut one_arg = one_arg_in.clone();
-            if one_arg == "--version" {
-                p.command_line_full = "STAR_VERSION".to_string();
-                return Ok(state);
-            }
-            if let Some(found) = one_arg.find('=') {
-                if one_arg.starts_with("--") {
-                    let key = &one_arg[2..found];
-                    let mut val = one_arg[found + 1..].to_string();
-                    if val.contains(' ') || val.contains('\t') {
-                        val = format!("\"{}\"", val);
-                    }
-                    command_line_file.push('\n');
-                    command_line_file.push_str(key);
-                    command_line_file.push(' ');
-                    command_line_file.push_str(&val);
-                } else {
-                    if one_arg.contains(' ') || one_arg.contains('\t') {
-                        one_arg = format!("\"{}\"", one_arg);
-                    }
-                    command_line_file.push(' ');
-                    command_line_file.push_str(&one_arg);
-                }
-            } else if one_arg.starts_with("--") {
-                command_line_file.push('\n');
-                command_line_file.push_str(&one_arg[2..]);
-            } else {
-                if one_arg.contains(' ') || one_arg.contains('\t') {
-                    one_arg = format!("\"{}\"", one_arg);
-                }
-                command_line_file.push(' ');
-                command_line_file.push_str(&one_arg);
-            }
-            p.command_line.push(' ');
-            p.command_line.push_str(&one_arg);
+        if arg_in.iter().skip(1).any(|arg| arg == "--version") {
+            p.command_line_full = "STAR_VERSION".to_string();
+            return Ok(());
         }
-        parameters_l1197_parameters_scanalllines(&command_line_file, 1, 2, &mut state)?;
+        let (command_line, file) = parameters_command_line_file(arg_in);
+        p.command_line = command_line;
+        command_line_file = file;
+        parameters_l1197_parameters_scanalllines(&command_line_file, 1, 2, state)?;
     }
 
+    // Log.out is opened only now in C++ (Parameters.cpp:363-373): nothing
+    // logged while scanning the defaults / initial command line reaches it.
+    state.log_main.clear();
+    state.log_main.push_str(&format!(
+        "STAR version={}\nSTAR compilation time,server,dir={}\nSTAR git: star-rs {}\n",
+        "2.7.11b",
+        "COMPILATION_TIME_PLACE",
+        env!("CARGO_PKG_VERSION")
+    ));
     state.log_main.push_str("##### Command Line:\n");
     state.log_main.push_str(&p.command_line);
     state.log_main.push('\n');
@@ -313,7 +342,7 @@ pub fn parameters_l310_parameters_inputparameters(
             state.log_main.push_str(&format!(
                 "{:<width$}    {}\n",
                 par.name_string,
-                par.value_line,
+                crate::parameter_info::format_parameter_value(&par.name_string, &par.value_line),
                 width = PAR_NAME_PRINT_WIDTH
             ));
         }
@@ -329,7 +358,7 @@ pub fn parameters_l310_parameters_inputparameters(
             file_contents,
             state.parameter_input_name.len() as i32 - 1,
             -1,
-            &mut state,
+            state,
         )?;
     }
 
@@ -337,7 +366,7 @@ pub fn parameters_l310_parameters_inputparameters(
         state
             .log_main
             .push_str("###### All USER parameters from Command Line:\n");
-        parameters_l1197_parameters_scanalllines(&command_line_file, 2, -1, &mut state)?;
+        parameters_l1197_parameters_scanalllines(&command_line_file, 2, -1, state)?;
     }
 
     state
@@ -356,14 +385,17 @@ pub fn parameters_l310_parameters_inputparameters(
             state.log_main.push_str(&format!(
                 "{:<width$}    {}\n",
                 par.name_string,
-                par.value_line,
+                crate::parameter_info::format_parameter_value(&par.name_string, &par.value_line),
                 width = PAR_NAME_PRINT_WIDTH
             ));
             if par.name_string != "parametersFiles" {
                 cl_full.push_str("   --");
                 cl_full.push_str(&par.name_string);
                 cl_full.push(' ');
-                cl_full.push_str(&par.value_line);
+                cl_full.push_str(&crate::parameter_info::format_parameter_value(
+                    &par.name_string,
+                    &par.value_line,
+                ));
             }
         }
     }
@@ -375,84 +407,6 @@ pub fn parameters_l310_parameters_inputparameters(
     state
         .log_main
         .push_str("\n----------------------------------------\n\n");
-
-    let words = |value: &str| -> Vec<String> {
-        let mut out = Vec::new();
-        let mut current = String::new();
-        let mut in_quotes = false;
-        for ch in value.chars() {
-            if ch == '"' {
-                in_quotes = !in_quotes;
-            } else if ch.is_whitespace() && !in_quotes {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-            } else {
-                current.push(ch);
-            }
-        }
-        if !current.is_empty() {
-            out.push(current);
-        }
-        out
-    };
-    let parse_i32 = |value: &str| -> Result<i32, String> {
-        value
-            .parse::<i32>()
-            .map_err(|_| format!("invalid i32 parameter value: {}", value))
-    };
-    let parse_u32 = |value: &str| -> Result<u32, String> {
-        value
-            .parse::<u32>()
-            .map_err(|_| format!("invalid u32 parameter value: {}", value))
-    };
-    let parse_u32_or_max = |value: &str| -> Result<u32, String> {
-        if value == "-1" {
-            Ok(u32::MAX)
-        } else {
-            value
-                .parse::<u32>()
-                .map_err(|_| format!("invalid u32 parameter value: {}", value))
-        }
-    };
-    let parse_u64 = |value: &str| -> Result<u64, String> {
-        value
-            .parse::<u64>()
-            .map_err(|_| format!("invalid u64 parameter value: {}", value))
-    };
-    let parse_u64_or_max = |value: &str| -> Result<u64, String> {
-        if value == "-1" {
-            Ok(u64::MAX)
-        } else {
-            value
-                .parse::<u64>()
-                .map_err(|_| format!("invalid u64 parameter value: {}", value))
-        }
-    };
-    let parse_u64_words = |value: &str| -> Result<Vec<u64>, String> {
-        value
-            .split_whitespace()
-            .map(|word| {
-                word.parse::<u64>()
-                    .map_err(|_| format!("invalid u64 parameter value: {}", word))
-            })
-            .collect()
-    };
-    let parse_u8 = |value: &str| -> Result<u8, String> {
-        value
-            .parse::<u8>()
-            .map_err(|_| format!("invalid u8 parameter value: {}", value))
-    };
-    let parse_f64 = |value: &str| -> Result<f64, String> {
-        value
-            .parse::<f64>()
-            .map_err(|_| format!("invalid f64 parameter value: {}", value))
-    };
-    let parse_i8 = |value: &str| -> Result<i8, String> {
-        value
-            .parse::<i8>()
-            .map_err(|_| format!("invalid i8 parameter value: {}", value))
-    };
 
     let mut out_tmp_dir = "-".to_string();
     let mut out_wig_type: Vec<String> = Vec::new();
@@ -474,15 +428,26 @@ pub fn parameters_l310_parameters_inputparameters(
         if par.input_level < 0 {
             continue;
         }
-        let value_raw = par.value_line.trim();
-        let value_unquoted;
-        let value =
-            if value_raw.len() >= 2 && value_raw.starts_with('"') && value_raw.ends_with('"') {
-                value_unquoted = value_raw[1..value_raw.len() - 1].to_string();
-                value_unquoted.as_str()
-            } else {
-                value_raw
-            };
+        let name = par.name_string.as_str();
+        let (is_vector, par_type) = crate::parameter_info::parameter_type(name)
+            .unwrap_or((false, crate::parameter_info::ParType::Str));
+        let toks = crate::parameter_info::parameter_value_tokens(&par.value_line, is_vector, par_type);
+        let value: &str = toks.first().map(String::as_str).unwrap_or("");
+        let words = |_value: &str| -> Vec<String> { toks.clone() };
+        let parse_i32 = |v: &str| crate::parameter_info::parse_cpp_int(name, v);
+        // C++ `uint` parameters stored in narrower star-rs u32 fields saturate
+        let parse_u32 = |v: &str| {
+            crate::parameter_info::parse_cpp_uint(name, v).map(crate::parameter_info::saturate_u32)
+        };
+        let parse_u32_or_max = parse_u32;
+        let parse_cpp_u32 = |v: &str| crate::parameter_info::parse_cpp_u32(name, v);
+        let parse_u64 = |v: &str| crate::parameter_info::parse_cpp_uint(name, v);
+        let parse_u64_or_max = parse_u64;
+        let parse_f64 = |v: &str| crate::parameter_info::parse_cpp_f64(name, v);
+        let parse_vec_u64 = || -> Result<Vec<u64>, String> { toks.iter().map(|t| parse_u64(t)).collect() };
+        let parse_vec_u32 = || -> Result<Vec<u32>, String> { toks.iter().map(|t| parse_cpp_u32(t)).collect() };
+        let parse_vec_i32 = || -> Result<Vec<i32>, String> { toks.iter().map(|t| parse_i32(t)).collect() };
+        let parse_vec_f64 = || -> Result<Vec<f64>, String> { toks.iter().map(|t| parse_f64(t)).collect() };
         if par.name_string == "twopass1readsN" && par.input_level > 0 {
             twopass1reads_n_defined = true;
         }
@@ -511,7 +476,7 @@ pub fn parameters_l310_parameters_inputparameters(
             "genomeLoad" => p.p_ge.g_load = value.to_string(),
             "genomeFastaFiles" => p.p_ge.g_fasta_files = words(value),
             "genomeChainFiles" => p.p_ge.g_chain_files = words(value),
-            "genomeFileSizes" => p.p_ge.g_file_sizes = parse_u64_words(value)?,
+            "genomeFileSizes" => p.p_ge.g_file_sizes = parse_vec_u64()?,
             "genomeType" => p.p_ge.g_type_string = value.to_string(),
             "genomeChrBinNbits" => p.p_ge.g_chr_bin_nbits = parse_u32(value)?,
             "genomeSAindexNbases" => p.p_ge.g_saindex_nbases = parse_u32(value)?,
@@ -555,66 +520,31 @@ pub fn parameters_l310_parameters_inputparameters(
             }
             "readMapNumber" => p.read_map_number = parse_u64_or_max(value)?,
             "readQualityScoreBase" => {
-                p.read_quality_score_base = parse_u8(value)?;
-                p.p_solo.qs_base = parse_i8(value)?;
+                // C++ uint32; star-rs stores u8 (only compared against
+                // quality characters <= 255, so saturation is equivalent)
+                p.read_quality_score_base = parse_cpp_u32(value)?.min(255) as u8;
             }
             "readNameSeparator" => read_name_separator = words(value),
             "clipAdapterType" => p.p_clip.adapter_type = words(value),
             "clip5pNbases" => {
-                p.p_clip.in_[0].n = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<u32>()
-                            .map_err(|_| format!("invalid u32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[0].n = parse_vec_u32()?;
             }
             "clip3pNbases" => {
-                p.p_clip.in_[1].n = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<u32>()
-                            .map_err(|_| format!("invalid u32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[1].n = parse_vec_u32()?;
             }
             "clip5pAfterAdapterNbases" => {
-                p.p_clip.in_[0].n_after_ad = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<u32>()
-                            .map_err(|_| format!("invalid u32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[0].n_after_ad = parse_vec_u32()?;
             }
             "clip3pAfterAdapterNbases" => {
-                p.p_clip.in_[1].n_after_ad = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<u32>()
-                            .map_err(|_| format!("invalid u32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[1].n_after_ad = parse_vec_u32()?;
             }
             "clip5pAdapterSeq" => p.p_clip.in_[0].ad_seq = words(value),
             "clip3pAdapterSeq" => p.p_clip.in_[1].ad_seq = words(value),
             "clip5pAdapterMMp" => {
-                p.p_clip.in_[0].ad_mmp = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<f64>()
-                            .map_err(|_| format!("invalid f64 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[0].ad_mmp = parse_vec_f64()?;
             }
             "clip3pAdapterMMp" => {
-                p.p_clip.in_[1].ad_mmp = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<f64>()
-                            .map_err(|_| format!("invalid f64 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_clip.in_[1].ad_mmp = parse_vec_f64()?;
             }
             "outFileNamePrefix" => p.out_file_name_prefix = value.to_string(),
             "outStd" => p.out_std = value.to_string(),
@@ -626,8 +556,18 @@ pub fn parameters_l310_parameters_inputparameters(
             "outSAMattributes" => p.out_sam_attributes = words(value),
             "outMultimapperOrder" => out_multimapper_order = value.to_string(),
             "outBAMcompression" => p.out_bam_compression = parse_i32(value)?,
-            "outBAMsortingThreadN" => p.out_bam_sorting_thread_n = parse_u32(value)?,
-            "outBAMsortingBinsN" => p.out_bam_sorting_bins_n = parse_u32(value)?,
+            "outBAMsortingThreadN" => {
+                // C++ int; a negative value makes upstream allocate ~2^32 bins
+                let v = parse_i32(value)?;
+                if v < 0 {
+                    return Err(crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_PARAMETER,
+                        format!("EXITING because of fatal PARAMETERS error: --outBAMsortingThreadN={} is negative\nSOLUTION: specify --outBAMsortingThreadN >= 0\n", v),
+                    ));
+                }
+                p.out_bam_sorting_thread_n = v as u32;
+            },
+            "outBAMsortingBinsN" => p.out_bam_sorting_bins_n = parse_cpp_u32(value)?,
             "outSAMattrRGline" => p.out_sam_attr_rgline = words(value),
             "outSAMheaderHD" => p.out_sam_header_hd = words(value),
             "outSAMheaderPG" => p.out_sam_header_pg = words(value),
@@ -638,8 +578,8 @@ pub fn parameters_l310_parameters_inputparameters(
             "outSAMmapqUnique" => p.out_sam_mapq_unique = parse_i32(value)?,
             "outSAMmultNmax" => p.out_sam_mult_nmax = parse_u64_or_max(value)?,
             "outSAMprimaryFlag" => p.out_sam_primary_flag = value.to_string(),
-            "outSAMflagOR" => p.out_sam_flag_or = parse_u32(value)? as u16,
-            "outSAMflagAND" => p.out_sam_flag_and = parse_u32(value)? as u16,
+            "outSAMflagOR" => p.out_sam_flag_or = crate::parameter_info::parse_cpp_u16(name, value)?,
+            "outSAMflagAND" => p.out_sam_flag_and = crate::parameter_info::parse_cpp_u16(name, value)?,
             "outSAMorder" => p.out_sam_order = value.to_string(),
             "outSAMstrandField" => {
                 p.out_sam_strand_field_type = if value == "None" {
@@ -662,49 +602,19 @@ pub fn parameters_l310_parameters_inputparameters(
             "outSJtype" => out_sj_type = words(value),
             "outSJfilterReads" => p.out_sj_filter_reads = value.to_string(),
             "outSJfilterCountUniqueMin" => {
-                p.out_sjfilter_count_unique_min = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.out_sjfilter_count_unique_min = parse_vec_i32()?;
             }
             "outSJfilterCountTotalMin" => {
-                p.out_sjfilter_count_total_min = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.out_sjfilter_count_total_min = parse_vec_i32()?;
             }
             "outSJfilterOverhangMin" => {
-                p.out_sjfilter_overhang_min = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.out_sjfilter_overhang_min = parse_vec_i32()?;
             }
             "outSJfilterDistToOtherSJmin" => {
-                p.out_sjfilter_dist_to_other_sj_min = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.out_sjfilter_dist_to_other_sj_min = parse_vec_i32()?;
             }
             "outSJfilterIntronMaxVsReadN" => {
-                p.out_sjfilter_intron_max_vs_read_n = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<u32>()
-                            .map_err(|_| format!("invalid u32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.out_sjfilter_intron_max_vs_read_n = parse_vec_u32()?;
             }
             "outFilterType" => {
                 p.out_filter_type = value.to_string();
@@ -731,7 +641,7 @@ pub fn parameters_l310_parameters_inputparameters(
             "limitSjdbInsertNsj" => p.limit_sjdb_insert_nsj = parse_u32(value)?,
             "limitNreadsSoft" => p.limit_nreads_soft = parse_u64_or_max(value)?,
             "limitIObufferSize" => {
-                let values = parse_u64_words(value)?;
+                let values = parse_vec_u64()?;
                 if values.len() != 2 {
                     return Err("EXITING because of FATAL input ERROR: --limitIObufferSize requires 2 numbers since 2.7.9a.\nSOLUTION: specify 2 numbers in --limitIObufferSize : size of input and output buffers in bytes.\n".to_string());
                 }
@@ -771,13 +681,7 @@ pub fn parameters_l310_parameters_inputparameters(
             "alignSJoverhangMin" => p.align_sj_overhang_min = parse_u32(value)?,
             "alignSJDBoverhangMin" => p.align_sjdb_overhang_min = parse_u32(value)?,
             "alignSJstitchMismatchNmax" => {
-                p.align_sj_stitch_mismatch_nmax = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.align_sj_stitch_mismatch_nmax = parse_vec_i32()?;
             }
             "alignSplicedMateMapLmin" => p.align_spliced_mate_map_lmin = parse_u32(value)?,
             "alignSplicedMateMapLminOverLmate" => {
@@ -792,7 +696,19 @@ pub fn parameters_l310_parameters_inputparameters(
             "alignEndsProtrude" => p.align_ends_protrude.in_ = words(value),
             "alignInsertionFlush" => p.align_insertion_flush.in_ = value.to_string(),
             "alignSoftClipAtReferenceEnds" => {
-                p.align_soft_clip_at_reference_ends_yes = value == "Yes"
+                p.align_soft_clip_at_reference_ends_yes = match value {
+                    "Yes" => true,
+                    "No" => false,
+                    other => {
+                        return Err(crate::error_warning::fatal_error(
+                            crate::error_warning::EXIT_CODE_PARAMETER,
+                            format!(
+                                "EXITING because of fatal PARAMETERS error: unrecognized option in --alignSoftClipAtReferenceEnds   {}\nSOLUTION: use allowed option: Yes or No",
+                                other
+                            ),
+                        ));
+                    }
+                };
             }
             "peOverlapNbasesMin" => p.pe_overlap_nbases_min = parse_u32(value)?,
             "peOverlapMMp" => p.pe_overlap_mmp = parse_f64(value)?,
@@ -806,13 +722,7 @@ pub fn parameters_l310_parameters_inputparameters(
             "chimMainSegmentMultNmax" => p.p_ch.main_segment_mult_nmax = parse_u32(value)?,
             "chimOutType" => p.p_ch.out_type = words(value),
             "chimOutJunctionFormat" => {
-                p.p_ch.out_junction_format = value
-                    .split_whitespace()
-                    .map(|word| {
-                        word.parse::<i32>()
-                            .map_err(|_| format!("invalid i32 parameter value: {}", word))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                p.p_ch.out_junction_format = parse_vec_i32()?;
             }
             "chimFilter" => p.p_ch.filter_string_in = words(value),
             "chimMultimapNmax" => p.p_ch.multimap_nmax = parse_u64(value)?,
@@ -820,6 +730,7 @@ pub fn parameters_l310_parameters_inputparameters(
             "chimNonchimScoreDropMin" => p.p_ch.nonchim_score_drop_min = parse_u64(value)?,
             "varVCFfile" => {
                 p.var_yes = value != "-";
+                p.var_vcf_file = value.to_string();
             }
             "quantMode" => quant_mode = words(value),
             "quantTranscriptomeBAMcompression" => {
@@ -832,17 +743,17 @@ pub fn parameters_l310_parameters_inputparameters(
                 p.p_solo.type_str = value.to_string();
                 p.p_solo.yes = value != "None";
             }
-            "soloCBstart" => p.p_solo.cb_s = parse_u32(value)?,
-            "soloUMIstart" => p.p_solo.umi_s = parse_u32(value)?,
-            "soloCBlen" => p.p_solo.cb_l = parse_u32(value)?,
-            "soloUMIlen" => p.p_solo.umi_l = parse_u32(value)?,
-            "soloBarcodeReadLength" => p.p_solo.b_l = parse_u32(value)?,
-            "soloBarcodeMate" => p.p_solo.barcode_read = parse_u32(value)?,
+            "soloCBstart" => p.p_solo.cb_s = parse_cpp_u32(value)?,
+            "soloUMIstart" => p.p_solo.umi_s = parse_cpp_u32(value)?,
+            "soloCBlen" => p.p_solo.cb_l = parse_cpp_u32(value)?,
+            "soloUMIlen" => p.p_solo.umi_l = parse_cpp_u32(value)?,
+            "soloBarcodeReadLength" => p.p_solo.b_l = parse_cpp_u32(value)?,
+            "soloBarcodeMate" => p.p_solo.barcode_read = parse_cpp_u32(value)?,
             "soloCBwhitelist" => p.p_solo.solo_cb_whitelist = words(value),
             "soloCBposition" => p.p_solo.cb_position_str = words(value),
             "soloUMIposition" => p.p_solo.umi_position_str = value.to_string(),
             "soloAdapterSequence" => p.p_solo.adapter_seq = value.to_string(),
-            "soloAdapterMismatchesNmax" => p.p_solo.adapter_mismatches_nmax = parse_u32(value)?,
+            "soloAdapterMismatchesNmax" => p.p_solo.adapter_mismatches_nmax = parse_cpp_u32(value)?,
             "soloCBmatchWLtype" => p.p_solo.cb_match_wl.type_ = value.to_string(),
             "soloCBtype" => {
                 // validated (with the C++ error message) in ParametersSolo::initialize
@@ -850,7 +761,15 @@ pub fn parameters_l310_parameters_inputparameters(
                 p.p_solo.cb_type_type = match value {
                     "Sequence" => 1,
                     "String" => 2,
-                    _ => 0,
+                    other => {
+                        return Err(crate::error_warning::fatal_error(
+                            crate::error_warning::EXIT_CODE_PARAMETER,
+                            format!(
+                                "EXITING because of fatal PARAMETERS error: unrecognized option in --soloCBtype={}\nSOLUTION: use allowed option: Sequence OR String\n",
+                                other
+                            ),
+                        ));
+                    }
                 };
             }
             "soloInputSAMattrBarcodeSeq" => p.p_solo.sam_attr_barcode_seq = words(value),
@@ -913,7 +832,11 @@ pub fn parameters_l310_parameters_inputparameters(
     parametersgenome_l5_parametersgenome_initialize(&mut p.p_ge)?;
 
     if p.limit_genome_generate_ram == 0 {
-        return Err("EXITING because of FATAL PARAMETER ERROR: limitGenomeGenerateRAM=0\nSOLUTION: please specify a >0 value for limitGenomeGenerateRAM\n".to_string());
+        // C++ writes this only to Log.out and calls exit(1)
+        return Err(crate::error_warning::fatal_error_log_only(
+            1,
+            "EXITING because of FATAL PARAMETER ERROR: limitGenomeGenerateRAM=0\nSOLUTION: please specify a >0 value for limitGenomeGenerateRAM\n",
+        ));
     } else if p.limit_genome_generate_ram > 1_000_000_000_000 {
         state.log_main.push_str(&format!(
             "WARNING: specified limitGenomeGenerateRAM={} bytes appears to be too large, if you do not have enough memory the code will crash!\n",
@@ -1015,14 +938,15 @@ pub fn parameters_l310_parameters_inputparameters(
                 if p.out_sam_type.len() < 2 {
                     return Err("EXITING because of fatal PARAMETER error: missing BAM option\nSOLUTION: re-run STAR with one of the allowed values of --outSAMtype BAM Unsorted OR SortedByCoordinate OR both\n".to_string());
                 }
-                for type1 in p.out_sam_type.iter().skip(1) {
+                for (ii, type1) in p.out_sam_type.iter().enumerate().skip(1) {
                     if type1 == "Unsorted" {
                         p.out_bam_unsorted = true;
                     } else if type1 == "SortedByCoordinate" {
                         p.out_bam_coord = true;
                     } else {
                         return Err(format!(
-                            "EXITING because of fatal input ERROR: unknown value for outSAMtype: {}\nSOLUTION: re-run STAR with one of the allowed values of --outSAMtype BAM Unsorted or SortedByCoordinate or both\n",
+                            "EXITING because of fatal input ERROR: unknown value for the word {} of outSAMtype: {}\nSOLUTION: re-run STAR with one of the allowed values of --outSAMtype BAM Unsorted or SortedByCoordinate or both\n",
+                            ii + 1,
                             type1
                         ));
                     }
@@ -1053,14 +977,31 @@ pub fn parameters_l310_parameters_inputparameters(
         } else {
             p.out_bam_sorting_thread_n
         };
+        // C++ computes (uint32)threads*3, which wraps (upstream bug U13)
         p.out_bam_coord_nbins = std::cmp::max(
-            p.out_bam_sorting_thread_nactual * 3,
+            p.out_bam_sorting_thread_nactual.checked_mul(3).ok_or_else(|| {
+                crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!("EXITING because of fatal PARAMETERS error: --outBAMsortingThreadN={} is too large\nSOLUTION: specify a smaller --outBAMsortingThreadN\n", p.out_bam_sorting_thread_nactual),
+                )
+            })?,
             p.out_bam_sorting_bins_n,
         );
-        p.out_bam_sorting_bin_start = vec![0; p.out_bam_coord_nbins as usize];
+        let mut bin_start = Vec::<u64>::new();
+        bin_start
+            .try_reserve_exact(p.out_bam_coord_nbins as usize)
+            .map_err(|_| {
+                crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_MEMORY_ALLOCATION,
+                    format!("EXITING because of FATAL ERROR: could not allocate memory for {} BAM sorting bins\nSOLUTION: reduce --outBAMsortingThreadN / --outBAMsortingBinsN\n", p.out_bam_coord_nbins),
+                )
+            })?;
+        bin_start.resize(p.out_bam_coord_nbins as usize, 0);
+        p.out_bam_sorting_bin_start = bin_start;
         if !p.out_bam_sorting_bin_start.is_empty() {
             p.out_bam_sorting_bin_start[0] = 1;
         }
+        p.shared_map_state.reset(); // bins not determined yet for this run
         p.out_bam_sort_tmp_dir = format!("{}/BAMsort/", p.out_file_tmp);
         if p.limit_bam_sort_ram == 0 && p.p_ge.g_load != "NoSharedMemory" {
             return Err(format!(
@@ -1074,8 +1015,76 @@ pub fn parameters_l310_parameters_inputparameters(
             );
         }
     }
+    let run_mode_align = p
+        .run_mode_in
+        .first()
+        .map(String::as_str)
+        .unwrap_or("alignReads")
+        == "alignReads";
+    if !p.out_bam_coord && p.out_wig_flags.yes && run_mode_align {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            "EXITING because of fatal PARAMETER error: generating signal with --outWigType requires sorted BAM\nSOLUTION: re-run STAR with with --outSAMtype BAM SortedByCoordinate, or, id you also need unsroted BAM, with --outSAMtype BAM SortedByCoordinate Unsorted\n",
+        ));
+    }
+    if state.par_array.first().is_some_and(|par| par.input_level > 0) {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            "EXITING because of fatal input ERROR: the version parameter versionGenome cannot be re-defined by the user\nSOLUTION: please remove this parameter from the command line or input files and re-start STAR\n",
+        ));
+    }
+    if p.run_thread_n <= 0 {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            format!(
+                "EXITING: fatal input ERROR: runThreadN must be >0, user-defined runThreadN={}\n",
+                p.run_thread_n
+            ),
+        ));
+    }
+    // C++ indexes these vectors with .at(0..3) (uncaught out_of_range abort
+    // for shorter vectors, upstream bug U05): reject them cleanly here.
+    for (name, len) in [
+        ("outSJfilterOverhangMin", p.out_sjfilter_overhang_min.len()),
+        ("outSJfilterCountUniqueMin", p.out_sjfilter_count_unique_min.len()),
+        ("outSJfilterCountTotalMin", p.out_sjfilter_count_total_min.len()),
+        ("outSJfilterDistToOtherSJmin", p.out_sjfilter_dist_to_other_sj_min.len()),
+        ("alignSJstitchMismatchNmax", p.align_sj_stitch_mismatch_nmax.len()),
+    ] {
+        if len < 4 {
+            return Err(crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_PARAMETER,
+                format!(
+                    "EXITING because of fatal PARAMETERS error: --{} requires 4 values (one per junction motif), but {} value(s) were given\nSOLUTION: specify 4 values for --{}\n",
+                    name, len, name
+                ),
+            ));
+        }
+    }
     if !p.out_sam_bool && p.out_sam_order == "PairedKeepInputOrder" {
         return Err("EXITING: fatal input ERROR: --outSAMorder=PairedKeepInputOrder is presently only compatible with SAM output, i.e. default --outSMAtype SAM\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or with --outSAMorder=PairedKeepInputOrder --outSMAtype SAM .\n".to_string());
+    }
+
+    // SJ filtering (Parameters.cpp:722-728): negative minimums mean "no
+    // output for this motif". Upstream aborts on .at(ii) with fewer than 4
+    // values; here it is a parameter error.
+    for (name, v) in [
+        ("outSJfilterOverhangMin", &mut p.out_sjfilter_overhang_min),
+        ("outSJfilterCountUniqueMin", &mut p.out_sjfilter_count_unique_min),
+        ("outSJfilterCountTotalMin", &mut p.out_sjfilter_count_total_min),
+        ("outSJfilterDistToOtherSJmin", &mut p.out_sjfilter_dist_to_other_sj_min),
+    ] {
+        if v.len() < 4 {
+            return Err(format!(
+                "EXITING because of fatal PARAMETER error: --{name} requires 4 values (one per motif type), found {}\nSOLUTION: re-run STAR with 4 values for --{name}\n",
+                v.len()
+            ));
+        }
+        for x in v.iter_mut().take(4) {
+            if *x < 0 {
+                *x = i32::MAX;
+            }
+        }
     }
 
     if p.out_sam_mapq_unique < 0 || p.out_sam_mapq_unique > 255 {
@@ -1084,6 +1093,9 @@ pub fn parameters_l310_parameters_inputparameters(
             p.out_sam_mapq_unique
         ));
     }
+
+    // variation and WASP (Parameters.cpp:854-887)
+    crate::variation::variation_wasp_parameters(p)?;
 
     p.out_sam_filter_keep_only_added_references = false;
     p.out_sam_filter_keep_all_added_references = false;
@@ -1114,7 +1126,6 @@ pub fn parameters_l310_parameters_inputparameters(
     match out_multimapper_order.as_str() {
         "Old_2.4" => {}
         "Random" => p.out_multimapper_order_random = true,
-        "SortedByCoordinate" => {}
         other => {
             return Err(format!(
                 "EXITING because of FATAL INPUT ERROR: unknown/unimplemented value for --outMultimapperOrder: {}\nSOLUTION: specify one of the allowed values: Old_2.4 or SortedByCoordinate or Random\n",
@@ -1143,28 +1154,23 @@ pub fn parameters_l310_parameters_inputparameters(
             }
         }
     }
-    p.quant_tr_sam_bam_yes = p.quant_tr_sam_yes && quant_transcriptome_bam_compression != -2;
-    p.quant_tr_sam_indel = true;
-    p.quant_tr_sam_single_end = true;
-    p.quant_tr_sam_soft_clip = true;
-    match quant_transcriptome_sam_output.first().map(|s| s.as_str()) {
-        Some("BanSingleEnd_BanIndels_ExtendSoftclip") | None => {
-            p.quant_tr_sam_indel = false;
-            p.quant_tr_sam_single_end = false;
-            p.quant_tr_sam_soft_clip = false;
-        }
-        Some("BanSingleEnd") => {
-            p.quant_tr_sam_single_end = false;
-        }
-        Some("BanSingleEnd_ExtendSoftclip") => {
-            p.quant_tr_sam_single_end = false;
-            p.quant_tr_sam_soft_clip = false;
-        }
-        Some(other) => {
-            return Err(format!(
-                "EXITING because of fatal INPUT error: unrecognized option in --quantTranscriptomeSAMoutput={}\nSOLUTION: use one of the allowed values of --quantTranscriptomeSAMoutput : BanSingleEnd_BanIndels_ExtendSoftclip, BanSingleEnd, BanSingleEnd_ExtendSoftclip .\n",
-                other
-            ));
+    // C++: bamYes if bamCompression > -2; the trSAM output flags are only
+    // set for TranscriptomeSAM, and unknown values are silently ignored
+    // (all flags stay false, i.e. BanSingleEnd_BanIndels_ExtendSoftclip).
+    p.quant_tr_sam_bam_yes = p.quant_tr_sam_yes && quant_transcriptome_bam_compression > -2;
+    p.quant_tr_sam_indel = false;
+    p.quant_tr_sam_single_end = false;
+    p.quant_tr_sam_soft_clip = false;
+    if p.quant_tr_sam_yes {
+        match quant_transcriptome_sam_output.first().map(|s| s.as_str()) {
+            Some("BanSingleEnd") => {
+                p.quant_tr_sam_indel = true;
+                p.quant_tr_sam_soft_clip = true;
+            }
+            Some("BanSingleEnd_ExtendSoftclip") => {
+                p.quant_tr_sam_indel = true;
+            }
+            _ => {}
         }
     }
     p.quant_gene_full_yes = false;
@@ -1203,12 +1209,28 @@ pub fn parameters_l310_parameters_inputparameters(
         p.two_pass_dir = format!("{}_STARpass1/", p.out_file_name_prefix);
     }
 
-    let sam_attr_log = parameters_samattributes_l4_parameters_samattributes(p)?;
-    state.log_main.push_str(&sam_attr_log);
-
+    // C++ order: readFilesInit (Parameters.cpp:745) before samAttributes (:957)
     let read_files_log =
         parameters_readfilesinit_l8_parameters_readfilesinit(p, manifest_contents)?;
     state.log_main.push_str(&read_files_log);
+
+    if run_mode_align
+        && p.p_ge.g_load != "Remove"
+        && p.p_ge.g_load != "LoadAndExit"
+        && p.read_nends > 2
+        && p.p_solo.type_str == "None"
+    {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            format!(
+                "EXITING: because of fatal input ERROR: number of read mates files > 2: {}\nSOLUTION:specify only one or two files in the --readFilesIn option. If file names contain spaces, use quotes: \"file name\"\n",
+                p.read_nends
+            ),
+        ));
+    }
+
+    let sam_attr_log = parameters_samattributes_l4_parameters_samattributes(p)?;
+    state.log_main.push_str(&sam_attr_log);
 
     p.read_in_open = vec![true; p.read_files_in.len()];
     p.read_files_command_pid = vec![0; p.read_files_in.len()];
@@ -1241,6 +1263,18 @@ pub fn parameters_l310_parameters_inputparameters(
     p.sjdb_insert_yes = p.p_ge.sjdb_file_chr_start_end.first().map(|s| s.as_str()) != Some("-")
         || p.p_ge.sjdb_gtf_file != "-"
         || p.two_pass_yes;
+    if p.p_ge.g_load != "NoSharedMemory" && p.sjdb_insert_yes {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            "EXITING because of fatal PARAMETERS error: on the fly junction insertion and 2-pass mappng cannot be used with shared memory genome \nSOLUTION: run STAR with --genomeLoad NoSharedMemory to avoid using shared memory\n",
+        ));
+    }
+    if run_mode_align && p.sjdb_insert_yes && p.p_ge.sjdb_overhang == 0 {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            "EXITING because of fatal PARAMETERS error: pGe.sjdbOverhang <=0 while junctions are inserted on the fly with --sjdbFileChrStartEnd or/and --sjdbGTFfile\nSOLUTION: specify pGe.sjdbOverhang>0, ideally readmateLength-1",
+        ));
+    }
     if p.sjdb_insert_yes {
         p.sjdb_insert_out_dir = format!("{}_STARgenome/", p.out_file_name_prefix);
     }
@@ -1299,7 +1333,17 @@ pub fn parameters_l310_parameters_inputparameters(
                     other
                 ));
             }
-            None => {}
+            None => {
+                // C++ alignEndsProtrude.in.at(1) throws out_of_range and
+                // aborts (upstream bug U04): give a clean fatal error.
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING because of fatal PARAMETERS error: --alignEndsProtrude {} requires a second value\nSOLUTION: use allowed option: ConcordantPair or DiscordantPair",
+                        p.align_ends_protrude.n_bases_max
+                    ),
+                ));
+            }
         }
     }
 
@@ -1321,11 +1365,22 @@ pub fn parameters_l310_parameters_inputparameters(
         /* peOverlap.yes is represented by pe_overlap_nbases_min > 0 */
     }
 
-    if p.chunk_in_size_bytes_array > 0 {
+    {
         p.chunk_in_size_bytes_array /= p.read_nends.max(1) as u64;
-        p.chunk_in_size_bytes = p.chunk_in_size_bytes_array.saturating_sub(
-            2 * (DEF_READ_SEQ_LENGTH_MAX as u64 + 1) + 2 * DEF_READ_NAME_LENGTH_MAX as u64,
-        );
+        let reserve =
+            2 * (DEF_READ_SEQ_LENGTH_MAX as u64 + 1) + 2 * DEF_READ_NAME_LENGTH_MAX as u64;
+        // C++ subtracts in unsigned arithmetic and wraps for small buffers,
+        // then segfaults (upstream bug U07): reject such values cleanly.
+        if p.chunk_in_size_bytes_array <= reserve {
+            return Err(crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_PARAMETER,
+                format!(
+                    "EXITING because of FATAL input ERROR: --limitIObufferSize input buffer is too small: {} bytes per mate, must be > {}\nSOLUTION: specify a larger first value of --limitIObufferSize\n",
+                    p.chunk_in_size_bytes_array, reserve
+                ),
+            ));
+        }
+        p.chunk_in_size_bytes = p.chunk_in_size_bytes_array - reserve;
     }
 
     p.out_sj = match out_sj_type.first().map(|s| s.as_str()) {
@@ -1360,7 +1415,104 @@ pub fn parameters_l310_parameters_inputparameters(
         .log_main
         .push_str("Finished loading and checking parameters\n");
 
+    p.p_ge.sjdb_overhang_input_level = state
+        .par_array
+        .iter()
+        .find(|par| par.name_string == "sjdbOverhang")
+        .map_or(0, |par| par.input_level);
+
+    Ok(())
+}
+
+/// Build (commandLine, commandLineFile) from argv like Parameters.cpp:331-360.
+pub fn parameters_command_line_file(arg_in: &[String]) -> (String, String) {
+    let mut command_line = String::new();
+    let mut command_line_file = String::new();
+    if arg_in.len() <= 1 {
+        return (command_line, command_line_file);
+    }
+    let has_space = |s: &str| s.contains(' ') || s.contains('\t');
+    command_line.push_str(&arg_in[0]);
+    for one_arg_in in arg_in.iter().skip(1) {
+        let mut one_arg = one_arg_in.clone();
+        if let Some(found) = one_arg.find('=').filter(|_| one_arg.starts_with("--")) {
+            let key = &one_arg[2..found];
+            let mut val = one_arg[found + 1..].to_string();
+            if has_space(&val) {
+                val = format!("\"{}\"", val);
+            }
+            command_line_file.push('\n');
+            command_line_file.push_str(key);
+            command_line_file.push(' ');
+            command_line_file.push_str(&val);
+        } else if let Some(name) = one_arg.strip_prefix("--") {
+            command_line_file.push('\n');
+            command_line_file.push_str(name);
+        } else {
+            if has_space(&one_arg) {
+                one_arg = format!("\"{}\"", one_arg);
+            }
+            command_line_file.push(' ');
+            command_line_file.push_str(&one_arg);
+        }
+        command_line.push(' ');
+        command_line.push_str(&one_arg);
+    }
+    (command_line, command_line_file)
+}
+
+/// Scan the default parameters and the initial command-line parameters
+/// (level 1: parametersFiles, outFileNamePrefix, outTmpDir, outTmpKeep, outStd)
+/// like Parameters.cpp:318-361, before Log.out exists.
+pub fn parameters_initial_scan(
+    arg_in: &[String],
+    parameters_default: &str,
+) -> Result<crate::parameter_info::ParametersScanState, String> {
+    let mut state = parameters_l19_parameters_parameters();
+    parameters_l1197_parameters_scanalllines(parameters_default, 0, -1, &mut state)?;
+    let (_, command_line_file) = parameters_command_line_file(arg_in);
+    parameters_l1197_parameters_scanalllines(&command_line_file, 1, 2, &mut state)?;
+    state.log_main.clear();
     Ok(state)
+}
+
+/// Scan all parameter sources (defaults, command line, parameter files) and
+/// return the final scan state; used to look up values (e.g. file names)
+/// before `inputParameters` runs.
+pub fn parameters_scan_all_sources(
+    arg_in: &[String],
+    parameters_default: &str,
+    parameter_files: &[(String, String)],
+) -> Result<crate::parameter_info::ParametersScanState, String> {
+    let mut state = parameters_initial_scan(arg_in, parameters_default)?;
+    let (_, command_line_file) = parameters_command_line_file(arg_in);
+    for (file_name, file_contents) in parameter_files.iter() {
+        state.parameter_input_name.push(file_name.clone());
+        parameters_l1197_parameters_scanalllines(
+            file_contents,
+            state.parameter_input_name.len() as i32 - 1,
+            -1,
+            &mut state,
+        )?;
+    }
+    if arg_in.len() > 1 {
+        parameters_l1197_parameters_scanalllines(&command_line_file, 2, -1, &mut state)?;
+    }
+    state.log_main.clear();
+    Ok(state)
+}
+
+/// Parsed (C++ stream semantics) values of one parameter from a scan state.
+pub fn parameters_scanned_values(
+    state: &crate::parameter_info::ParametersScanState,
+    name: &str,
+) -> Vec<String> {
+    let Some(par) = state.par_array.iter().find(|par| par.name_string == name) else {
+        return Vec::new();
+    };
+    let (is_vector, par_type) = crate::parameter_info::parameter_type(name)
+        .unwrap_or((false, crate::parameter_info::ParType::Str));
+    crate::parameter_info::parameter_value_tokens(&par.value_line, is_vector, par_type)
 }
 
 #[doc = "Original `Parameters::scanAllLines` at STAR/source/Parameters.cpp:1197. Args: streamIn: istream, inputLevel: int, inputLevelRequested: int"]
@@ -1399,7 +1551,9 @@ pub fn parameters_l1205_parameters_scanoneline(
         return Ok(0);
     }
 
-    let mut words = line_in.split_whitespace();
+    let mut words = line_in
+        .split(crate::parameter_info::cpp_is_space)
+        .filter(|w| !w.is_empty());
     let par_in = words.next().unwrap_or("");
     if par_in.is_empty() || par_in.starts_with("//") || par_in.starts_with('#') {
         return Ok(0);
@@ -1453,7 +1607,10 @@ pub fn parameters_l1205_parameters_scanoneline(
             "{:<width$}{} ... is RE-DEFINED on Command Line as: {}\n",
             state.par_array[i_par].name_string,
             par_v_all,
-            state.par_array[i_par].value_line,
+            crate::parameter_info::format_parameter_value(
+                &state.par_array[i_par].name_string,
+                &state.par_array[i_par].value_line
+            ),
             width = PAR_NAME_PRINT_WIDTH
         ));
     } else if state.par_array[i_par].input_level_allowed > 0
@@ -1484,12 +1641,17 @@ pub fn parameters_l1205_parameters_scanoneline(
             par_in, input_name
         ));
     } else {
-        state.par_array[i_par].value_line = par_v_all.trim_start().to_string();
+        state.par_array[i_par].value_line = par_v_all
+            .trim_start_matches(crate::parameter_info::cpp_is_space)
+            .to_string();
         state.par_array[i_par].input_level = input_level;
         state.log_main.push_str(&format!(
             "{:<width$}{}",
             state.par_array[i_par].name_string,
-            state.par_array[i_par].value_line,
+            crate::parameter_info::format_parameter_value(
+                &state.par_array[i_par].name_string,
+                &state.par_array[i_par].value_line
+            ),
             width = PAR_NAME_PRINT_WIDTH
         ));
         if state.par_array[i_par].input_level > 0 {

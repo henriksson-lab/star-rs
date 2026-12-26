@@ -10,6 +10,20 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("star_rs_{label}_{}_{}", std::process::id(), unique))
 }
 
+/// Locate the original STAR binary: `STAR_RS_ORIGINAL_STAR` if set, otherwise the
+/// vendored prebuilt binary matching the host OS.
+fn original_star_bin(manifest_dir: &Path) -> PathBuf {
+    if let Ok(p) = std::env::var("STAR_RS_ORIGINAL_STAR") {
+        return PathBuf::from(p);
+    }
+    let rel = if cfg!(target_os = "macos") {
+        "STAR/bin/MacOSX_x86_64/STAR"
+    } else {
+        "STAR/bin/Linux_x86_64_static/STAR"
+    };
+    manifest_dir.join(rel)
+}
+
 fn run_original_star(star_bin: &Path, args: &[String]) {
     let run_dir = unique_temp_dir("original_star_cwd");
     std::fs::create_dir_all(&run_dir).unwrap();
@@ -134,7 +148,7 @@ const TWENTY_READ_FASTQ: &str = concat!(
 #[test]
 fn rust_matches_original_star_on_twenty_read_window_stress_fixture() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -258,7 +272,7 @@ fn real_world_conformance_from_env_matches_original_star_core_sam_fields() {
         return;
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping real-world conformance: {} is absent",
@@ -427,7 +441,7 @@ fn real_world_conformance_from_env_matches_original_star_core_sam_fields() {
 #[test]
 fn rust_matches_original_star_on_cpp_generated_unique_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -580,7 +594,7 @@ fn rust_matches_original_star_on_cpp_generated_unique_read() {
 #[test]
 fn rust_matches_original_star_too_many_paired_repeated_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -678,7 +692,7 @@ fn rust_matches_original_star_too_many_paired_repeated_read() {
 #[test]
 fn rust_matches_original_star_high_nmax_paired_repeated_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -783,7 +797,7 @@ fn rust_matches_original_star_high_nmax_paired_repeated_read() {
 #[test]
 fn rust_matches_original_star_annotated_spliced_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -923,7 +937,7 @@ fn rust_matches_original_star_annotated_spliced_read() {
 #[test]
 fn rust_matches_original_star_novel_spliced_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -1041,7 +1055,7 @@ fn rust_matches_original_star_novel_spliced_read() {
     assert_eq!(rust_result.exit_code, 0);
     assert_eq!(rust_result.stats_all.read_n, 1);
     assert_eq!(rust_result.stats_all.mapped_reads_u, 1);
-    assert_eq!(rust_result.stats_all.splices_n.iter().sum::<u32>(), 1);
+    assert_eq!(rust_result.stats_all.splices_n.iter().sum::<u64>(), 1);
     assert_eq!(
         rust_result.stats_all.splices_n[1] + rust_result.stats_all.splices_n[2],
         1
@@ -1057,7 +1071,7 @@ fn rust_matches_original_star_novel_spliced_read() {
 #[test]
 fn rust_matches_original_star_chimeric_split_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -1200,6 +1214,291 @@ fn rust_matches_original_star_chimeric_split_read() {
     let cpp_sam = std::fs::read_to_string(dir.join("cpp/Chimeric.out.sam")).unwrap();
     let rust_sam = std::fs::read_to_string(dir.join("rust/Chimeric.out.sam")).unwrap();
     assert_eq!(sam_records(&cpp_sam), sam_records(&rust_sam));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Decompresses a BGZF BAM file and returns (header text without @PG/@CO
+/// lines, reference block, records).
+fn bam_parse_for_parity(path: &Path) -> (String, Vec<u8>, Vec<Vec<u8>>) {
+    use std::io::Read;
+    let compressed = std::fs::read(path).unwrap();
+    let mut raw = Vec::new();
+    flate2::read::MultiGzDecoder::new(&compressed[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    assert_eq!(&raw[0..4], b"BAM\x01", "{} is not a BAM file", path.display());
+    let rd = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap()) as usize;
+    let l_text = rd(4);
+    let text = String::from_utf8_lossy(&raw[8..8 + l_text]).to_string();
+    let text: String = text
+        .split('\n')
+        .filter(|l| !l.starts_with("@PG") && !l.starts_with("@CO"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut o = 8 + l_text;
+    let n_ref = rd(o);
+    let refs_start = o;
+    o += 4;
+    for _ in 0..n_ref {
+        let l_name = rd(o);
+        o += 4 + l_name + 4;
+    }
+    let refs = raw[refs_start..o].to_vec();
+    let mut records = Vec::new();
+    while o < raw.len() {
+        let block_size = rd(o);
+        records.push(raw[o..o + 4 + block_size].to_vec());
+        o += 4 + block_size;
+    }
+    assert_eq!(
+        raw.windows(4).filter(|w| w == b"BAM\x01").count(),
+        1,
+        "{}: more than one BAM header in the stream",
+        path.display()
+    );
+    (text, refs, records)
+}
+
+fn assert_bam_parity(label: &str, cpp: &Path, rust: &Path) {
+    let (cpp_text, cpp_refs, cpp_records) = bam_parse_for_parity(cpp);
+    let (rust_text, rust_refs, rust_records) = bam_parse_for_parity(rust);
+    assert_eq!(cpp_text, rust_text, "{label}: header text differs");
+    assert_eq!(cpp_refs, rust_refs, "{label}: reference block differs");
+    assert_eq!(
+        cpp_records.len(),
+        rust_records.len(),
+        "{label}: record count differs"
+    );
+    for (i, (c, r)) in cpp_records.iter().zip(rust_records.iter()).enumerate() {
+        assert_eq!(c, r, "{label}: record {i} differs");
+    }
+}
+
+#[test]
+fn rust_matches_original_star_bam_outputs() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let star_bin = original_star_bin(&manifest_dir);
+    if !star_bin.exists() {
+        eprintln!(
+            "skipping original STAR parity test: {} is absent",
+            star_bin.display()
+        );
+        return;
+    }
+
+    let dir = unique_temp_dir("cpp_parity_bam");
+    let genome_dir = dir.join("genome");
+    std::fs::create_dir_all(&genome_dir).unwrap();
+
+    // deterministic pseudo-random genome and reads
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let rand_seq = |n: usize, next: &mut dyn FnMut() -> u64| -> String {
+        (0..n).map(|_| b"ACGT"[(next() % 4) as usize] as char).collect()
+    };
+    let chr1 = rand_seq(8000, &mut next);
+    let chr2 = rand_seq(8000, &mut next);
+    let fasta = dir.join("g.fa");
+    std::fs::write(&fasta, format!(">chr1\n{chr1}\n>chr2\n{chr2}\n")).unwrap();
+    let gtf = dir.join("a.gtf");
+    std::fs::write(
+        &gtf,
+        "chr1\tt\texon\t1000\t1500\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n\
+         chr1\tt\texon\t3000\t3500\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n",
+    )
+    .unwrap();
+    let rc = |s: &str| -> String {
+        s.bytes()
+            .rev()
+            .map(|b| match b {
+                b'A' => 'T',
+                b'C' => 'G',
+                b'G' => 'C',
+                _ => 'A',
+            })
+            .collect()
+    };
+    let mut fq1 = String::new();
+    let mut fq2 = String::new();
+    let qual = "I".repeat(50);
+    let mut add = |name: &str, a: &str, b: &str| {
+        fq1.push_str(&format!("@{name}\n{a}\n+\n{}\n", &qual[..a.len()]));
+        fq2.push_str(&format!("@{name}\n{b}\n+\n{}\n", &qual[..b.len()]));
+    };
+    for i in 0..300 {
+        let c = if next() % 2 == 0 { &chr1 } else { &chr2 };
+        let s = (next() % 7500) as usize;
+        let ins = 150 + (next() % 250) as usize;
+        let ins = ins.min(c.len() - s);
+        add(&format!("r{i}"), &c[s..s + 50], &rc(&c[s + ins - 50..s + ins]));
+    }
+    // Duplicate pairs at the same coordinates on both chromosomes. All but one
+    // pair per group carry a mismatch in mate 1, so the best-scoring pair is
+    // unique (upstream picks among equal scores in qsort order, which is
+    // platform dependent).
+    let mismatch = |seq: &str, k: usize| -> String {
+        let mut b = seq.as_bytes().to_vec();
+        let i = 10 + 7 * k;
+        b[i] = if b[i] == b'A' { b'C' } else { b'A' };
+        String::from_utf8(b).unwrap()
+    };
+    for k in 0..3 {
+        let a1 = if k == 0 { chr1[5000..5050].to_string() } else { mismatch(&chr1[5000..5050], k) };
+        let a2 = if k == 2 { chr2[5000..5050].to_string() } else { mismatch(&chr2[5000..5050], k) };
+        add(&format!("d1_{k}"), &a1, &rc(&chr1[5250..5300]));
+        add(&format!("d2_{k}"), &a2, &rc(&chr2[5250..5300]));
+    }
+    for k in 0..5 {
+        let a = format!("{}{}", &chr1[1470..1500], &chr1[2999..3019]);
+        add(&format!("sp{k}"), &a, &rc(&chr1[3100..3150]));
+    }
+    for k in 0..5 {
+        let a = rand_seq(50, &mut next);
+        let b = rand_seq(50, &mut next);
+        add(&format!("un{k}"), &a, &b);
+    }
+    let r1 = dir.join("r1.fq");
+    let r2 = dir.join("r2.fq");
+    std::fs::write(&r1, fq1).unwrap();
+    std::fs::write(&r2, fq2).unwrap();
+
+    let s = |x: &Path| x.to_string_lossy().to_string();
+    run_original_star(
+        &star_bin,
+        &[
+            "--runMode",
+            "genomeGenerate",
+            "--genomeDir",
+            &s(&genome_dir),
+            "--genomeFastaFiles",
+            &s(&fasta),
+            "--sjdbGTFfile",
+            &s(&gtf),
+            "--sjdbOverhang",
+            "49",
+            "--genomeSAindexNbases",
+            "6",
+            "--outFileNamePrefix",
+            &format!("{}/", s(&genome_dir)),
+        ]
+        .map(|x| x.to_string()),
+    );
+
+    let align_args: Vec<String> = [
+        "--genomeDir",
+        &s(&genome_dir),
+        "--readFilesIn",
+        &s(&r1),
+        &s(&r2),
+        "--outSAMtype",
+        "BAM",
+        "Unsorted",
+        "SortedByCoordinate",
+        "--outSAMunmapped",
+        "Within",
+        "KeepPairs",
+        "--outSAMattributes",
+        "NH",
+        "HI",
+        "AS",
+        "nM",
+        "NM",
+        "MD",
+        "jM",
+        "jI",
+        "MC",
+        "ch",
+        "--outBAMsortingBinsN",
+        "5",
+        "--outBAMcompression",
+        "-1",
+    ]
+    .map(|x| x.to_string())
+    .to_vec();
+    let cpp_prefix = format!("{}/cpp/", s(&dir));
+    let rust_prefix = format!("{}/rust/", s(&dir));
+    std::fs::create_dir_all(&cpp_prefix).unwrap();
+    std::fs::create_dir_all(&rust_prefix).unwrap();
+    run_original_star(
+        &star_bin,
+        &[
+            align_args.clone(),
+            vec!["--outFileNamePrefix".to_string(), cpp_prefix.clone()],
+        ]
+        .concat(),
+    );
+    let rust_result = run_cli(
+        &[
+            vec![
+                "STAR".to_string(),
+                "--outFileNamePrefix".to_string(),
+                rust_prefix.clone(),
+            ],
+            align_args,
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert_eq!(rust_result.exit_code, 0);
+    assert_bam_parity(
+        "unsorted",
+        Path::new(&format!("{cpp_prefix}Aligned.out.bam")),
+        Path::new(&format!("{rust_prefix}Aligned.out.bam")),
+    );
+    assert_bam_parity(
+        "sorted",
+        Path::new(&format!("{cpp_prefix}Aligned.sortedByCoord.out.bam")),
+        Path::new(&format!("{rust_prefix}Aligned.sortedByCoord.out.bam")),
+    );
+
+    // bamRemoveDuplicates on the sorted BAM written by the original STAR
+    let sorted = format!("{cpp_prefix}Aligned.sortedByCoord.out.bam");
+    let cpp_dedup = format!("{}/cpp_dedup/", s(&dir));
+    let rust_dedup = format!("{}/rust_dedup/", s(&dir));
+    std::fs::create_dir_all(&cpp_dedup).unwrap();
+    std::fs::create_dir_all(&rust_dedup).unwrap();
+    let dedup_args: Vec<String> = [
+        "--runMode",
+        "inputAlignmentsFromBAM",
+        "--inputBAMfile",
+        &sorted,
+        "--bamRemoveDuplicatesType",
+        "UniqueIdentical",
+    ]
+    .map(|x| x.to_string())
+    .to_vec();
+    run_original_star(
+        &star_bin,
+        &[
+            dedup_args.clone(),
+            vec!["--outFileNamePrefix".to_string(), cpp_dedup.clone()],
+        ]
+        .concat(),
+    );
+    let rust_result = run_cli(
+        &[
+            vec![
+                "STAR".to_string(),
+                "--outFileNamePrefix".to_string(),
+                rust_dedup.clone(),
+            ],
+            dedup_args,
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert_eq!(rust_result.exit_code, 0);
+    assert_bam_parity(
+        "bamRemoveDuplicates",
+        Path::new(&format!("{cpp_dedup}Processed.out.bam")),
+        Path::new(&format!("{rust_dedup}Processed.out.bam")),
+    );
 
     std::fs::remove_dir_all(dir).unwrap();
 }

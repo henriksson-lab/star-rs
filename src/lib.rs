@@ -143,6 +143,7 @@ pub mod splice_graph_find_super_tr;
 pub mod splice_graph_sw_score_spliced;
 pub mod star;
 pub mod stats;
+pub mod std_random;
 pub mod stitch_align_to_transcript;
 pub mod stitch_gap_indel;
 pub mod stitch_window_aligns;

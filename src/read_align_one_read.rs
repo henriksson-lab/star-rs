@@ -248,7 +248,7 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
 
     read_align.stats_ra.read_n += 1;
     read_align.stats_ra.read_bases +=
-        (read_align.read_length[0] + read_align.read_length[1]) as u32;
+        read_align.read_length[0] + read_align.read_length[1];
     let read_bases = read_align.read_length[0] + read_align.read_length[1];
     read_align.out_filter_mismatch_nmax_total = std::cmp::min(
         p.out_filter_mismatch_nmax as u64,
@@ -306,8 +306,7 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
     )?;
     read_align.tr_init = pe_tr_init;
 
-    let rng_snapshot = read_align.rng_uniform_real_0_to_1;
-    readalign_multmapselect_inner(
+    read_align.tr_mult_best_index = readalign_multmapselect_inner(
         &mut read_align.n_tr,
         &mut read_align.tr_best,
         read_align.l_read,
@@ -320,21 +319,9 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         p.out_multimapper_order_random,
         p.out_sam_mult_nmax_is_limited,
         &p.out_sam_primary_flag,
-        &rng_snapshot,
+        &mut read_align.rng_mult_order,
         &mut result.tr_mult,
     )?;
-    if p.read_nmates == 2 {
-        expand_collapsed_same_locus_paired_multimaps(
-            read_align,
-            map_gen,
-            &mut result.tr_mult,
-            read_align.tr_best.max_score,
-            p.out_multimapper_order_random,
-            p.out_sam_mult_nmax_is_limited,
-            &p.out_sam_primary_flag,
-            &rng_snapshot,
-        );
-    }
     readalign_mappedfilter_l3_readalign_mappedfilter(
         read_align,
         p.out_filter_score_min,
@@ -354,7 +341,7 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         p.out_multimapper_order_random,
         p.out_sam_mult_nmax_is_limited,
         &p.out_sam_primary_flag,
-        &rng_snapshot,
+        &read_align.rng_mult_order,
     );
 
     if !read_align.pe_ov.yes {
@@ -381,9 +368,9 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         p,
         map_gen,
         gen_out,
-        Some(&result.aligns_gen_out),
+        Some(&mut result.aligns_gen_out),
         wasp_remap_outcomes,
-    );
+    )?;
 
     let mut solo_read = std::mem::take(&mut read_align.solo_read);
     let read_name_extra = std::mem::take(&mut read_align.read_name_extra);

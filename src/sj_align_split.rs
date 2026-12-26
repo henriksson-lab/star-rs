@@ -20,7 +20,7 @@ pub fn sjalignsplit_l3_sjalignsplit(
         *isj = (a1 - map_gen.sj_gstart) / map_gen.sjdb_length as u64;
         *a_length_d = map_gen.sjdb_overhang as u64 - sj1;
         *a_length_a = a_length - *a_length_d;
-        *a1_d = map_gen.sj_dstart[*isj as usize] + sj1;
+        *a1_d = map_gen.sj_dstart[*isj as usize].wrapping_add(sj1);
         *a1_a = map_gen.sj_astart[*isj as usize];
         true
     } else {

@@ -31,6 +31,7 @@ pub fn readalign_peoverlapmergemap_l4_readalign_peoverlapmergemap(
         return Ok(result);
     }
 
+    crate::read_align::readalign_ensure_aux_initialized(pe_merge_ra, read_align, p, map_gen);
     readalign_waspmap_l115_readalign_copyread(pe_merge_ra, read_align);
     readalign_peoverlapmergemap_l79_readalign_pemergemates(
         pe_merge_ra,
@@ -203,7 +204,13 @@ pub fn readalign_peoverlapmergemap_l136_transcript_peoverlapsetope(
             }
 
             let out_exon = transcript.n_exons as usize;
-            // Fixed-size arrays sized at MAX_N_EXONS need no resize; bounds check below.
+            if out_exon >= MAX_N_EXONS {
+                // C++ writes exons[MAX_N_EXONS] out of bounds, then fails the
+                // conversion (nExons>MAX_N_EXONS). Same result, no OOB write.
+                transcript.max_score = 0;
+                transcript.n_exons = 0;
+                return;
+            }
 
             transcript.exons[out_exon][EX_IFRAG] = if imate == 0 { t.str_ } else { 1 - t.str_ };
             transcript.exons[out_exon][EX_SJA] = t.exons[iex][EX_SJA];
@@ -239,11 +246,15 @@ pub fn readalign_peoverlapmergemap_l136_transcript_peoverlapsetope(
             }
         }
 
-        let last = transcript.n_exons as usize - 1;
-        transcript.canon_sj[last] = -3;
-        transcript.sj_annot[last] = 0;
-        transcript.sj_str[last] = 0;
-        transcript.shift_sj[last] = [0, 0];
+        // C++ writes canonSJ[nExons-1] even when this mate got no exons
+        // (index -1: stray writes into unused Transcript slots). Skip it.
+        if transcript.n_exons > 0 {
+            let last = transcript.n_exons as usize - 1;
+            transcript.canon_sj[last] = -3;
+            transcript.sj_annot[last] = 0;
+            transcript.sj_str[last] = 0;
+            transcript.shift_sj[last] = [0, 0];
+        }
     }
 
     transcript.intron_motifs = t.intron_motifs;

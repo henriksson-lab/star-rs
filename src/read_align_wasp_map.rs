@@ -11,59 +11,64 @@ pub fn readalign_waspmap_l3_readalign_waspmap(
     p: &crate::parameters_chimeric::Parameters,
     map_gen: &crate::genome::Genome,
     gen_out: Option<&crate::genome::Genome>,
-    aligns_gen_out: Option<&crate::quantifications::ReadAlignGenomeTransformResult>,
+    aligns_gen_out: Option<&mut crate::quantifications::ReadAlignGenomeTransformResult>,
     remap_outcomes: &[crate::quantifications::WaspMapOutcome],
-) -> crate::quantifications::WaspMapResult {
+) -> Result<crate::quantifications::WaspMapResult, String> {
     let mut result = crate::quantifications::WaspMapResult::default();
 
     if !p.wasp_yes {
         read_align.wasp_type = -1;
         result.wasp_type = read_align.wasp_type;
-        return result;
+        return Ok(result);
     }
 
     let mut n_tr1 = read_align.n_tr;
     let mut align1 = read_align.tr_best.clone();
-    let mut var1 = map_gen.var.clone();
+    let mut var1 = &map_gen.var;
     if p.p_ge.transform.out_yes {
+        if let Some(gen_out) = gen_out {
+            var1 = &gen_out.var;
+        }
         if let Some(aligns_gen_out) = aligns_gen_out {
             n_tr1 = aligns_gen_out.al_n as u64;
-            if let Some(al) = aligns_gen_out.al_mult.first() {
+            // C++: align1 = alignsGenOut.alMult[0]; align1->variationAdjust(...)
+            // modifies the output transcript in place.
+            if let Some(al) = aligns_gen_out.al_mult.first_mut() {
+                if let Some(gen_out) = gen_out {
+                    let read_index = if al.str_ == 0 { 0 } else { 2 };
+                    transcript_variationadjust_l4_transcript_variationadjust(
+                        al,
+                        gen_out,
+                        &read_align.read1[read_index],
+                    );
+                }
                 align1 = al.clone();
             }
-        }
-        if let Some(gen_out) = gen_out {
-            var1 = gen_out.var.clone();
-            let read_index = if align1.str_ == 0 { 0 } else { 2 };
-            transcript_variationadjust_l4_transcript_variationadjust(
-                &mut align1,
-                gen_out,
-                &read_align.read1[read_index],
-            );
         }
     }
 
     if align1.var_allele.is_empty() {
         read_align.wasp_type = -1;
         result.wasp_type = read_align.wasp_type;
-        return result;
+        return Ok(result);
     } else if n_tr1 > 1 {
         read_align.wasp_type = 2;
         result.wasp_type = read_align.wasp_type;
-        return result;
+        return Ok(result);
     } else if align1.var_allele.len() > 10 {
         read_align.wasp_type = 7;
         result.wasp_type = read_align.wasp_type;
-        return result;
+        return Ok(result);
     }
 
+    crate::read_align::readalign_ensure_aux_initialized(wasp_ra, read_align, p, map_gen);
     readalign_waspmap_l115_readalign_copyread(wasp_ra, read_align);
     let v_a = align1.var_allele.clone();
     for &a in &v_a {
         if a > 3 {
             read_align.wasp_type = 3;
             result.wasp_type = read_align.wasp_type;
-            return result;
+            return Ok(result);
         }
     }
 
@@ -108,47 +113,96 @@ pub fn readalign_waspmap_l3_readalign_waspmap(
                 read1: wasp_ra.read1.clone(),
             });
 
-        let Some(outcome) = remap_outcomes.get(result.requests.len() - 1) else {
-            result.wasp_type = read_align.wasp_type;
-            return result;
-        };
-
-        let (n_tr2, align2) = if p.p_ge.transform.out_yes {
-            if let Some(transformed) = &outcome.transformed {
-                (
-                    transformed.al_n as u64,
-                    transformed
-                        .al_mult
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| outcome.align.clone()),
-                )
+        let (unmap_type2, n_tr2, align2) = if remap_outcomes.is_empty() {
+            // C++: waspRA->mapOneRead(); multMapSelect(); mappedFilter();
+            readalign_maponeread_l6_readalign_maponeread(wasp_ra, map_gen, p)?;
+            wasp_ra.tr_mult_best_index = readalign_multmapselect_inner(
+                &mut wasp_ra.n_tr,
+                &mut wasp_ra.tr_best,
+                wasp_ra.l_read,
+                wasp_ra.n_w,
+                &wasp_ra.n_win_tr,
+                map_gen,
+                &mut wasp_ra.tr_all,
+                p.out_filter_multimap_score_range,
+                p.out_filter_multimap_nmax,
+                p.out_multimapper_order_random,
+                p.out_sam_mult_nmax_is_limited,
+                &p.out_sam_primary_flag,
+                &mut wasp_ra.rng_mult_order,
+                &mut wasp_ra.tr_mult,
+            )?;
+            readalign_mappedfilter_l3_readalign_mappedfilter(
+                wasp_ra,
+                p.out_filter_score_min,
+                p.out_filter_score_min_over_lread,
+                p.out_filter_match_nmin,
+                p.out_filter_match_nmin_over_lread,
+                p.out_filter_mismatch_nover_lmax,
+                p.out_filter_multimap_nmax,
+            );
+            if p.p_ge.transform.out_yes {
+                let mut tr_mult = std::mem::take(&mut wasp_ra.tr_mult);
+                let gen_res = readalign_transformgenome_l5_readalign_transformgenome(
+                    wasp_ra,
+                    map_gen,
+                    &mut tr_mult,
+                    p.out_filter_multimap_nmax,
+                    wasp_ra.tr_best.max_score,
+                    p.out_multimapper_order_random,
+                    p.out_sam_mult_nmax_is_limited,
+                    &p.out_sam_primary_flag,
+                    &wasp_ra.rng_mult_order,
+                );
+                wasp_ra.tr_mult = tr_mult;
+                let al = gen_res.al_mult.first().cloned().unwrap_or_default();
+                (wasp_ra.unmap_type, gen_res.al_n, al)
             } else {
-                (outcome.n_tr, outcome.align.clone())
+                (wasp_ra.unmap_type, wasp_ra.n_tr, wasp_ra.tr_best.clone())
             }
         } else {
-            (outcome.n_tr, outcome.align.clone())
+            // Pre-computed remapping results (unit tests).
+            let Some(outcome) = remap_outcomes.get(result.requests.len() - 1) else {
+                return Err("BUG: waspMap: missing remap outcome".to_string());
+            };
+            let (n_tr2, align2) = if p.p_ge.transform.out_yes {
+                if let Some(transformed) = &outcome.transformed {
+                    (
+                        transformed.al_n as u64,
+                        transformed
+                            .al_mult
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| outcome.align.clone()),
+                    )
+                } else {
+                    (outcome.n_tr, outcome.align.clone())
+                }
+            } else {
+                (outcome.n_tr, outcome.align.clone())
+            };
+            (outcome.unmap_type, n_tr2, align2)
         };
 
-        if outcome.unmap_type != -1 {
+        if unmap_type2 != -1 {
             read_align.wasp_type = 4;
             result.wasp_type = read_align.wasp_type;
-            return result;
+            return Ok(result);
         } else if n_tr2 > 1 {
             read_align.wasp_type = 5;
             result.wasp_type = read_align.wasp_type;
-            return result;
+            return Ok(result);
         } else if align2.n_exons != align1.n_exons {
             read_align.wasp_type = 6;
             result.wasp_type = read_align.wasp_type;
-            return result;
+            return Ok(result);
         } else {
             for ii in 0..align1.n_exons as usize {
                 for jj in 0..=2 {
                     if align1.exons[ii][jj] != align2.exons[ii][jj] {
                         read_align.wasp_type = 6;
                         result.wasp_type = read_align.wasp_type;
-                        return result;
+                        return Ok(result);
                     }
                 }
             }
@@ -157,7 +211,7 @@ pub fn readalign_waspmap_l3_readalign_waspmap(
 
     read_align.wasp_type = 1;
     result.wasp_type = read_align.wasp_type;
-    result
+    Ok(result)
 }
 
 #[doc = "Original `ReadAlign::copyRead` at STAR/source/ReadAlign_waspMap.cpp:115. Args: r: ReadAlign"]

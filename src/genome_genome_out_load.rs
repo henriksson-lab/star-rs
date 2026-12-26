@@ -95,7 +95,7 @@ pub fn genome_genomeoutload_l8_genome_genomeoutload(
         sjdb_info_contents,
     )?);
 
-    genome.genome_chr_bin_nbases = 1_u32.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
+    genome.genome_chr_bin_nbases = 1_u64.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
     genome_l209_genome_chrbinfill(genome);
 
     let mut conv_words = transform_blocks_contents.split_whitespace();

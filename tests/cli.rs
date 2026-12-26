@@ -1686,9 +1686,11 @@ fn cli_align_reads_writes_unmapped_fastx_output() {
     let unmapped = std::fs::read_to_string(dir.join("unmapped_out/Unmapped.out.mate1")).unwrap();
     assert!(unmapped.starts_with("@r_un 0:"));
     assert!(unmapped.contains("\nTTTTTTTT\n+\nFFFFFFFF\n"));
+    // STAR 2.7.11b classifies this read as "too short" (verified with the binary)
     assert!(aligned
         .log_final_out
-        .contains("Number of reads unmapped: other |\t1"));
+        // STAR 2.7.11b reports this read as "too short" (verified with the binary).
+        .contains("Number of reads unmapped: too short |\t1"));
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2620,7 +2622,7 @@ fn cli_align_reads_auto_detects_gzip_fastq_without_read_files_command() {
 }
 
 #[test]
-fn cli_align_reads_auto_detects_gzip_genome_index_files() {
+fn cli_align_reads_rejects_gzip_genome_index_files() {
     let dir = unique_temp_dir("cli_auto_gzip_index");
     let genome_dir = dir.join("genome");
     std::fs::create_dir_all(&genome_dir).unwrap();
@@ -2669,14 +2671,13 @@ fn cli_align_reads_auto_detects_gzip_genome_index_files() {
         "0".to_string(),
         "--outFilterScoreMin".to_string(),
         "0".to_string(),
-    ])
-    .unwrap();
+    ]);
 
-    assert_eq!(aligned.exit_code, 0);
-    assert!(aligned.log_final_out.contains("Number of input reads |\t1"));
-    assert!(aligned
-        .log_final_out
-        .contains("Uniquely mapped reads number |\t1"));
+    // STAR reads Genome/SA/SAindex as raw binary (no gzip detection: an SA can
+    // legitimately start with the bytes 1f 8b). Compressed index files are
+    // rejected as inconsistent instead of being decompressed.
+    let err = aligned.err().expect("gzipped genome index must be rejected");
+    assert!(err.contains("re-generate"), "{err}");
 
     std::fs::remove_dir_all(dir).unwrap();
 }

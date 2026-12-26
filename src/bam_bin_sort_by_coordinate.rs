@@ -81,6 +81,8 @@ pub fn bambinsortbycoordinate_l7_bambinsortbycoordinate(
 
     start_pos.sort_unstable();
 
+    // Upstream writes a BAM header into every temporary bin file; bam_cat
+    // keeps only the first one when concatenating (bamSortByCoordinate).
     let mut bgzf_bin = bamfunctions_l77_outbamwriteheader(
         &p.sam_header_sorted_coord,
         &genome.chr_name_all,

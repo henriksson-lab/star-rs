@@ -285,3 +285,218 @@ pub fn bamfunctions_l147_bamattrarraywritesamtags(
 
     Ok(nattr as i32)
 }
+
+// ---------------------------------------------------------------------------
+// Growable attribute writers. Same byte layout as the fixed-buffer writers
+// above (and as STAR's bamAttrArrayWrite*), but append to a Vec so that large
+// attribute sets (e.g. tags kept from SAM input) cannot overflow a buffer.
+
+#[doc = "Original `bamAttrArrayWriteInt` template at STAR/source/BAMfunctions.h:44. Picks the smallest BAM integer type (c/C/s/S/i/I) for the value, like samtools."]
+pub fn bam_attr_push_int(out: &mut Vec<u8>, x: i64, tag_name: &[u8]) -> Result<(), String> {
+    out.push(tag_name[0]);
+    out.push(tag_name[1]);
+    if x < 0 {
+        if x >= -127 {
+            out.push(b'c');
+            out.push(x as i8 as u8);
+        } else if x >= -32767 {
+            out.push(b's');
+            out.extend_from_slice(&(x as i16).to_le_bytes());
+        } else if x >= -2147483647 {
+            out.push(b'i');
+            out.extend_from_slice(&(x as i32).to_le_bytes());
+        } else {
+            // STAR-DEVIATION: upstream's range check sits after an early
+            // `return` in the macro (dead code) and truncates silently; we
+            // raise the error upstream evidently intended.
+            return Err(format!(
+                "EXITING because of FATAL BUG: integer out of range for BAM conversion: {}\nSOLUTION: contact Alex Dobin at dobin@cshl.edu\n",
+                x
+            ));
+        }
+    } else if x <= 255 {
+        out.push(b'C');
+        out.push(x as u8);
+    } else if x <= 65535 {
+        out.push(b'S');
+        out.extend_from_slice(&(x as u16).to_le_bytes());
+    } else if x <= 4294967295 {
+        out.push(b'I');
+        out.extend_from_slice(&(x as u32).to_le_bytes());
+    } else {
+        return Err(format!(
+            "EXITING because of FATAL BUG: integer out of range for BAM conversion: {}\nSOLUTION: contact Alex Dobin at dobin@cshl.edu\n",
+            x
+        ));
+    }
+    Ok(())
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(int32)` (BAMfunctions.cpp:106): always type 'i'."]
+pub fn bam_attr_push_i32(out: &mut Vec<u8>, x: i32, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'i']);
+    out.extend_from_slice(&x.to_le_bytes());
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(float)` (BAMfunctions.cpp:112)."]
+pub fn bam_attr_push_f32(out: &mut Vec<u8>, x: f32, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'f']);
+    out.extend_from_slice(&x.to_le_bytes());
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(char)` (BAMfunctions.cpp:118)."]
+pub fn bam_attr_push_char(out: &mut Vec<u8>, x: u8, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'A', x]);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(string)` (BAMfunctions.cpp:124)."]
+pub fn bam_attr_push_str(out: &mut Vec<u8>, x: &[u8], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'Z']);
+    out.extend_from_slice(x);
+    out.push(0);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(vector<char>)` (BAMfunctions.cpp:130)."]
+pub fn bam_attr_push_bc(out: &mut Vec<u8>, x: &[u8], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'B', b'c']);
+    out.extend_from_slice(&(x.len() as i32).to_le_bytes());
+    out.extend_from_slice(x);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(vector<int32>)` (BAMfunctions.cpp:138)."]
+pub fn bam_attr_push_bi(out: &mut Vec<u8>, x: &[i32], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'B', b'i']);
+    out.extend_from_slice(&(x.len() as i32).to_le_bytes());
+    for v in x {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+#[doc = "Growable version of `bamAttrArrayWriteSAMtags` (BAMfunctions.cpp:147)."]
+pub fn bam_attr_push_sam_tags(
+    out: &mut Vec<u8>,
+    attr_str: &str,
+    sam_attr_keep_all: bool,
+    sam_attr_keep: &[u16],
+) -> Result<(), String> {
+    let mut tmp = vec![0u8; attr_str.len() * 2 + 16];
+    let n = bamfunctions_l147_bamattrarraywritesamtags(
+        attr_str,
+        &mut tmp,
+        sam_attr_keep_all,
+        sam_attr_keep,
+    )?;
+    out.extend_from_slice(&tmp[..n as usize]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// BGZF output (htslib bgzf_write/bgzf_flush/bgzf_close semantics).
+
+/// htslib BGZF_BLOCK_SIZE: uncompressed bytes per BGZF block.
+pub const BGZF_BLOCK_SIZE: usize = 0xff00;
+
+/// zlib level used by htslib for STAR's `bgzf_open(..., "w"+to_string(outBAMcompression))`.
+///
+/// htslib `mode2level` takes the first decimal digit in the mode string, so
+/// "w-1" (the default) gives level 1, "w10" gives level 1, "w0" level 0, and
+/// "w-5" level 5. (`bgzf_write_init` maps negative levels to
+/// Z_DEFAULT_COMPRESSION, which cannot happen here since a digit always exists.)
+pub fn bgzf_level_from_out_bam_compression(out_bam_compression: i32) -> u32 {
+    out_bam_compression
+        .to_string()
+        .bytes()
+        .find(u8::is_ascii_digit)
+        .map(|d| (d - b'0') as u32)
+        .unwrap_or(6)
+}
+
+/// Length of the BAM header (magic, text, references) at the start of `bam`,
+/// or 0 if `bam` does not start with a complete BAM header.
+pub fn bam_header_len(bam: &[u8]) -> usize {
+    let rd = |p: usize| -> Option<i32> {
+        bam.get(p..p + 4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+    };
+    if bam.len() < 12 || &bam[0..4] != b"BAM\x01" {
+        return 0;
+    }
+    let Some(l_text) = rd(4).filter(|v| *v >= 0) else {
+        return 0;
+    };
+    let mut p = 8usize + l_text as usize;
+    let Some(n_ref) = rd(p).filter(|v| *v >= 0) else {
+        return 0;
+    };
+    p += 4;
+    for _ in 0..n_ref {
+        let Some(l_name) = rd(p).filter(|v| *v >= 0) else {
+            return 0;
+        };
+        p += 4 + l_name as usize + 4;
+        if p > bam.len() {
+            return 0;
+        }
+    }
+    p
+}
+
+fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(), String> {
+    use std::io::Write;
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(payload).map_err(|e| e.to_string())?;
+    let compressed = encoder.finish().map_err(|e| e.to_string())?;
+    let block_size = 18 + compressed.len() + 8;
+    if block_size > 65_536 {
+        return Err("BGZF block exceeds 64KB".to_string());
+    }
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 255]);
+    out.extend_from_slice(&6u16.to_le_bytes());
+    out.extend_from_slice(b"BC");
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&((block_size - 1) as u16).to_le_bytes());
+    out.extend_from_slice(&compressed);
+    out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    Ok(())
+}
+
+/// Write `data` as BGZF blocks of at most BGZF_BLOCK_SIZE bytes (a final
+/// partial block = bgzf_flush).
+fn bgzf_write_segment(out: &mut Vec<u8>, data: &[u8], level: u32) -> Result<(), String> {
+    let mut start = 0usize;
+    while start < data.len() {
+        let mut end = (start + BGZF_BLOCK_SIZE).min(data.len());
+        loop {
+            let before = out.len();
+            match bgzf_write_block(out, &data[start..end], level) {
+                Ok(()) => break,
+                Err(_) if end > start + 1 => {
+                    // cannot happen with zlib-compatible deflate (htslib
+                    // asserts compressBound(BGZF_BLOCK_SIZE) fits), keep safe
+                    out.truncate(before);
+                    end = start + (end - start) / 2;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+/// BGZF-compress a complete BAM byte stream the way STAR writes it with
+/// htslib: the header (outBAMwriteHeader ends with bgzf_flush) goes into its
+/// own block(s), records follow in full BGZF_BLOCK_SIZE blocks, and
+/// bgzf_close appends the empty EOF block. The compression level follows
+/// `--outBAMcompression` via htslib's mode2level.
+pub fn bgzf_compress_bam(bam: &[u8], out_bam_compression: i32) -> Result<Vec<u8>, String> {
+    let level = bgzf_level_from_out_bam_compression(out_bam_compression);
+    let header_len = bam_header_len(bam);
+    let mut out = Vec::with_capacity(bam.len() / 3 + 64);
+    bgzf_write_segment(&mut out, &bam[..header_len], level)?;
+    bgzf_write_segment(&mut out, &bam[header_len..], level)?;
+    bgzf_write_block(&mut out, &[], level)?;
+    Ok(out)
+}

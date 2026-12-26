@@ -187,6 +187,9 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
         == Some("-")
         && genome.p_ge.sjdb_gtf_file == "-"
     {
+        if genome.p_ge.sjdb_overhang_input_level > 0 && genome.sjdb_overhang > 0 {
+            return Err("EXITING because of FATAL INPUT PARAMETER ERROR: when generating genome without annotations (--sjdbFileChrStartEnd or --sjdbGTFfile options)\ndo not specify >0 --sjdbOverhang\nSOLUTION: re-run genome generation without --sjdbOverhang option\n".to_string());
+        }
         genome.sjdb_overhang = 0;
         genome.sjdb_length = 0;
     }
@@ -202,9 +205,20 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     result.log_main.push_str(&start_msg);
     result.log_stdout.push_str(&start_msg);
 
-    genome.genome_chr_bin_nbases = 1_u32.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
+    if genome.p_ge.g_saindex_nbases >= 32 {
+        // 4^gSAindexNbases prefixes: overflows 64-bit arithmetic (and RAM).
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: --genomeSAindexNbases={} is too large\nSOLUTION: use --genomeSAindexNbases <= 18 (default 14)\n",
+            genome.p_ge.g_saindex_nbases
+        ));
+    }
+    genome.genome_chr_bin_nbases = 1_u64.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
     if genome.genome_chr_bin_nbases == 0 {
-        genome.genome_chr_bin_nbases = 1;
+        // C++ 1LLU<<gChrBinNbits is undefined for >=64.
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: --genomeChrBinNbits={} is too large\nSOLUTION: use --genomeChrBinNbits < 64 (default 18)\n",
+            genome.p_ge.g_chr_bin_nbits
+        ));
     }
 
     genome.chr_name.clear();
@@ -217,10 +231,10 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
         .map(|duration| duration.as_secs() as libc::time_t)
         .unwrap_or(0);
     let (_n_g1_alloc, mut g_alloc, _g_offset): (u64, Vec<u8>, usize) =
-        genome_l219_genome_genomesequenceallocate(n_genome_scan as u64, p, raw_time_alloc)
+        genome_l219_genome_genomesequenceallocate(n_genome_scan, p, raw_time_alloc)
             .map_err(|e| e.stream_out2)?;
     genomescanfastafiles_l5_genomescanfastafiles(p, g_alloc.as_mut_slice(), true, genome)?;
-    genome.n_genome = n_genome_scan as u64;
+    genome.n_genome = n_genome_scan;
     genome.g = g_alloc;
 
     result.n_genome_true = genome.chr_length.iter().sum();
@@ -237,6 +251,14 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     let (mut main_gtf, gtf_log) = gtf_l7_gtf_gtf(genome, p, &genome_dir, gtf_contents)?;
     result.log_main.push_str(&gtf_log);
 
+    if genome.p_ge.transform.type_ != 0 {
+        // C++ Genome::transformGenome reads --genomeTransformVCF here, writes the
+        // transformed genome and transformGenomeBlocks.tsv. Not ported.
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: --genomeTransformType {} is not supported in star-rs\nSOLUTION: use the default --genomeTransformType None\n",
+            genome.p_ge.transform.type_string
+        ));
+    }
     let transform_out =
         genome_transformgenome_l33_genome_transformgenome(genome, &mut main_gtf, "");
     result.log_main.push_str(&transform_out.log_main);
@@ -350,6 +372,10 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
         }
     }
     genome.n_sa = n_sa_usize as u64;
+    if genome.n_sa == 0 {
+        // C++ goes on with nSA=0 and aborts in SA.defineBits (bad_alloc).
+        return Err("EXITING because of FATAL INPUT ERROR: the genome sequence contains no A/C/G/T bases, the suffix array would be empty\nSOLUTION: check the --genomeFastaFiles\n".to_string());
+    }
 
     let total_with_sj =
         genome.n_genome + p.limit_sjdb_insert_nsj as u64 * genome.sjdb_length as u64;
@@ -457,7 +483,13 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     result.log_main.push_str(&chunks_msg);
     result.log_stdout.push_str(&chunks_msg);
 
-    let global_l = g_len / std::mem::size_of::<u64>() + 2;
+    // C++: globalL = pGe.gSuffixLengthMax/sizeof(uint); the default -1 (uint
+    // max) means unlimited, i.e. compare up to the end of the genome.
+    let global_l = if genome.p_ge.g_suffix_length_max == u32::MAX {
+        g_len / std::mem::size_of::<u64>() + 2
+    } else {
+        genome.p_ge.g_suffix_length_max as usize / std::mem::size_of::<u64>()
+    };
 
     // Parallelize SA chunk collection + sort + write. Each chunk is
     // independent: it reads the genome immutably and writes to its own

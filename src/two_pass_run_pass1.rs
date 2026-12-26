@@ -73,6 +73,7 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     let conv_yes = genome_main.genome_out.conv_yes;
     genome_main.genome_out.conv_yes = false;
 
+    let pass1_chunks_in_given = pass1_chunks_in.is_some();
     let mut pass1_chunks = if let Some(chunks) = pass1_chunks_in {
         chunks
     } else {
@@ -88,14 +89,54 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
         chunks
     };
 
+    // Pass-1 mapping (twoPassRunPass1.cpp:74-79): map up to twopass1readsN
+    // reads with the pass-1 parameters; only the junctions are collected.
+    let mapping_injected = pass1_chunks_in_given;
+    let mut transcriptome_pass1 = transcriptome_main.cloned().unwrap_or_default();
+    let mut thread_chunks = crate::thread_control::ThreadControl::default();
+    p1.i_read_all = 0;
+    let mut process_result =
+        Option::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::None;
     result
         .log_main
         .push_str(&mapthreadsspawn_l6_mapthreadsspawn(
             p1.run_thread_n,
             &vec![0; p1.run_thread_n.max(0) as usize],
             &vec![0; p1.run_thread_n.max(0) as usize],
-            || Ok(String::new()),
+            || {
+                if mapping_injected || pass1_chunks.is_empty() {
+                    return Ok(String::new());
+                }
+                // Same streaming read input as the 2nd pass (star.rs).
+                let (mut readers, _open_log) =
+                    crate::parameters_open_reads_files::parameters_open_read_input_streams(&p1)?;
+                let process =
+                    readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
+                        &mut pass1_chunks[0],
+                        &mut p1,
+                        &mut thread_chunks,
+                        &mut stats_all,
+                        raw_time_start,
+                        &mut readers,
+                        |_ra| -1,
+                        Some((&*genome_main, &mut transcriptome_pass1)),
+                    )?;
+                let log_main = process.log_main.clone();
+                process_result = Some(process);
+                Ok(log_main)
+            },
         )?);
+    if process_result.is_some()
+        && let Some(chunk) = pass1_chunks.first()
+    {
+        stats_all.read_n += chunk.ra.stats_ra.read_n;
+        stats_all.read_bases += chunk.ra.stats_ra.read_bases;
+        stats_all.mapped_reads_u += chunk.ra.stats_ra.mapped_reads_u;
+        stats_all.mapped_reads_m += chunk.ra.stats_ra.mapped_reads_m;
+        stats_all.unmapped_mismatch += chunk.ra.stats_ra.unmapped_mismatch;
+        stats_all.unmapped_short += chunk.ra.stats_ra.unmapped_short;
+        stats_all.unmapped_other += chunk.ra.stats_ra.unmapped_other;
+    }
     let output_sj = outputsj_l20_outputsj(&pass1_chunks, &mut p1, genome_main)?;
     result.log_main.push_str(&output_sj.log_main);
 
@@ -113,9 +154,14 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
         "{} ..... finished 1st pass mapping\n",
         timefunctions_l14_timemonthdaytime(raw_time_finish)
     ));
+    stats_all.time_finish_map = raw_time_finish;
     result.log_final_out = stats_l99_stats_reportfinal(&mut stats_all, raw_time_finish);
 
     std::fs::create_dir_all(&p.two_pass_dir).map_err(|e| e.to_string())?;
+    let _ = std::fs::write(
+        format!("{}/Log.final.out", p.two_pass_dir),
+        &result.log_final_out,
+    );
     p.two_pass_pass2 = true;
     p.two_pass_pass1sj_file = format!("{}/SJ.out.tab", p.two_pass_dir);
     std::fs::write(&p.two_pass_pass1sj_file, &output_sj.sj_out_tab).map_err(|e| e.to_string())?;
@@ -124,6 +170,9 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     let sjdb_insert =
         sjdbinsertjunctions_l11_sjdbinsertjunctions(p, genome_main, &genome_main1, sjdb_loci)?;
     result.log_main.push_str(&sjdb_insert.log_main);
+    result
+        .log_stdout
+        .push_str(&crate::star::sjdb_insert_stdout_lines(&sjdb_insert));
 
     result.killed_read_command_pids = parameters_closereadsfiles_l5_parameters_closereadsfiles(p);
     result.reopened_reads =
@@ -135,3 +184,4 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     result.sjdb_insert = Some(sjdb_insert);
     Ok(result)
 }
+

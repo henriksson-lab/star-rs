@@ -152,6 +152,13 @@ pub fn readalign_outputalignments_l5_readalign_outputalignments(
             } else {
                 &tr_mult[..read_align.n_tr as usize]
             };
+            // C++ quantTranscriptome draws rngUniformReal0to1(rngMultOrder)
+            // from the ReadAlign generator whenever the BAM is requested.
+            let primary_pick_fraction = if p.quant_tr_sam_bam_yes {
+                read_align.rng_mult_order.uniform_real_0_1()
+            } else {
+                primary_pick_fraction
+            };
             result.quant_transcriptome = Some(
                 readalign_quanttranscriptome_l7_readalign_quanttranscriptome(
                     read_align,
@@ -226,6 +233,7 @@ pub fn readalign_outputalignments_l5_readalign_outputalignments(
     }
 
     result.unmap_type = read_align.unmap_type;
+    result.read_annot = read_annot;
     Ok(result)
 }
 
@@ -300,12 +308,16 @@ pub fn readalign_outputalignments_l90_readalign_outfilterbysjout(
         stats_ra.read_n = stats_ra.read_n.wrapping_sub(1);
         stats_ra.read_bases = stats_ra
             .read_bases
-            .wrapping_sub(read_length[0].wrapping_add(read_length[1]) as u32);
+            .wrapping_sub(read_length[0].wrapping_add(read_length[1]));
 
         for im in 0..read_nends as usize {
             chunk_out_filter_by_sjout_files[im].push_str(&format!(
                 "{} {} {} {}",
-                read_name_mates[im], i_read_all, read_filter, read_files_index
+                read_name_mates[im],
+                i_read_all,
+                // STAR: `char readFilter`
+                read_filter as u8 as char,
+                read_files_index
             ));
             if !read_name_extra[im].is_empty() {
                 chunk_out_filter_by_sjout_files[im].push(' ');
@@ -451,6 +463,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
             }
 
             if p.out_bam_unsorted || p.out_bam_coord {
+                result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::Mapped);
                 result
                     .bam_requests
                     .push(crate::quantifications::AlignBamRequest {
@@ -468,6 +481,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
                     && p.read_nmates > 1
                     && (!mate_mapped1[0] || !mate_mapped1[1])
                 {
+                    result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::KeepPairsMate);
                     result
                         .bam_requests
                         .push(crate::quantifications::AlignBamRequest {
@@ -524,6 +538,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
             }
 
             if p.out_bam_coord || (p.out_bam_unsorted && !p.out_sam_unmapped_keep_pairs) {
+                result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::UnmappedMate);
                 result
                     .bam_requests
                     .push(crate::quantifications::AlignBamRequest {
@@ -541,6 +556,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
         }
     } else if result.unmap_type >= 0 && p.out_sam_unmapped_within {
         if p.out_bam_coord || p.out_bam_unsorted || p.quant_tr_sam_bam_yes {
+            result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::UnmappedRead);
             result
                 .bam_requests
                 .push(crate::quantifications::AlignBamRequest {
@@ -605,8 +621,10 @@ pub fn readalign_outputalignments_l259_readalign_outreadsunmapped(
     if out_reads_unmapped == "Fastx" {
         for im in 0..read_nends as usize {
             chunk_out_unmapped_reads_stream[im].push_str(&read_name_mates[im]);
-            chunk_out_unmapped_reads_stream[im]
-                .push_str(&format!(" {}:{}: {}", im, read_filter, read_name_extra[im]));
+            chunk_out_unmapped_reads_stream[im].push_str(&format!(
+                " {}:{}: {}",
+                im, read_filter as u8 as char, read_name_extra[im]
+            ));
             if read_nmates > 1 {
                 chunk_out_unmapped_reads_stream[im].push_str(&format!(
                     " {}{}",

@@ -92,9 +92,21 @@ pub fn chain_l10_chain_chainload(
                 )
             })?;
             ch.b_len.push(block_len);
-            let s1 = *ch.b_start1.last().unwrap() + *ch.b_len.last().unwrap() + gap1;
+            let overflow = || {
+                format!(
+                    "EXITING because of FATAL ERROR in chain file {} line {}: coordinates exceed 32 bits\n",
+                    chain.chain_file_name, line_no
+                )
+            };
+            let s1 = ch.b_start1.last().copied().unwrap_or(0)
+                .checked_add(block_len)
+                .and_then(|v| v.checked_add(gap1))
+                .ok_or_else(overflow)?;
             ch.b_start1.push(s1);
-            let s2 = *ch.b_start2.last().unwrap() + *ch.b_len.last().unwrap() + gap2;
+            let s2 = ch.b_start2.last().copied().unwrap_or(0)
+                .checked_add(block_len)
+                .and_then(|v| v.checked_add(gap2))
+                .ok_or_else(overflow)?;
             ch.b_start2.push(s2);
         } else {
             if fields.len() < 11 {
@@ -194,12 +206,17 @@ pub fn chain_l58_chain_liftovergtf(
                 })?;
             let i1 = servicefuns_l239_binarysearch1a(c1, &ch1.b_start1, ch1.b_n as i32);
 
-            if i1 >= 0 && c1 < ch1.b_start1[i1 as usize] + ch1.b_len[i1 as usize] {
-                c2[ii] = ch1.b_start2[i1 as usize] + c1 - ch1.b_start1[i1 as usize];
+            // u32 arithmetic wraps like C++ uint on malformed chains.
+            if i1 >= 0 && (c1 as u64) < ch1.b_start1[i1 as usize] as u64 + ch1.b_len[i1 as usize] as u64 {
+                c2[ii] = ch1.b_start2[i1 as usize]
+                    .wrapping_add(c1)
+                    .wrapping_sub(ch1.b_start1[i1 as usize]);
             } else if ii == 0 && i1 < ch1.b_n as i32 - 1 {
                 c2[ii] = ch1.b_start2[(i1 + 1) as usize];
             } else if ii == 1 && i1 >= 0 {
-                c2[ii] = ch1.b_start2[i1 as usize] + ch1.b_len[i1 as usize] - 1;
+                c2[ii] = ch1.b_start2[i1 as usize]
+                    .wrapping_add(ch1.b_len[i1 as usize])
+                    .wrapping_sub(1);
             }
         }
 
