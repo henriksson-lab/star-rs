@@ -68,9 +68,11 @@ pub fn solofeature_cellfiltering_l5_solofeature_cellfiltering(
 
             let mut n_umi_max = 0u32;
             let n_umi_min = if p_solo.cell_filter.type_[0] == "TopCells" {
+                // C++ indexes nUMIperCBsorted[topCells] and keeps counts >= that value, i.e.
+                // topCells+1 cells; star-rs keeps the top N cells (plus ties), as documented.
                 let index = std::cmp::min(
                     solo_feature.n_cb.saturating_sub(1),
-                    p_solo.cell_filter.top_cells,
+                    p_solo.cell_filter.top_cells.saturating_sub(1),
                 ) as usize;
                 solo_feature.n_umi_per_cb_sorted[index]
             } else {

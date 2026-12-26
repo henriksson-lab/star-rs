@@ -425,3 +425,75 @@ fn sorted_bam_gets_cb_ub_tags() {
     let names: Vec<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(names, ["CR", "UR", "CB", "UB"]);
 }
+
+#[test]
+fn mt19937_and_libstdcxx_discrete_distribution() {
+    use star_rs::{libstdcxx_generate_canonical_f64, LibstdcxxDiscreteDistribution, Mt19937};
+    // C++11 [rand.predef]: the 10000th output of a default-constructed mt19937 is 4123659995
+    let mut rng = Mt19937::new(5489);
+    let mut last = 0;
+    for _ in 0..10000 {
+        last = rng.next_u32();
+    }
+    assert_eq!(last, 4123659995);
+
+    // generate_canonical<double,53> consumes two draws: (r1 + r2*2^32) / 2^64
+    let mut a = Mt19937::new(19760110);
+    let mut b = Mt19937::new(19760110);
+    let r1 = b.next_u32() as f64;
+    let r2 = b.next_u32() as f64;
+    assert_eq!(
+        libstdcxx_generate_canonical_f64(&mut a),
+        (r1 + r2 * 4294967296.0) / 18446744073709551616.0
+    );
+    assert_eq!(a.next_u32(), b.next_u32());
+
+    // lower_bound over normalized cumulative weights; a single weight never draws
+    let single = LibstdcxxDiscreteDistribution::new(&[0.3]);
+    let mut c = Mt19937::new(1);
+    assert_eq!(single.sample(&mut c), 0);
+    assert_eq!(c.next_u32(), Mt19937::new(1).next_u32());
+    let d = LibstdcxxDiscreteDistribution::new(&[1.0, 0.0, 3.0]);
+    let mut rng = Mt19937::new(7);
+    let mut check = Mt19937::new(7);
+    for _ in 0..1000 {
+        let p = libstdcxx_generate_canonical_f64(&mut check);
+        let expected = if p <= 0.25 { 0 } else { 2 };
+        assert_eq!(d.sample(&mut rng), expected);
+    }
+}
+
+#[test]
+fn solo_cell_filtering_run_mode_with_emptydrops_does_not_panic() {
+    // S-06: the runMode check tested outSAMmode, leaving umiDedup uninitialized
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("star_rs_fix_solo_cf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let raw = dir.join("raw");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("features.tsv"), "g1\tG1\ng2\tG2\n").unwrap();
+    std::fs::write(raw.join("barcodes.tsv"), "CB1\nCB2\nCB3\n").unwrap();
+    std::fs::write(
+        raw.join("matrix.mtx"),
+        format!("{MTX_HEADER}2 3 4\n1 1 50\n2 1 20\n1 2 30\n2 3 1\n"),
+    )
+    .unwrap();
+    let filtered = format!("{}/filtered/", dir.to_str().unwrap());
+    let prefix = format!("{}/star/", dir.to_str().unwrap());
+    std::fs::create_dir_all(dir.join("star")).unwrap();
+    let r = run_cli(&args(&[
+        "--runMode",
+        "soloCellFiltering",
+        raw.to_str().unwrap(),
+        &filtered,
+        "--soloCellFilter",
+        "EmptyDrops_CR",
+        "--outFileNamePrefix",
+        &prefix,
+    ]))
+    .unwrap();
+    assert_eq!(r.exit_code, 0);
+    let log = read(&dir.join("star/Log.out"));
+    assert!(log.contains("emptyDrops_CR filtering: total number of cells: nCB=3"), "{log}");
+    assert!(Path::new(&filtered).join("matrix.mtx").exists());
+}

@@ -4752,16 +4752,72 @@ fn solo_feature_emptydrops_cr_promotes_candidate_cells() {
 
     let result = solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(&mut sf, &p_solo);
 
+    // Only 2 distinct non-zero ambient counts: C++ SGT::analyse() refuses (<5 points) and leaves
+    // PZero uninitialized. star-rs skips EmptyDrops with a log message (S-12); this test used to
+    // assert the output of an invented fallback estimator.
     assert_eq!(result.feat_det_n, 3);
-    assert_eq!(result.min_umi, 1);
-    assert_eq!(result.candidate_first, 2);
-    assert_eq!(result.candidate_last, 3);
-    assert_eq!(result.extra_cells, 2);
+    assert_eq!(result.extra_cells, 0);
+    assert!(result.log_main.contains("Simple Good-Turing estimation needs at least 5"));
     assert_eq!(
         sf.filtered_cells.filt_vec_bool,
-        vec![true, true, true, true, false]
+        vec![true, true, false, false, false]
     );
-    assert_eq!(result.p_values.len(), 2);
+}
+
+#[test]
+fn solo_feature_emptydrops_cr_promotes_candidate_cells_with_sgt() {
+    let p_solo = ParametersSolo {
+        umi_dedup: UMIdedup {
+            count_ind_main: 1,
+            ..Default::default()
+        },
+        cell_filter: SoloCellFilter {
+            ed_cr: star_rs::SoloCellFilterEmptyDropsCr {
+                ind_min: 3,
+                ind_max: 5,
+                umi_min: 1,
+                umi_min_frac_median: 0.0,
+                cand_max_n: 1,
+                fdr: 1.0,
+                sim_n: 5,
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // ambient cell 3 has 5 genes with counts 5,4,3,2,1 (5 distinct values for SGT)
+    let mut sf = SoloFeature {
+        features_number: 6,
+        n_cb: 5,
+        n_gene_per_cb: vec![1, 1, 1, 5, 1],
+        n_umi_per_cb: vec![30, 25, 20, 15, 1],
+        n_umi_per_cb_sorted: vec![30, 25, 20, 15, 1],
+        count_cell_gene_umi_index: vec![0, 2, 4, 6, 16],
+        count_mat_stride: 2,
+        count_cell_gene_umi: vec![
+            0, 30, 1, 25, 2, 20, 0, 5, 1, 4, 2, 3, 3, 2, 4, 1, 5, 1,
+        ],
+        filtered_cells: SoloFilteredCells {
+            filt_vec_bool: vec![true, true, false, false, false],
+            n_cells_simple: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let result = solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(&mut sf, &p_solo);
+
+    assert_eq!(result.feat_det_n, 6);
+    assert_eq!(result.min_umi, 1);
+    assert_eq!(result.candidate_first, 2);
+    assert_eq!(result.candidate_last, 2);
+    // FDR 1.0 accepts every candidate regardless of the simulated p-value
+    assert_eq!(result.extra_cells, 1);
+    assert_eq!(
+        sf.filtered_cells.filt_vec_bool,
+        vec![true, true, true, false, false]
+    );
+    assert_eq!(result.p_values.len(), 1);
     assert!(result.log_main.contains("finished emptyDrops_CR filtering"));
 }
 

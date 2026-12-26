@@ -40,7 +40,7 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         .next()
         .ok_or_else(|| format!("missing feature count in {}", matrix_file_name))?
         .parse::<i64>()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("invalid feature count in {}: {}", matrix_file_name, e))?;
     let n_cb1 = it
         .next()
         .ok_or_else(|| format!("missing barcode count in {}", matrix_file_name))?
@@ -82,6 +82,25 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
             .parse::<f64>()
             .map_err(|e| e.to_string())?;
 
+        // S-25: MatrixMarket indices are 1-based and bounded by the header
+        if gene == 0 || gene as i64 > solo_feature.features_number {
+            return Err(format!(
+                "Exiting because of fatal INPUT FILE error: gene index {} in entry {} is outside 1..{} in {}\nSOLUTION: check the formatting of the matrix file.\n",
+                gene, ii + 1, solo_feature.features_number, matrix_file_name
+            ));
+        }
+        if cell == 0 || cell > n_cb1 {
+            return Err(format!(
+                "Exiting because of fatal INPUT FILE error: cell index {} in entry {} is outside 1..{} in {}\nSOLUTION: check the formatting of the matrix file.\n",
+                cell, ii + 1, n_cb1, matrix_file_name
+            ));
+        }
+        if !(count1 >= 0.0 && count1 < u32::MAX as f64) {
+            return Err(format!(
+                "Exiting because of fatal INPUT FILE error: invalid count {} in entry {} in {}\nSOLUTION: check the formatting of the matrix file.\n",
+                count1, ii + 1, matrix_file_name
+            ));
+        }
         solo_feature.count_cell_gene_umi[ii * stride] = gene - 1;
         solo_feature.count_cell_gene_umi[ii * stride + 1] = cell - 1;
         solo_feature.count_cell_gene_umi[ii * stride + 2] = count1.round() as u32;
@@ -141,6 +160,10 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         solo_feature.count_cell_gene_umi[ii * stride + 1] =
             solo_feature.count_cell_gene_umi[ii * stride + 2];
     }
+
+    // C++ leaves nCB at the index of the last cell (one less than the number of cells), so the
+    // last cell never takes part in filtering; star-rs uses the number of cells.
+    solo_feature.n_cb = solo_feature.n_cb.wrapping_add(1);
 
     p_solo.cb_wl_str = barcodes_contents
         .lines()

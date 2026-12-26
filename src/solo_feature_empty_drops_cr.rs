@@ -81,16 +81,28 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
     let mut amb_count_freq_sgt = vec![0.0_f64; max_freq as usize + 1];
     {
         let mut data: BTreeMap<u32, (u32, f64)> = BTreeMap::new();
-        let mut total_obs = 0_u32;
         for (&obs, &freq) in &amb_count_freq {
             if obs != 0 {
                 data.insert(obs, (freq, 0.0));
-                total_obs = total_obs.saturating_add(obs.saturating_mul(freq));
             }
         }
+        // SGT::analyse needs at least MinInput=5 distinct observations; otherwise C++ leaves
+        // PZero uninitialized and all estimates 0 (undefined ambient profile). star-rs skips
+        // the EmptyDrops step instead (S-12).
+        if data.len() < 5 {
+            let msg = format!(
+                "emptyDrops_CR filtering: only {} distinct non-zero ambient gene counts, Simple Good-Turing estimation needs at least 5; no additional non-ambient cells will be detected\n",
+                data.len()
+            );
+            result.log_main.push_str(&msg);
+            result.early_return = Some(msg);
+            return result;
+        }
         let mut p_zero = 0.0_f64;
-        if data.len() >= 5 {
-            let big_n: u32 = data.iter().map(|(&obs, &(freq, _))| obs * freq).sum();
+        {
+            let big_n: u32 = data
+                .iter()
+                .fold(0_u32, |acc, (&obs, &(freq, _))| acc.wrapping_add(obs.wrapping_mul(freq)));
             if let Some(&(freq1, _)) = data.get(&1) {
                 p_zero = freq1 as f64 / big_n as f64;
             }
@@ -102,7 +114,8 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
             for (i, &obs) in keys.iter().enumerate() {
                 let freq = data[&obs].0;
                 let k = if i + 1 == keys.len() {
-                    2 * obs - prev_obs
+                    // ObsType arithmetic is uint32 in C++
+                    (2 * obs as u64 - prev_obs as u64) as u32
                 } else {
                     keys[i + 1]
                 };
@@ -158,13 +171,6 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
                     value.1 = (1.0 - p_zero) * r_star[r] / big_n_prime;
                 }
             }
-        } else if total_obs > 0 {
-            for value in data.values_mut() {
-                value.1 = value.0 as f64 / total_obs as f64;
-            }
-            p_zero = data
-                .get(&1)
-                .map_or(0.0, |&(freq, _)| freq as f64 / total_obs as f64);
         }
 
         for freq in 0..=max_freq {
@@ -217,6 +223,12 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
     let i_cand_first = solo_feature.filtered_cells.n_cells_simple as u32;
     result.candidate_first = i_cand_first;
     if i_cand_first as usize >= ind_count.len() {
+        // C++ reads past indCount here (all cells passed the simple filter)
+        result.log_main.push_str(&format!(
+            "{} ... candidate cells: minUMI={}; number of candidate cells=0\n",
+            timefunctions_l4_timemonthdaytime(),
+            ed.umi_min
+        ));
         return result;
     }
     let median_index = (solo_feature.filtered_cells.n_cells_simple / 2) as usize;
@@ -281,51 +293,16 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
 
     let mut sim_log_prob = vec![vec![0.0_f64; max_count + 1]; ed.sim_n as usize];
     if !amb_profile_p_non0.is_empty() {
-        let mut cumulative = Vec::with_capacity(amb_profile_p_non0.len());
-        let mut acc = 0.0_f64;
-        for p1 in &amb_profile_p_non0 {
-            acc += *p1;
-            cumulative.push(acc);
-        }
-        for isim in 0..ed.sim_n as usize {
-            let mut mt = [0_u32; 624];
-            mt[0] = 19760110_u32.wrapping_mul(isim as u32 + 1);
-            for i in 1..624 {
-                mt[i] = 1812433253_u32
-                    .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
-                    .wrapping_add(i as u32);
-            }
-            let mut mt_index = 624usize;
-            let mut next_u32 = || {
-                if mt_index >= 624 {
-                    for i in 0..624 {
-                        let y = (mt[i] & 0x8000_0000) | (mt[(i + 1) % 624] & 0x7fff_ffff);
-                        mt[i] = mt[(i + 397) % 624] ^ (y >> 1);
-                        if y & 1 != 0 {
-                            mt[i] ^= 0x9908_b0df;
-                        }
-                    }
-                    mt_index = 0;
-                }
-                let mut y = mt[mt_index];
-                mt_index += 1;
-                y ^= y >> 11;
-                y ^= (y << 7) & 0x9d2c_5680;
-                y ^= (y << 15) & 0xefc6_0000;
-                y ^= y >> 18;
-                y
-            };
+        let distr_amb = LibstdcxxDiscreteDistribution::new(&amb_profile_p_non0);
+        for (isim, sim) in sim_log_prob.iter_mut().enumerate() {
+            // std::mt19937 rngGen(19760110LLU*(isim+1)): the seed is taken mod 2^32
+            let mut rng_gen = Mt19937::new((19760110_u64.wrapping_mul(isim as u64 + 1)) as u32);
             let mut curr_counts = vec![0_u32; amb_profile_p_non0.len()];
             for ic in 1..=max_count {
-                let u = (next_u32() as f64) / (u32::MAX as f64 + 1.0) * acc;
-                let ig1 = cumulative
-                    .binary_search_by(|probe| probe.partial_cmp(&u).unwrap())
-                    .unwrap_or_else(|idx| idx)
-                    .min(cumulative.len() - 1);
+                let ig1 = distr_amb.sample(&mut rng_gen);
                 curr_counts[ig1] += 1;
-                sim_log_prob[isim][ic] =
-                    sim_log_prob[isim][ic - 1] + amb_profile_log_p_non0[ig1] + (ic as f64).ln()
-                        - (curr_counts[ig1] as f64).ln();
+                sim[ic] = sim[ic - 1] + amb_profile_log_p_non0[ig1] + (ic as f64).ln()
+                    - (curr_counts[ig1] as f64).ln();
             }
         }
     }
@@ -347,7 +324,8 @@ pub fn solofeature_emptydrops_cr_l10_solofeature_emptydrops_cr(
         let pval = (1 + n_lower_p) as f64 / (1 + sim_log_prob.len()) as f64;
         p_values.push((index, pval, 0.0));
     }
-    p_values.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    // C++ std::sort (unstable); the selected cells do not depend on the order of equal p-values
+    p_values.sort_by(|a, b| a.1.total_cmp(&b.1));
     let p_values_len = p_values.len();
     for (rank0, item) in p_values.iter_mut().enumerate() {
         let rank = rank0 + 1;
@@ -393,14 +371,107 @@ pub fn solofeature_emptydrops_cr_l219_logmultinomialpdfsparse(
     let mut sum_count = 0u32;
     let mut sum_log_fac = 0.0;
     let mut sum_count_log_p = 0.0;
-    for ig in 0..n_genes {
-        let count1 = count_cell_gene_umi[(start + (ig * stride + shift) as i64) as usize];
-        sum_count += count1;
+    for ig in 0..n_genes as usize {
+        let irec = start as usize + ig * stride as usize;
+        let count1 = count_cell_gene_umi[irec + shift as usize];
+        sum_count = sum_count.wrapping_add(count1);
         sum_log_fac += log_factorial[count1 as usize];
-        sum_count_log_p += amb_profile_log_p
-            [count_cell_gene_umi[(start + (ig * stride) as i64) as usize] as usize]
-            * count1 as f64;
+        sum_count_log_p += amb_profile_log_p[count_cell_gene_umi[irec] as usize] * count1 as f64;
     }
 
     log_factorial[sum_count as usize] - sum_log_fac + sum_count_log_p
+}
+
+/// `std::mt19937` (32-bit Mersenne Twister, libstdc++/standard parameters).
+#[derive(Clone)]
+pub struct Mt19937 {
+    mt: [u32; 624],
+    index: usize,
+}
+
+impl Mt19937 {
+    pub fn new(seed: u32) -> Self {
+        let mut mt = [0_u32; 624];
+        mt[0] = seed;
+        for i in 1..624 {
+            mt[i] = 1812433253_u32
+                .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
+                .wrapping_add(i as u32);
+        }
+        Mt19937 { mt, index: 624 }
+    }
+
+    pub fn next_u32(&mut self) -> u32 {
+        if self.index >= 624 {
+            for i in 0..624 {
+                let y = (self.mt[i] & 0x8000_0000) | (self.mt[(i + 1) % 624] & 0x7fff_ffff);
+                self.mt[i] = self.mt[(i + 397) % 624] ^ (y >> 1);
+                if y & 1 != 0 {
+                    self.mt[i] ^= 0x9908_b0df;
+                }
+            }
+            self.index = 0;
+        }
+        let mut y = self.mt[self.index];
+        self.index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^= y >> 18;
+        y
+    }
+}
+
+/// libstdc++ `std::generate_canonical<double, 53>(mt19937&)`: two 32-bit draws,
+/// `(r1 + r2 * 2^32) / 2^64` with the sum rounded to double, clamped below 1.
+pub fn libstdcxx_generate_canonical_f64(rng: &mut Mt19937) -> f64 {
+    let r = 4294967296.0_f64;
+    let mut sum = 0.0_f64;
+    let mut tmp = 1.0_f64;
+    for _ in 0..2 {
+        sum += rng.next_u32() as f64 * tmp;
+        tmp *= r;
+    }
+    let ret = sum / tmp;
+    if ret >= 1.0 {
+        // std::nextafter(1.0, 0.0)
+        1.0 - f64::EPSILON / 2.0
+    } else {
+        ret
+    }
+}
+
+/// libstdc++ `std::discrete_distribution<uint32>`: probabilities normalized by their sum,
+/// cumulative sums with the last one set to 1.0, `lower_bound` of a canonical double.
+/// With fewer than two weights it always returns 0 without drawing.
+pub struct LibstdcxxDiscreteDistribution {
+    cp: Vec<f64>,
+}
+
+impl LibstdcxxDiscreteDistribution {
+    pub fn new(weights: &[f64]) -> Self {
+        if weights.len() < 2 {
+            return LibstdcxxDiscreteDistribution { cp: Vec::new() };
+        }
+        let sum: f64 = weights.iter().fold(0.0, |acc, w| acc + w);
+        let mut cp = Vec::with_capacity(weights.len());
+        let mut acc = 0.0_f64;
+        for w in weights {
+            acc += w / sum;
+            cp.push(acc);
+        }
+        if let Some(last) = cp.last_mut() {
+            *last = 1.0;
+        }
+        LibstdcxxDiscreteDistribution { cp }
+    }
+
+    pub fn sample(&self, rng: &mut Mt19937) -> usize {
+        if self.cp.is_empty() {
+            return 0;
+        }
+        let p = libstdcxx_generate_canonical_f64(rng);
+        // std::lower_bound: first element not less than p
+        self.cp.partition_point(|&c| c < p)
+    }
 }

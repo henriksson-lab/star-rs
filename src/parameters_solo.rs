@@ -248,7 +248,8 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         p_solo.cell_filter.type_.push("None".to_string());
     }
 
-    if p.out_sam_mode == "soloCellFiltering" {
+    // C++ ParametersSolo.cpp:15 tests runMode (S-06)
+    if p.run_mode_in.first().map(String::as_str) == Some("soloCellFiltering") {
         p_solo.yes = true;
         p_solo.umi_dedup.types_in = vec!["NoDedup".to_string()];
         let p_solo_for_dedup = p_solo.clone();
