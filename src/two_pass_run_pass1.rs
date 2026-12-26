@@ -107,32 +107,20 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
                 if mapping_injected || pass1_chunks.is_empty() {
                     return Ok(String::new());
                 }
-                let process = match twopass_open_read_inputs(&p1)? {
-                    TwoPassReadInputs::Readers(mut readers) => {
-                        readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
-                            &mut pass1_chunks[0],
-                            &mut p1,
-                            &mut thread_chunks,
-                            &mut stats_all,
-                            raw_time_start,
-                            &mut readers,
-                            |_ra| -1,
-                            Some((&*genome_main, &mut transcriptome_pass1)),
-                        )?
-                    }
-                    TwoPassReadInputs::Mates(input_mates) => {
-                        readalignchunk_processchunks_l11_readalignchunk_processchunks(
-                            &mut pass1_chunks[0],
-                            &mut p1,
-                            &mut thread_chunks,
-                            &mut stats_all,
-                            raw_time_start,
-                            &input_mates,
-                            |_ra| -1,
-                            Some((&*genome_main, &mut transcriptome_pass1)),
-                        )?
-                    }
-                };
+                // Same streaming read input as the 2nd pass (star.rs).
+                let (mut readers, _open_log) =
+                    crate::parameters_open_reads_files::parameters_open_read_input_streams(&p1)?;
+                let process =
+                    readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
+                        &mut pass1_chunks[0],
+                        &mut p1,
+                        &mut thread_chunks,
+                        &mut stats_all,
+                        raw_time_start,
+                        &mut readers,
+                        |_ra| -1,
+                        Some((&*genome_main, &mut transcriptome_pass1)),
+                    )?;
                 let log_main = process.log_main.clone();
                 process_result = Some(process);
                 Ok(log_main)
@@ -197,82 +185,3 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     Ok(result)
 }
 
-enum TwoPassReadInputs {
-    Readers(Vec<Box<dyn std::io::BufRead>>),
-    Mates(Vec<String>),
-}
-
-/// Open the read inputs for the 1st pass. This mirrors the read-input setup of
-/// the 2nd pass in star.rs (`star_l58_main`); keep the two in sync.
-fn twopass_open_read_inputs(
-    p: &crate::parameters_chimeric::Parameters,
-) -> Result<TwoPassReadInputs, String> {
-    if !p.read_files_command_string.is_empty() {
-        let mut input_mates = vec![String::new(); p.read_nends as usize];
-        for imate in 0..p.read_nends as usize {
-            for ifile in 0..p.read_files_n as usize {
-                let file_name = p
-                    .read_files_names
-                    .get(imate)
-                    .and_then(|v| v.get(ifile))
-                    .ok_or_else(|| {
-                        "EXITING: because of fatal INPUT file error: could not open read file: \nSOLUTION: check that this file exists and has read permision.\n".to_string()
-                    })?;
-                input_mates[imate].push_str(&format!("FILE {}\n", ifile));
-                let plain_cat = p.read_files_command.first().map(|s| s.as_str()) == Some("-")
-                    && p.read_files_command_string.trim() == "cat";
-                let contents = if plain_cat || p.read_files_command.is_empty() {
-                    crate::io_utils::read_to_string_auto_gzip(file_name).map_err(|_| {
-                        format!(
-                            "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
-                            file_name
-                        )
-                    })?
-                } else {
-                    let command_words = &p.read_files_command;
-                    let output = std::process::Command::new(&command_words[0])
-                        .args(&command_words[1..])
-                        .arg(file_name)
-                        .output()
-                        .map_err(|e| {
-                            format!(
-                                "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
-                                command_words.join(" "),
-                                file_name,
-                                e
-                            )
-                        })?;
-                    String::from_utf8_lossy(&output.stdout).into_owned()
-                };
-                input_mates[imate].push_str(&contents);
-                if !contents.ends_with('\n') {
-                    input_mates[imate].push('\n');
-                }
-            }
-        }
-        Ok(TwoPassReadInputs::Mates(input_mates))
-    } else {
-        let mut input_readers = Vec::new();
-        for imate in 0..p.read_nends as usize {
-            let rf_name = p
-                .read_files_names
-                .get(imate)
-                .and_then(|v| v.first())
-                .cloned()
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}{}",
-                        p.read_files_prefix_final,
-                        p.read_files_in.get(imate).cloned().unwrap_or_default()
-                    )
-                });
-            input_readers.push(crate::io_utils::open_bufread_auto_gzip(&rf_name).map_err(|_| {
-                format!(
-                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                    rf_name
-                )
-            })?);
-        }
-        Ok(TwoPassReadInputs::Readers(input_readers))
-    }
-}
