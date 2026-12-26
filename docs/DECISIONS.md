@@ -13,3 +13,11 @@ sites), out-of-range reads go through
 `suffix_array_funs::genome_base_padded`, which returns 5. Same results as
 upstream; costs one compare per base. Revisit if profiling shows it matters, in
 which case store the genome padded with an offset.
+
+## D2. `validateinput` cargo feature gates only hot-path checks
+
+Policy for fixes: checks that run once per run, file, parameter, or record are
+always on and turn would-be panics into STAR-style fatal errors. Only checks in
+per-base or per-seed inner loops go behind `--features validateinput`. Without
+the feature, malformed input that upstream also mishandles may give garbage or
+a panic, but never undefined behavior.
