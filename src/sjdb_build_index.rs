@@ -171,64 +171,82 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
         return Err("EXITING because of FATAL ERROR: cannot insert junctions on the fly because of strand GstrandBit problem\nSOLUTION: please contact STAR author at https://groups.google.com/forum/#!forum/rna-star\n".to_string());
     }
 
-    packedarray_l8_packedarray_definebits(
-        &mut map_gen.sa_insert,
-        map_gen.gstrand_bit as u64 + 1,
-        map_gen.n_sa as u64,
-    );
-    packedarray_l31_packedarray_allocatearray(&mut map_gen.sa_insert);
+    // sjdbBuildIndex.cpp:125,289-290 merges into one buffer (SA2) that holds
+    // the old SA at its tail. Here the old SA stays at the front of the same
+    // Vec, which grows to the new length (within the capacity reserved at
+    // genomeGenerate / genome load, so no second SA is allocated), and the
+    // merge runs back to front: the write position isa2 never falls below
+    // the read position isa, and writePacked only changes the bits of entry
+    // isa2, so unread entries (< isa2) are never overwritten.
+    let n_sa_old = map_gen1.n_sa;
+    let word_length = map_gen.gstrand_bit as u64 + 1;
+    if map_gen.sa_packed.word_length != word_length || map_gen.sa_packed.length < n_sa_old {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: inconsistent suffix array before junction insertion: word length {} (expected {}), length {} (expected >= {})\n",
+            map_gen.sa_packed.word_length, word_length, map_gen.sa_packed.length, n_sa_old
+        ));
+    }
+    packedarray_l8_packedarray_definebits(&mut map_gen.sa_packed, word_length, map_gen.n_sa);
+    let new_len_byte = map_gen.sa_packed.length_byte as usize;
+    if map_gen.sa_packed.char_array.len() < new_len_byte {
+        map_gen.sa_packed.char_array.resize(new_len_byte, 0);
+    }
 
     let n_gsj_new = sj_new * map_gen.sjdb_length as u64;
     let n2bit = 1_u64 << map_gen.gstrand_bit;
     let strand_mask = !n2bit;
-
-    let mut isj = 0_usize;
-    let mut isa2 = 0_u64;
-    for isa in 0..map_gen1.n_sa as u64 {
-        while isj < ind_array.len() && isa == ind_array[isj][0] {
-            let mut ind1 = ind_array[isj][1];
-            if ind1 < n_gsj as u64 {
-                ind1 += map_gen.chr_start[map_gen.n_chr_real as usize];
-            } else {
-                ind1 = (ind1 - n_gsj as u64) | n2bit;
-            }
-            packedarray_l17_packedarray_writepacked(&mut map_gen.sa_insert, isa2, ind1);
-            isa2 += 1;
-            isj += 1;
+    let chr_start_sj = map_gen.chr_start[map_gen.n_chr_real as usize];
+    let sjdb_length_u = map_gen.sjdb_length as u64;
+    let n_genome_new = map_gen.n_genome;
+    let new_entry = |ind1: u64| -> u64 {
+        if ind1 < n_gsj {
+            ind1 + chr_start_sj
+        } else {
+            (ind1 - n_gsj) | n2bit
         }
-
-        let mut ind1 = packedarray_h18_packedarray_index(&map_gen.sa_packed, isa);
+    };
+    let old_entry = |mut ind1: u64| -> u64 {
         if (ind1 & n2bit) > 0 {
             let mut ind1s = map_gen1.n_genome - (ind1 & strand_mask);
-            if ind1s >= map_gen.chr_start[map_gen.n_chr_real as usize] {
-                let sj1 = ((ind1s - map_gen.chr_start[map_gen.n_chr_real as usize])
-                    / map_gen.sjdb_length as u64) as usize;
+            if ind1s >= chr_start_sj {
+                let sj1 = ((ind1s - chr_start_sj) / sjdb_length_u) as usize;
                 let old = old_sj_ind.get(sj1).copied().unwrap_or(sj1 as u32) as i64 - sj1 as i64;
-                ind1s = (ind1s as i64 + old * map_gen.sjdb_length as i64) as u64;
-                ind1 = (map_gen.n_genome - ind1s) | n2bit;
+                ind1s = (ind1s as i64 + old * sjdb_length_u as i64) as u64;
+                ind1 = (n_genome_new - ind1s) | n2bit;
             } else {
                 ind1 += n_gsj_new;
             }
-        } else if ind1 >= map_gen.chr_start[map_gen.n_chr_real as usize] {
-            let sj1 = ((ind1 - map_gen.chr_start[map_gen.n_chr_real as usize])
-                / map_gen.sjdb_length as u64) as usize;
+        } else if ind1 >= chr_start_sj {
+            let sj1 = ((ind1 - chr_start_sj) / sjdb_length_u) as usize;
             let old = old_sj_ind.get(sj1).copied().unwrap_or(sj1 as u32) as i64 - sj1 as i64;
-            ind1 = (ind1 as i64 + old * map_gen.sjdb_length as i64) as u64;
+            ind1 = (ind1 as i64 + old * sjdb_length_u as i64) as u64;
         }
-        packedarray_l17_packedarray_writepacked(&mut map_gen.sa_insert, isa2, ind1);
-        isa2 += 1;
-    }
+        ind1
+    };
 
-    while isj < ind_array.len() {
-        let mut ind1 = ind_array[isj][1];
-        if ind1 < n_gsj as u64 {
-            ind1 += map_gen.chr_start[map_gen.n_chr_real as usize];
-        } else {
-            ind1 = (ind1 - n_gsj as u64) | n2bit;
+    // Forward order (C++): for each old isa, the new entries with
+    // indArray[0]==isa, then the old entry; then the remaining new entries.
+    // Here the same sequence is written from the end.
+    let sa = &mut map_gen.sa_packed;
+    let mut isj = ind_array.len();
+    let mut isa2 = map_gen.n_sa;
+    while isj > 0 && ind_array[isj - 1][0] >= n_sa_old {
+        isj -= 1;
+        isa2 -= 1;
+        packedarray_l17_packedarray_writepacked(sa, isa2, new_entry(ind_array[isj][1]));
+    }
+    for isa in (0..n_sa_old).rev() {
+        let ind1 = old_entry(packedarray_h18_packedarray_index(sa, isa));
+        isa2 -= 1;
+        packedarray_l17_packedarray_writepacked(sa, isa2, ind1);
+        while isj > 0 && ind_array[isj - 1][0] == isa {
+            isj -= 1;
+            isa2 -= 1;
+            packedarray_l17_packedarray_writepacked(sa, isa2, new_entry(ind_array[isj][1]));
         }
-        packedarray_l17_packedarray_writepacked(&mut map_gen.sa_insert, isa2, ind1);
-        isa2 += 1;
-        isj += 1;
+    }
+    if isj != 0 || isa2 != 0 {
+        return Err("EXITING because of FATAL ERROR: inconsistent junction insertion into the suffix array\n".to_string());
     }
     result.log_main.push_str(&format!(
         "{}   Finished inserting junction indices\n",
@@ -360,14 +378,7 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
         timefunctions_l4_timemonthdaytime()
     ));
 
-    packedarray_l8_packedarray_definebits(
-        &mut map_gen.sa_packed,
-        map_gen.gstrand_bit as u64 + 1,
-        map_gen.n_sa as u64,
-    );
-    map_gen.sa_packed.char_array = std::mem::take(&mut map_gen.sa_insert.char_array);
     map_gen.sa_packed.array_allocated = true;
-    map_gen.sa_insert.array_allocated = false;
     map_gen.n_sa_byte = map_gen.sa_packed.length_byte;
     map_gen.sj_gstart = map_gen.chr_start[map_gen.n_chr_real as usize];
     drop(ind_array);

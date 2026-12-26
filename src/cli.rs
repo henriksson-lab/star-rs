@@ -57,8 +57,13 @@ pub struct CliContext {
     /// Log.out path, once it has been created (C++ creates it right after
     /// scanning the initial command-line parameters).
     pub log_out_path: Option<String>,
-    /// Log.out text accumulated before the main run (parameters, genome).
+    /// Log.out text accumulated before the main run (parameters, genome),
+    /// plus, after a fatal error in the run, what the run had logged.
     pub log_main: String,
+    /// stdout timeline upstream would already have printed when a fatal
+    /// error occurs (it streams it); the binary prints it before the error.
+    /// Empty when the stdout log goes to Log.std.out (--outStd not Log).
+    pub log_stdout: String,
 }
 
 /// Library entry point. Runs STAR in-process and returns the result.
@@ -105,8 +110,57 @@ pub fn run_cli_binary(args: &[String]) -> i32 {
         },
         // the reader of the --outStd stream closed the pipe while mapping
         Err(err) if crate::in_out_streams::is_stdout_broken_pipe_error(&err) => 141,
-        Err(err) => report_fatal_error(&ctx, &err),
+        Err(err) => {
+            // C++ streams the stdout timeline: what it had printed before
+            // the error is kept (a3-5, a7-3)
+            if !ctx.log_stdout.is_empty() {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(ctx.log_stdout.as_bytes());
+                let _ = stdout.flush();
+            }
+            report_fatal_error(&ctx, &err)
+        }
     }
+}
+
+/// stdout header written by STAR.cpp:77-79 after the parameters are read.
+fn stdout_run_header(command_line: &str, raw_time: libc::time_t) -> String {
+    format!(
+        "\t{}\n\tSTAR version: {}   compiled: {}\n{} ..... started STAR run\n",
+        command_line,
+        "2.7.11b",
+        "COMPILATION_TIME_PLACE",
+        crate::timefunctions_l14_timemonthdaytime(raw_time)
+    )
+}
+
+/// Keep the logs of a run that failed: `stdout` is the stdout timeline so
+/// far, `progress` the Log.progress.out text. With --outStd other than Log
+/// the stdout log is the file Log.std.out (written here); Log.progress.out
+/// is written for mapping runs (upstream opens it in Parameters).
+fn keep_logs_on_error(
+    ctx: &mut CliContext,
+    write_files: bool,
+    prefix: &str,
+    out_std: &str,
+    stdout: String,
+    progress: Option<&str>,
+) {
+    if write_files && !prefix.is_empty() && prefix != "-" {
+        if let Some(progress) = progress
+            && !progress.is_empty()
+        {
+            let _ = std::fs::write(format!("{}Log.progress.out", prefix), progress);
+        }
+        if out_std != "Log" {
+            if !stdout.is_empty() {
+                let _ = std::fs::write(format!("{}Log.std.out", prefix), &stdout);
+            }
+            ctx.log_stdout.clear();
+            return;
+        }
+    }
+    ctx.log_stdout = if out_std == "Log" { stdout } else { String::new() };
 }
 
 /// Print a fatal error like C++ `exitWithError` (stderr and Log.out) and
@@ -313,6 +367,13 @@ fn run_cli_impl(
         .cloned()
         .unwrap_or_else(|| "alignReads".to_string());
     let align_reads_mode = run_mode == "alignReads" || run_mode.is_empty();
+    let out_prefix = parameters.out_file_name_prefix.clone();
+    let out_std = parameters.out_std.clone();
+
+    // Parameters.cpp:584: Log.progress.out is created for mapping runs
+    if write_files && align_reads_mode && !out_prefix.is_empty() && out_prefix != "-" {
+        let _ = std::fs::write(format!("{}Log.progress.out", out_prefix), "");
+    }
 
     if write_files {
         prepare_run_directories(&mut parameters, &scan_state, align_reads_mode)?;
@@ -327,7 +388,20 @@ fn run_cli_impl(
 
     let mut genome_load_stdout = String::new();
     let genome = if align_reads_mode {
-        let (genome, load) = load_genome_from_parameters_with_result(&mut parameters)?;
+        let (genome, load) = match load_genome_from_parameters_with_result(&mut parameters) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                // STAR.cpp:77-79 header, then Genome::genomeLoad's first line
+                let raw_time = now_raw_time();
+                let stdout = format!(
+                    "{}{} ..... loading genome\n",
+                    stdout_run_header(&parameters.command_line, raw_time),
+                    crate::timefunctions_l14_timemonthdaytime(raw_time)
+                );
+                keep_logs_on_error(ctx, write_files, &out_prefix, &out_std, stdout, None);
+                return Err(err);
+            }
+        };
         ctx.log_main.push_str(&load.log_main);
         genome_load_stdout = load.log_stdout.clone();
         if load.removed_shared_memory {
@@ -378,7 +452,8 @@ fn run_cli_impl(
     let moved_log_path = (run_mode == "genomeGenerate")
         .then(|| format!("{}Log.out", parameters.p_ge.g_dir));
     let output_mode = cli_output_mode(binary, write_files);
-    let result = crate::star::star_l58_main_with_output(
+    let mut result = StarMainResult::default();
+    let run = crate::star::star_main_into(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
@@ -393,32 +468,30 @@ fn run_cli_impl(
         &[],
         &[],
         output_mode,
+        &mut result,
     );
-    let mut result = match result {
-        Ok(result) => result,
-        Err(err) => {
-            if let (Some(old), Some(moved)) = (&ctx.log_out_path, &moved_log_path)
-                && !Path::new(old).exists()
-                && Path::new(moved).exists()
-            {
-                ctx.log_out_path = Some(moved.clone());
-            }
-            return Err(err);
+    if let Err(err) = run {
+        if let (Some(old), Some(moved)) = (&ctx.log_out_path, &moved_log_path)
+            && !Path::new(old).exists()
+            && Path::new(moved).exists()
+        {
+            ctx.log_out_path = Some(moved.clone());
         }
-    };
+        // what upstream had already written to Log.out / stdout /
+        // Log.progress.out before the error (a3-5, a7-3, a2-4, a6-6)
+        ctx.log_main.push_str(&result.log_main);
+        let mut stdout = std::mem::take(&mut result.log_stdout);
+        insert_genome_load_stdout(&mut stdout, &genome_load_stdout);
+        let progress = align_reads_mode.then_some(result.log_progress.as_str());
+        keep_logs_on_error(ctx, write_files, &out_prefix, &out_std, stdout, progress);
+        return Err(err);
+    }
 
     // Log.out: parameter and genome-loading log, then the run log
     let mut log_main = ctx.log_main.clone();
     log_main.push_str(&result.log_main);
     result.log_main = log_main;
-    if !genome_load_stdout.is_empty() {
-        let marker = " ..... started STAR run\n";
-        if let Some(pos) = result.log_stdout.find(marker) {
-            result
-                .log_stdout
-                .insert_str(pos + marker.len(), &genome_load_stdout);
-        }
-    }
+    insert_genome_load_stdout(&mut result.log_stdout, &genome_load_stdout);
 
     if write_files {
         write_log_out(&result)?;
@@ -428,6 +501,16 @@ fn run_cli_impl(
     }
 
     Ok(result)
+}
+
+/// The genome-loading stdout lines follow "..... started STAR run".
+fn insert_genome_load_stdout(log_stdout: &mut String, genome_load_stdout: &str) {
+    if !genome_load_stdout.is_empty() {
+        let marker = " ..... started STAR run\n";
+        if let Some(pos) = log_stdout.find(marker) {
+            log_stdout.insert_str(pos + marker.len(), genome_load_stdout);
+        }
+    }
 }
 
 /// Missing read files give the upstream error before any genome I/O
@@ -923,6 +1006,55 @@ pub fn load_genome_from_parameters(
     load_genome_from_parameters_with_result(parameters).map(|(genome, _)| genome)
 }
 
+/// Extra SA bytes reserved at genome load for on-the-fly junction insertion
+/// (Genome_genomeLoad.cpp:254-268: 2*limitSjdbInsertNsj*sjdbLength indices
+/// per insertion pass). GstrandBit and sjdbOverhang come from
+/// genomeParameters.txt when present (as genomeLoad resolves them).
+fn sa_insert_reserve_bytes(parameters: &Parameters, genome_parameters: &str, n_genome: u64) -> u64 {
+    if !parameters.sjdb_insert_yes {
+        return 0;
+    }
+    let mut gstrand_bit = 0u64;
+    let mut overhang_genome = 0u64;
+    for line in genome_parameters.lines() {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("###"), Some("GstrandBit"), Some(v)) => gstrand_bit = v.parse().unwrap_or(0),
+            (Some("sjdbOverhang"), Some(v), _) => overhang_genome = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if gstrand_bit == 0 {
+        gstrand_bit = if n_genome == 0 { 32 } else { ((n_genome as f64).log2().floor() as u64 + 1).max(32) };
+    }
+    let overhang = if parameters.p_ge.sjdb_overhang_input_level > 0 || overhang_genome == 0 {
+        parameters.p_ge.sjdb_overhang as u64
+    } else {
+        overhang_genome
+    };
+    let sjdb_length = if overhang == 0 { 0 } else { overhang * 2 + 1 };
+    let passes = parameters.sjdb_insert_pass1 as u64 + parameters.two_pass_yes as u64;
+    let extra = passes
+        .saturating_mul(2)
+        .saturating_mul(parameters.limit_sjdb_insert_nsj as u64)
+        .saturating_mul(sjdb_length);
+    extra.saturating_mul(gstrand_bit + 1) / 8 + 16
+}
+
+/// Read a whole file into a Vec with `reserve` bytes of spare capacity.
+fn read_file_with_reserve(path: &Path, reserve: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut buf = Vec::new();
+    let want = len.saturating_add(reserve);
+    if usize::try_from(want).is_err() || buf.try_reserve_exact(want as usize).is_err() {
+        buf.try_reserve_exact(len as usize)
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+    }
+    std::io::Read::read_to_end(&mut file, &mut buf)?;
+    Ok(buf)
+}
+
 /// Load the genome and return the genome-loading result (logs and the
 /// --genomeLoad Remove / LoadAndExit flags).
 pub fn load_genome_from_parameters_with_result(
@@ -930,8 +1062,17 @@ pub fn load_genome_from_parameters_with_result(
 ) -> Result<(crate::Genome, crate::parameters_chimeric::GenomeLoadResult), String> {
     let mut genome = genome_l15_genome_genome(parameters.p_ge.clone());
     let genome_dir = Path::new(&parameters.p_ge.g_dir);
+    // Genome_genomeLoad.cpp opens genomeParameters.txt first (a3-6)
     let genome_parameters =
-        crate::io_utils::read_to_string_auto_gzip(genome_dir.join("genomeParameters.txt")).ok();
+        crate::io_utils::read_bytes_auto_gzip(genome_dir.join("genomeParameters.txt"))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|_| {
+                format!(
+                    "EXITING because of FATAL ERROR: could not open genome file {}/genomeParameters.txt\nSOLUTION: check that the path to genome files, specified in --genomeDir is correct and the files are present, and have user read permsissions\n",
+                    parameters.p_ge.g_dir
+                )
+            })?;
+    let genome_parameters = Some(genome_parameters);
     let chr_name =
         crate::io_utils::read_to_string_auto_gzip(genome_dir.join("chrName.txt")).map_err(
             |_| {
@@ -962,7 +1103,15 @@ pub fn load_genome_from_parameters_with_result(
                 parameters.p_ge.g_dir
             )
         })?;
-    let sa = std::fs::read(genome_dir.join("SA")).map_err(|_| {
+    // Genome_genomeLoad.cpp:259-281: with junction insertion at the mapping
+    // step the SA is read into a buffer with room for the inserted indices,
+    // so sjdbBuildIndex merges in place (a3-1).
+    let sa_reserve = sa_insert_reserve_bytes(
+        parameters,
+        genome_parameters.as_deref().unwrap_or(""),
+        genome_contents.len() as u64,
+    );
+    let sa = read_file_with_reserve(&genome_dir.join("SA"), sa_reserve).map_err(|_| {
         format!(
             "EXITING because of FATAL error, could not open file {}/SA\nSOLUTION: re-generate genome files with STAR --runMode genomeGenerate\n",
             parameters.p_ge.g_dir

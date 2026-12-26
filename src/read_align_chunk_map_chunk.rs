@@ -121,6 +121,9 @@ where
     Ok(guard.clone())
 }
 
+/// Unmapped / chimeric text kept in a chunk before it is flushed.
+const STREAM_FLUSH_BYTES: usize = 8 << 20;
+
 fn out_chim_sam(
     sinks: &crate::in_out_streams::OutputSinksHandle,
     result: &mut crate::read_align_chunk::ReadAlignChunkMapChunkResult,
@@ -813,6 +816,75 @@ where
                     result.direct_sam_output.extend_from_slice(out);
                 }
                 chunk.chunk_out_bam_total = 0;
+            }
+        }
+
+        // Unmapped.out.mate* / Chimeric.out.* text of a large chunk (BySJout
+        // stage 2) goes to the output, or to the thread's file, as it grows
+        // (upstream flushes these streams per buffer)
+        if chunk_out_unmapped_reads_stream
+            .iter()
+            .any(|s| s.len() >= STREAM_FLUSH_BYTES)
+            || result.chimeric_sam_output.len() >= STREAM_FLUSH_BYTES
+            || result.chimeric_junction_output.len() >= STREAM_FLUSH_BYTES
+        {
+            let thread_files = chunk.i_thread > 0 && sinks.by_sjout_tmp_files();
+            for (imate, unmapped) in chunk_out_unmapped_reads_stream.iter_mut().enumerate() {
+                if unmapped.len() < STREAM_FLUSH_BYTES {
+                    continue;
+                }
+                if sinks.write_unmapped(imate, unmapped.as_bytes())? {
+                    unmapped.clear();
+                } else if thread_files
+                    && let Some(path) = chunk.chunk_out_unmapped_reads_paths.get(imate)
+                {
+                    crate::map_threads_spawn::append_thread_file(path, unmapped.as_bytes())?;
+                    unmapped.clear();
+                }
+            }
+            if thread_files {
+                if result.chimeric_sam_output.len() >= STREAM_FLUSH_BYTES
+                    && let Some(path) = &chunk.chunk_out_chim_sam_path
+                {
+                    crate::map_threads_spawn::append_thread_file(path, result.chimeric_sam_output.as_bytes())?;
+                    result.chimeric_sam_output.clear();
+                }
+                if result.chimeric_junction_output.len() >= STREAM_FLUSH_BYTES
+                    && let Some(path) = &chunk.chunk_out_chim_junction_path
+                {
+                    crate::map_threads_spawn::append_thread_file(
+                        path,
+                        result.chimeric_junction_output.as_bytes(),
+                    )?;
+                    result.chimeric_junction_output.clear();
+                }
+            }
+        }
+
+        // ordered output: hand the unsorted / quant BAM records over when the
+        // BAM buffer overflowed (upstream writes them to the BGZF file under
+        // a mutex), not only at the chunk end, so a large chunk (BySJout
+        // stage 2) does not keep them all in memory (a2-1)
+        if let Some(order) = &chunk.out_order {
+            if let Some(out_bam_unsorted) = chunk.chunk_out_bam_unsorted.as_mut()
+                && !out_bam_unsorted.bgzf_bam.is_empty()
+            {
+                order.write_or_stage(
+                    crate::map_threads_spawn::OrderedStream::BamUnsorted,
+                    &out_bam_unsorted.bgzf_bam,
+                    &mut result.staged_bam_unsorted,
+                )?;
+                out_bam_unsorted.bgzf_bam.clear();
+            }
+            if let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut()
+                && !out_bam_quant.bgzf_bam.is_empty()
+            {
+                order.write_or_stage(
+                    crate::map_threads_spawn::OrderedStream::BamQuant,
+                    &out_bam_quant.bgzf_bam,
+                    &mut result.quant_bam_output,
+                )?;
+                out_bam_quant.bgzf_bam.clear();
             }
         }
 

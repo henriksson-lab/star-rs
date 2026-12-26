@@ -43,29 +43,90 @@ pub struct GtfSuperTranscriptOutput {
     pub log_main: String,
 }
 
+/// Where the GTF lines come from.
+#[derive(Clone, Copy, Debug)]
+pub enum GtfSource<'a> {
+    /// The whole GTF text (library callers, tests).
+    Contents(&'a str),
+    /// Stream the file (gzip auto-detected), as bytes: lines that are not
+    /// valid UTF-8 are converted lossily (CORE-D9). Read twice, like
+    /// GTF.cpp (count exons, then rewind and load).
+    File(&'a str),
+}
+
+/// Call `f` on every line of `source` (split on '\n', a trailing '\r'
+/// removed, as `str::lines`).
+pub fn gtf_for_each_line(
+    source: GtfSource<'_>,
+    mut f: impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    match source {
+        GtfSource::Contents(contents) => {
+            for line in contents.lines() {
+                f(line)?;
+            }
+            Ok(())
+        }
+        GtfSource::File(path) => {
+            let open_err = || format!("FATAL error, could not open file pGe.sjdbGTFfile={}\n", path);
+            let mut reader = crate::io_utils::open_bufread_auto_gzip(path).map_err(|_| open_err())?;
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                let n = std::io::BufRead::read_until(&mut reader, b'\n', &mut buf).map_err(|_| open_err())?;
+                if n == 0 {
+                    return Ok(());
+                }
+                if buf.last() == Some(&b'\n') {
+                    buf.pop();
+                    if buf.last() == Some(&b'\r') {
+                        buf.pop();
+                    }
+                }
+                f(&String::from_utf8_lossy(&buf))?;
+            }
+        }
+    }
+}
+
 #[doc = "Original `GTF::GTF` at STAR/source/GTF.cpp:7. Args: genome: Genome, P: Parameters, dirOut: string, sjdbLoci: SjdbClass"]
 pub fn gtf_l7_gtf_gtf(
     genome: &mut crate::genome::Genome,
-    _p: &crate::parameters_chimeric::Parameters,
-    _dir_out: &str,
+    p: &crate::parameters_chimeric::Parameters,
+    dir_out: &str,
     gtf_contents: Option<&str>,
 ) -> Result<(crate::gtf::GTF, String), String> {
-    let mut gtf = crate::gtf::GTF::default();
     let mut log_main = String::new();
+    let gtf = match gtf_contents {
+        Some(contents) => gtf_load(genome, p, dir_out, GtfSource::Contents(contents), &mut log_main)?,
+        None if genome.sjdb_overhang == 0 || genome.p_ge.sjdb_gtf_file == "-" => {
+            gtf_load(genome, p, dir_out, GtfSource::Contents(""), &mut log_main)?
+        }
+        None => {
+            let path = genome.p_ge.sjdb_gtf_file.clone();
+            gtf_load(genome, p, dir_out, GtfSource::File(&path), &mut log_main)?
+        }
+    };
+    Ok((gtf, log_main))
+}
+
+/// GTF::GTF reading the exon lines from `source`. Log.out lines are appended
+/// to `log_main` as they are produced, so they are kept on error.
+pub fn gtf_load(
+    genome: &mut crate::genome::Genome,
+    _p: &crate::parameters_chimeric::Parameters,
+    _dir_out: &str,
+    source: GtfSource<'_>,
+    log_main: &mut String,
+) -> Result<crate::gtf::GTF, String> {
+    let mut gtf = crate::gtf::GTF::default();
 
     if genome.sjdb_overhang == 0 || genome.p_ge.sjdb_gtf_file == "-" {
         gtf.gtf_yes = false;
-        return Ok((gtf, log_main));
+        return Ok(gtf);
     }
     gtf.gtf_yes = true;
     log_main.push_str(&format!("{} ..... processing annotations GTF\n", timefunctions_l4_timemonthdaytime()));
-
-    let contents = gtf_contents.ok_or_else(|| {
-        format!(
-            "FATAL error, could not open file pGe.sjdbGTFfile={}\n",
-            genome.p_ge.sjdb_gtf_file
-        )
-    })?;
 
     if genome.chr_name_index.is_empty() {
         for ii in 0..genome.n_chr_real as usize {
@@ -75,17 +136,19 @@ pub fn gtf_l7_gtf_gtf(
         }
     }
 
-    let feature_exon = &genome.p_ge.sjdb_gtf_feature_exon;
-    let exon_estimate = contents
-        .lines()
-        .filter(|line| {
-            let mut fields = line.split_whitespace();
-            let chr1 = fields.next().unwrap_or("");
-            let _source = fields.next();
-            let feature = fields.next().unwrap_or("");
-            !chr1.starts_with('#') && feature == feature_exon
-        })
-        .count();
+    let feature_exon = genome.p_ge.sjdb_gtf_feature_exon.clone();
+    let mut exon_estimate = 0usize;
+    let counted = gtf_for_each_line(source, |line| {
+        let mut fields = line.split_whitespace();
+        let chr1 = fields.next().unwrap_or("");
+        let _source = fields.next();
+        let feature = fields.next().unwrap_or("");
+        if !chr1.starts_with('#') && feature == feature_exon {
+            exon_estimate += 1;
+        }
+        Ok(())
+    });
+    counted?;
 
     if exon_estimate == 0 {
         return Err(format!(
@@ -97,15 +160,15 @@ pub fn gtf_l7_gtf_gtf(
     let mut transcript_id_number = std::collections::BTreeMap::<String, u64>::new();
     let mut gene_id_number = std::collections::BTreeMap::<String, u64>::new();
 
-    for one_line in contents.lines() {
+    gtf_for_each_line(source, |one_line| {
         let mut fields = one_line.split_whitespace();
         let Some(mut chr1) = fields.next().map(|s| s.to_string()) else {
-            continue;
+            return Ok(());
         };
         let _source = fields.next();
         let feature_type = fields.next().unwrap_or("");
         if chr1.starts_with('#') || feature_type != feature_exon {
-            continue;
+            return Ok(());
         }
 
         if genome.p_ge.sjdb_gtf_chr_prefix != "-" {
@@ -117,7 +180,7 @@ pub fn gtf_l7_gtf_gtf(
                 "WARNING: while processing sjdbGTFfile={}: chromosome '{}' not found in Genome fasta files for line:\n{}\n",
                 genome.p_ge.sjdb_gtf_file, chr1, one_line
             ));
-            continue;
+            return Ok(());
         };
         let chr_index = chr_index_u64 as usize;
 
@@ -142,7 +205,7 @@ pub fn gtf_l7_gtf_gtf(
                 chr1,
                 genome.chr_length[chr_index]
             )));
-            continue;
+            return Ok(());
         }
         if ex1 == 0 || ex2 < ex1 {
             // C++ keeps such exons and wraps (start-1 underflows, exon length
@@ -151,7 +214,7 @@ pub fn gtf_l7_gtf_gtf(
                 "while processing sjdbGTFfile={}, line:\n{}\n exon start = {} / end = {} are not valid 1-based coordinates (start>=1, end>=start), will skip this exon\n",
                 genome.p_ge.sjdb_gtf_file, one_line, ex1, ex2
             )));
-            continue;
+            return Ok(());
         }
 
         let attr_start = one_line
@@ -241,7 +304,8 @@ pub fn gtf_l7_gtf_gtf(
             gene_id_number[&ex_attr[1]],
         ]);
         gtf.exon_n += 1;
-    }
+        Ok(())
+    })?;
 
     if gtf.exon_n == 0 {
         return Err(format!(
@@ -250,5 +314,5 @@ pub fn gtf_l7_gtf_gtf(
         ));
     }
 
-    Ok((gtf, log_main))
+    Ok(gtf)
 }

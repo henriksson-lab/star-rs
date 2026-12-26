@@ -183,6 +183,21 @@ pub struct CommitState {
     pub mem_bam_unsorted: Vec<u8>,
     pub mem_bam_quant: Vec<u8>,
     pub time_current: libc::time_t,
+    /// spill files of chunks that are not the next one: (seq, stream) -> path
+    spilled: std::collections::BTreeMap<(u64, u8), String>,
+}
+
+/// A chunk that cannot be written yet keeps at most this many bytes of a
+/// stream in memory; the rest goes to a spill file in `_STARtmp` (a2-1: the
+/// BySJout stage 2 of threads 1.. waits for all of thread 0's stage 2).
+pub const COMMIT_SPILL_BYTES: usize = 16 << 20;
+
+fn stream_index(stream: OrderedStream) -> u8 {
+    match stream {
+        OrderedStream::Sam => 0,
+        OrderedStream::BamUnsorted => 1,
+        OrderedStream::BamQuant => 2,
+    }
 }
 
 /// Ordered writer of the per-chunk outputs (bounded reorder window: the
@@ -191,6 +206,9 @@ pub struct CommitState {
 pub struct MapOutputCommitter {
     sinks: crate::in_out_streams::OutputSinksHandle,
     state: std::sync::Mutex<CommitState>,
+    /// directory for spill files (`None`: staged data stays in memory)
+    spill_dir: Option<String>,
+    spill_bytes: usize,
 }
 
 impl MapOutputCommitter {
@@ -206,7 +224,60 @@ impl MapOutputCommitter {
                 time_current,
                 ..Default::default()
             }),
+            spill_dir: None,
+            spill_bytes: COMMIT_SPILL_BYTES,
         }
+    }
+
+    /// Spill threshold (default [`COMMIT_SPILL_BYTES`]).
+    pub fn with_spill_threshold(mut self, bytes: usize) -> MapOutputCommitter {
+        self.spill_bytes = bytes.max(1);
+        self
+    }
+
+    /// Spill staged outputs above [`COMMIT_SPILL_BYTES`] to files in `dir`.
+    pub fn with_spill_dir(mut self, dir: Option<String>) -> MapOutputCommitter {
+        self.spill_dir = dir.filter(|d| !d.is_empty());
+        self
+    }
+
+    fn spill_path(&self, seq: u64, stream: OrderedStream) -> Option<String> {
+        self.spill_dir.as_ref().map(|dir| {
+            format!(
+                "{}/commitSpill.{}.{}",
+                dir.trim_end_matches('/'),
+                seq,
+                stream_index(stream)
+            )
+        })
+    }
+
+    /// Emit and remove the spill file of (seq, stream), if any.
+    fn emit_spill(&self, st: &mut CommitState, seq: u64, stream: OrderedStream) -> Result<(), String> {
+        let Some(path) = st.spilled.remove(&(seq, stream_index(stream))) else {
+            return Ok(());
+        };
+        let read_err = |err: std::io::Error| {
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_FILE_OPEN,
+                format!(
+                    "EXITING because of FATAL ERROR: failed reading from temporary file: {}: {}\n",
+                    path, err
+                ),
+            )
+        };
+        let mut file = std::fs::File::open(&path).map_err(read_err)?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf).map_err(read_err)?;
+            if n == 0 {
+                break;
+            }
+            self.emit(st, stream, &buf[..n])?;
+        }
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        Ok(())
     }
 
     fn emit(
@@ -245,12 +316,30 @@ impl MapOutputCommitter {
             return Ok(());
         }
         let mut st = lock_ignore_poison(&self.state);
-        if st.next_seq == seq && staged.is_empty() {
-            self.emit(&mut st, stream, data)
-        } else {
-            staged.extend_from_slice(data);
-            Ok(())
+        if st.next_seq == seq {
+            // all earlier chunks are committed: write what this chunk staged
+            // (spill file first, then memory), then the new data
+            self.emit_spill(&mut st, seq, stream)?;
+            if !staged.is_empty() {
+                self.emit(&mut st, stream, staged)?;
+                staged.clear();
+            }
+            return self.emit(&mut st, stream, data);
         }
+        staged.extend_from_slice(data);
+        if staged.len() < self.spill_bytes {
+            return Ok(());
+        }
+        let Some(path) = self.spill_path(seq, stream) else {
+            return Ok(());
+        };
+        // only this chunk's thread writes or commits `seq`, so the file can
+        // be appended outside the lock
+        st.spilled.insert((seq, stream_index(stream)), path.clone());
+        drop(st);
+        append_thread_file(&path, staged)?;
+        staged.clear();
+        Ok(())
     }
 
     /// Chunk `seq` is mapped: emit it and every following chunk that is ready.
@@ -262,8 +351,11 @@ impl MapOutputCommitter {
             let Some(chunk) = st.pending.remove(&next) else {
                 break;
             };
+            self.emit_spill(&mut st, next, OrderedStream::Sam)?;
             self.emit(&mut st, OrderedStream::Sam, &chunk.sam)?;
+            self.emit_spill(&mut st, next, OrderedStream::BamUnsorted)?;
             self.emit(&mut st, OrderedStream::BamUnsorted, &chunk.bam_unsorted)?;
+            self.emit_spill(&mut st, next, OrderedStream::BamQuant)?;
             self.emit(&mut st, OrderedStream::BamQuant, &chunk.bam_quant)?;
             if let Some(stats) = &chunk.stats {
                 stats_l21_stats_addstats(&mut st.stats_all, stats);
@@ -360,7 +452,7 @@ struct ChunkJob {
     log: String,
 }
 
-fn append_thread_file(path: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn append_thread_file(path: &str, data: &[u8]) -> Result<(), String> {
     if data.is_empty() {
         return Ok(());
     }

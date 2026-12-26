@@ -67,7 +67,7 @@ pub fn star_l58_main(
 #[allow(clippy::too_many_arguments)]
 pub fn star_l58_main_with_output(
     arg_in: &[String],
-    mut p: crate::parameters_chimeric::Parameters,
+    p: crate::parameters_chimeric::Parameters,
     parameters_default: &[u8],
     genome_main_in: Option<crate::genome::Genome>,
     transcriptome_main_in: Option<crate::transcriptome::Transcriptome>,
@@ -82,16 +82,52 @@ pub fn star_l58_main_with_output(
         parameters: p.clone(),
         ..Default::default()
     };
+    star_main_into(
+        arg_in,
+        p,
+        parameters_default,
+        genome_main_in,
+        transcriptome_main_in,
+        pass1_chunks_in,
+        map_chunks_in,
+        existing_read_files,
+        temp_files_by_bam_bin,
+        signal_records,
+        output,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+/// STAR main filling `result` as it goes. On error, `result.log_main`,
+/// `log_stdout` and `log_progress` hold what upstream would already have
+/// written to Log.out, stdout and Log.progress.out (it streams them), so the
+/// caller can write them before the error message.
+#[allow(clippy::too_many_arguments)]
+pub fn star_main_into(
+    arg_in: &[String],
+    mut p: crate::parameters_chimeric::Parameters,
+    parameters_default: &[u8],
+    genome_main_in: Option<crate::genome::Genome>,
+    transcriptome_main_in: Option<crate::transcriptome::Transcriptome>,
+    pass1_chunks_in: Option<Vec<crate::read_align_chunk::ReadAlignChunk>>,
+    map_chunks_in: Option<Vec<crate::read_align_chunk::ReadAlignChunk>>,
+    existing_read_files: &std::collections::BTreeSet<String>,
+    temp_files_by_bam_bin: &[Vec<Vec<u8>>],
+    signal_records: &[crate::parameters_chimeric::SignalFromBamRecord],
+    output: crate::in_out_streams::OutputMode,
+    result: &mut crate::parameters_chimeric::StarMainResult,
+) -> Result<(), String> {
 
     if arg_in.len() <= 1 {
         result.usage = star_l36_usage(0, "2.7.11b", "COMPILATION_TIME_PLACE", parameters_default);
         result.exit_code = 0;
-        return Ok(result);
+        return Ok(());
     }
     if arg_in.len() == 2 && (arg_in[1] == "-h" || arg_in[1] == "--help") {
         result.usage = star_l36_usage(1, "2.7.11b", "COMPILATION_TIME_PLACE", parameters_default);
         result.exit_code = 0;
-        return Ok(result);
+        return Ok(());
     }
 
     let raw_time_start = std::time::SystemTime::now()
@@ -122,26 +158,18 @@ pub fn star_l58_main_with_output(
     }
 
     if run_mode == "genomeGenerate" {
-        let gtf_contents = if p.p_ge.sjdb_gtf_file != "-" && p.p_ge.sjdb_overhang > 0 {
-            Some(
-                crate::io_utils::read_to_string_auto_gzip(&p.p_ge.sjdb_gtf_file).map_err(|_| {
-                    format!(
-                        "FATAL error, could not open file pGe.sjdbGTFfile={}\n",
-                        p.p_ge.sjdb_gtf_file
-                    )
-                })?,
-            )
-        } else {
-            None
-        };
+        // The GTF is read (streamed, as bytes) by GTF::GTF inside
+        // genomeGenerate, after the FASTA scan and the Log.out move, as in
+        // C++ (a3-2, a3-4, a6-2).
         let mut genome_main = genome_l15_genome_genome(p.p_ge.clone());
-        let gen_out = genome_genomegenerate_l98_genome_genomegenerate(
-            &mut genome_main,
-            &mut p,
-            gtf_contents.as_deref(),
-        )?;
+        let mut gen_out = crate::parameters_chimeric::GenomeGenerateResult::default();
+        let generated =
+            crate::genome_genome_generate::genome_genomegenerate_into(&mut genome_main, &mut p, None, &mut gen_out);
         result.log_main.push_str(&gen_out.log_main);
         result.log_stdout.push_str(&gen_out.log_stdout);
+        // Log.out may have been moved into --genomeDir
+        result.parameters.out_log_file_name = p.out_log_file_name.clone();
+        generated?;
         result.genome_generate.push(gen_out);
 
         if p.p_ge.transform.type_ > 0 {
@@ -150,13 +178,16 @@ pub fn star_l58_main_with_output(
             p.p_ge.transform.vcf_file = "-".to_string();
             p.p_ge.g_dir.push_str("/OriginalGenome/");
             let mut genome_orig = genome_l15_genome_genome(p.p_ge.clone());
-            let gen_orig = genome_genomegenerate_l98_genome_genomegenerate(
+            let mut gen_orig = crate::parameters_chimeric::GenomeGenerateResult::default();
+            let generated = crate::genome_genome_generate::genome_genomegenerate_into(
                 &mut genome_orig,
                 &mut p,
-                gtf_contents.as_deref(),
-            )?;
+                None,
+                &mut gen_orig,
+            );
             result.log_main.push_str(&gen_orig.log_main);
             result.log_stdout.push_str(&gen_orig.log_stdout);
+            generated?;
             result.genome_generate.push(gen_orig);
         }
 
@@ -169,7 +200,7 @@ pub fn star_l58_main_with_output(
         result.exit_code = 0;
         result.parameters = p;
         result.genome = Some(genome_main);
-        return Ok(result);
+        return Ok(());
     } else if run_mode == "liftOver" {
         for (ii, chain_file) in p.p_ge.g_chain_files.iter().enumerate() {
             let chain = chain_l5_chain_chain(chain_file)?;
@@ -186,7 +217,7 @@ pub fn star_l58_main_with_output(
             .push_str("DONE: lift-over of GTF file, EXITING\n");
         result.exit_code = 0;
         result.parameters = p;
-        return Ok(result);
+        return Ok(());
     } else if run_mode == "inputAlignmentsFromBAM" {
         let bam_file_name = p.input_bam_file.clone();
         // STAR.cpp: only wiggle output or duplicate removal are supported; the
@@ -335,7 +366,7 @@ pub fn star_l58_main_with_output(
         }
         result.exit_code = 0;
         result.parameters = p;
-        return Ok(result);
+        return Ok(());
     } else if run_mode == "soloCellFiltering" {
         let transcriptome_main = transcriptome_main_in.unwrap_or_default();
         let current_dir = std::env::current_dir()
@@ -349,7 +380,7 @@ pub fn star_l58_main_with_output(
         result.exit_code = 0;
         result.parameters = p;
         result.transcriptome = Some(transcriptome_main);
-        return Ok(result);
+        return Ok(());
     } else if run_mode != "alignReads" && run_mode != "soloCellFiltering" {
         result.log_main.push_str(&format!(
             "EXITING because of INPUT ERROR: unknown value of input parameter runMode={}\n",
@@ -357,7 +388,7 @@ pub fn star_l58_main_with_output(
         ));
         result.exit_code = 1;
         result.parameters = p;
-        return Ok(result);
+        return Ok(());
     }
 
     // C++ transcriptomeMain is NULL until after the 1st pass (STAR.cpp:132-175)
@@ -386,7 +417,7 @@ pub fn star_l58_main_with_output(
         result.exit_code = 0;
         result.parameters = p;
         result.genome = Some(genome_main);
-        return Ok(result);
+        return Ok(());
     }
 
     let mut sjdb_loci = crate::sjdb_class::SjdbClass::default();
@@ -544,11 +575,14 @@ pub fn star_l58_main_with_output(
     // SAM / unsorted BAM / transcriptome BAM blocks, statistics and Log.out
     // lines are emitted in input chunk order by the committer, for any
     // --runThreadN (map_threads_spawn.rs).
-    let committer = std::sync::Arc::new(crate::map_threads_spawn::MapOutputCommitter::new(
-        out_sinks.clone(),
-        std::mem::take(&mut stats_all),
-        raw_time_map,
-    ));
+    let committer = std::sync::Arc::new(
+        crate::map_threads_spawn::MapOutputCommitter::new(
+            out_sinks.clone(),
+            std::mem::take(&mut stats_all),
+            raw_time_map,
+        )
+        .with_spill_dir((output.files && !map_chunks_injected).then(|| p.out_file_tmp.clone())),
+    );
     let mut process_results = Vec::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::new();
     let mut next_seq = 0u64;
 
@@ -594,7 +628,15 @@ pub fn star_l58_main_with_output(
                 process_results = outcome.per_thread;
                 Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
             },
-        )?;
+        )
+        .inspect_err(|_| {
+            // keep the Log.out / Log.progress.out lines of the chunks
+            // committed before the error (upstream streams them)
+            committer.with_state(|st| {
+                result.log_main.push_str(&std::mem::take(&mut st.log_main));
+                result.log_progress.push_str(&std::mem::take(&mut st.log_progress));
+            });
+        })?;
         result.log_main.push_str(&phase_log);
         if let Some((i_read_all, read_files_index)) = reader_counters {
             p.i_read_all = i_read_all;
@@ -647,7 +689,15 @@ pub fn star_l58_main_with_output(
                 stage2_results = outcome.per_thread;
                 Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
             },
-        )?;
+        )
+        .inspect_err(|_| {
+            // keep the Log.out / Log.progress.out lines of the chunks
+            // committed before the error (upstream streams them)
+            committer.with_state(|st| {
+                result.log_main.push_str(&std::mem::take(&mut st.log_main));
+                result.log_progress.push_str(&std::mem::take(&mut st.log_progress));
+            });
+        })?;
         result.log_main.push_str(&phase_log);
         result
             .log_progress
@@ -908,32 +958,33 @@ pub fn star_l58_main_with_output(
             // sort and compress the bins
             let mut writer = crate::in_out_streams::BgzfWriter::new(stream, p.out_bam_compression)
                 .with_threads(p.out_bam_sorting_thread_nactual.max(1) as usize);
-            let sort = crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
+            crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
                 &mut p,
                 &ra_chunks,
                 &genome_main,
                 bin_source,
                 &mut writer,
-            )?;
-            writer.finish()?;
-            sort
+            )
+            .and_then(|sort| writer.finish().map(|()| sort))
         }
         None => {
             let mut output_bam = Vec::new();
-            let mut sort = crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
+            crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
                 &mut p,
                 &ra_chunks,
                 &genome_main,
                 bin_source,
                 &mut output_bam,
-            )?;
-            sort.output_bam = output_bam;
-            sort
+            )
+            .map(|mut sort| {
+                sort.output_bam = output_bam;
+                sort
+            })
         }
     };
     drop(chunk_bam_bin_files);
     // bamSortByCoordinate.cpp:10-11,26,32: sorting log lines (stdout gets the
-    // "started sorting BAM" line)
+    // "started sorting BAM" line); kept on a sorting error too (a7-3)
     let sort_log = std::mem::take(&mut p.bam_sorting_log);
     for line in sort_log.lines() {
         if line.ends_with(" ..... started sorting BAM") {
@@ -942,6 +993,7 @@ pub fn star_l58_main_with_output(
         }
     }
     result.log_main.push_str(&sort_log);
+    let bam_sort = bam_sort?;
     if p.out_bam_coord {
         result.bam_sort = Some(bam_sort);
     }
@@ -1065,7 +1117,13 @@ pub fn star_l58_main_with_output(
         result.log_progress.push_str(&progress);
     }
     result.log_progress.push_str("ALL DONE!\n");
-    result.log_final_out = stats_l99_stats_reportfinal(&mut stats_all, raw_time_finish_map);
+    // Stats.cpp:101: reportFinal takes the current time (after solo, BAM
+    // sorting and wiggle output), also used for "Mapping speed" (a5-4)
+    let raw_time_final = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(raw_time_progress);
+    result.log_final_out = stats_l99_stats_reportfinal(&mut stats_all, raw_time_final);
     result.log_stdout.push_str(&format!(
         "{} ..... finished successfully\n",
         timefunctions_l14_timemonthdaytime(stats_all.time_finish)
@@ -1085,7 +1143,7 @@ pub fn star_l58_main_with_output(
     result.transcriptome = Some(transcriptome_main);
     result.stats_all = stats_all;
     result.read_chunks = ra_chunks;
-    Ok(result)
+    Ok(())
 }
 
 /// Open the run's output streams (Parameters.cpp:600-680, 905-915 and

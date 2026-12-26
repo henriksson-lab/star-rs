@@ -161,9 +161,23 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     p: &mut crate::parameters_chimeric::Parameters,
     gtf_contents: Option<&str>,
 ) -> Result<crate::parameters_chimeric::GenomeGenerateResult, String> {
+    let mut result = crate::parameters_chimeric::GenomeGenerateResult::default();
+    genome_genomegenerate_into(genome, p, gtf_contents, &mut result)?;
+    Ok(result)
+}
+
+/// Genome::genomeGenerate filling `result` as it goes: on error, `result`
+/// keeps the Log.out / stdout lines written so far (C++ streams them before
+/// exitWithError). With `gtf_contents` None the GTF file is streamed from
+/// --sjdbGTFfile when it is read (GTF.cpp, after the FASTA scan).
+pub fn genome_genomegenerate_into(
+    genome: &mut crate::genome::Genome,
+    p: &mut crate::parameters_chimeric::Parameters,
+    gtf_contents: Option<&str>,
+    result: &mut crate::parameters_chimeric::GenomeGenerateResult,
+) -> Result<(), String> {
     use std::io::Write;
 
-    let mut result = crate::parameters_chimeric::GenomeGenerateResult::default();
     result.log_main.push_str(&streamfuns_l10_createdirectory(
         &genome.p_ge.g_dir,
         p.run_dir_perm,
@@ -205,8 +219,10 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
         if genome.p_ge.sjdb_overhang_input_level > 0 && genome.sjdb_overhang > 0 {
             return Err("EXITING because of FATAL INPUT PARAMETER ERROR: when generating genome without annotations (--sjdbFileChrStartEnd or --sjdbGTFfile options)\ndo not specify >0 --sjdbOverhang\nSOLUTION: re-run genome generation without --sjdbOverhang option\n".to_string());
         }
+        // Genome_genomeGenerate.cpp:128 resets only sjdbOverhang: sjdbLength
+        // keeps the default overhang's 201 for the GstrandBit estimate ("in
+        // case it will be requested at the mapping stage", a6-3)
         genome.sjdb_overhang = 0;
-        genome.sjdb_length = 0;
     }
 
     if p.p_ge.g_type_string != "Full" {
@@ -288,15 +304,22 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
 
     let mut sjdb_loci = crate::sjdb_class::SjdbClass::default();
     let genome_dir = genome.p_ge.g_dir.clone();
-    let (mut main_gtf, gtf_log) = gtf_l7_gtf_gtf(genome, p, &genome_dir, gtf_contents)?;
-    result.log_main.push_str(&gtf_log);
+    let log_len_before_gtf = result.log_main.len();
+    let gtf_path = genome.p_ge.sjdb_gtf_file.clone();
+    let gtf_source = match gtf_contents {
+        Some(contents) => crate::gtf::GtfSource::Contents(contents),
+        None => crate::gtf::GtfSource::File(&gtf_path),
+    };
+    let gtf_loaded = crate::gtf::gtf_load(genome, p, &genome_dir, gtf_source, &mut result.log_main);
     // GTF.cpp:21: also on stdout
+    let gtf_log = result.log_main[log_len_before_gtf..].to_string();
     for line in gtf_log.lines() {
         if line.ends_with(" ..... processing annotations GTF") {
             result.log_stdout.push_str(line);
             result.log_stdout.push('\n');
         }
     }
+    let mut main_gtf = gtf_loaded?;
 
     if genome.p_ge.transform.type_ != 0 {
         // C++ Genome::transformGenome reads --genomeTransformVCF here, writes the
@@ -580,7 +603,11 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
                 ind_pref_chunk_count_ref[i_chunk]
             ));
         }
-        sa_chunk.sort_by(|a, b| {
+        // in place like qsort (Genome_genomeGenerate.cpp:279; the *6/10 chunk
+        // headroom assumes no scratch buffer). Keys are distinct positions and
+        // the comparison is Equal only for a == b, so the order is the same as
+        // with a stable sort (a3-3).
+        sa_chunk.sort_unstable_by(|a, b| {
             compare_suffix_positions_star_wordwise(g_bytes, *a as usize, *b as usize, global_l)
         });
         let chunk_file_name = format!("{}/SA_{}", g_dir, i_chunk);
@@ -648,7 +675,23 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     result.log_main.push_str(&pack_msg);
     result.log_stdout.push_str(&pack_msg);
 
-    packedarray_l31_packedarray_allocatearray(&mut genome.sa_packed);
+    // Genome_genomeGenerate.cpp:297-298: SApass1 is allocated with room for
+    // the junction insertion; the SA is packed into it. Here the SA Vec gets
+    // the SApass1 capacity, so sjdbBuildIndex merges in place (a3-1).
+    let sa_capacity = std::cmp::max(genome.sa_insert.length_byte, genome.sa_packed.length_byte) as usize;
+    let mut sa_bytes = Vec::new();
+    sa_bytes.try_reserve_exact(sa_capacity).map_err(|_| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_MEMORY_ALLOCATION,
+            format!(
+                "EXITING because of FATAL ERROR: could not allocate {} bytes for the suffix array\nSOLUTION: check that enough RAM is available\n",
+                sa_capacity
+            ),
+        )
+    })?;
+    sa_bytes.resize(genome.sa_packed.length_byte as usize, 0);
+    genome.sa_packed.char_array = sa_bytes;
+    genome.sa_packed.array_allocated = true;
     let n2bit = 1_u64 << genome.gstrand_bit;
     genome.sa.clear();
     let mut packed_ind = 0u64;
@@ -824,7 +867,7 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
     );
     result.log_main.push_str(&finish_msg);
     result.log_stdout.push_str(&finish_msg);
-    Ok(result)
+    Ok(())
 }
 
 #[doc = "Original `Genome::writeChrInfo` at STAR/source/Genome_genomeGenerate.cpp:417. Args: dirOut: string"]

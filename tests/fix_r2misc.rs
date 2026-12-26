@@ -218,10 +218,22 @@ fn quant_with_gtf_at_mapping_matches_gtf_at_genome_generation() {
 
 // ------------------------------------------------------------------ a6-3, a6-7
 
+/// Log.progress.out without the timestamps and without the "Speed M/hr"
+/// column of progress lines: speed = reads/elapsed seconds, so it depends on
+/// whether the run crossed a second boundary (it was the cause of a flaky
+/// comparison with upstream).
 fn strip_time(text: &str) -> Vec<String> {
     text.lines()
         .filter(|l| !l.starts_with('\t'))
-        .map(|l| l.get(15..).unwrap_or(l).to_string())
+        .map(|l| {
+            let rest = l.get(15..).unwrap_or(l);
+            if rest.contains('%') {
+                // progress line: drop the speed field
+                rest.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")
+            } else {
+                rest.to_string()
+            }
+        })
         .collect()
 }
 

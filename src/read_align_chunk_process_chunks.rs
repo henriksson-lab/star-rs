@@ -529,11 +529,15 @@ impl ChunkReader {
                     if rest.first().is_some_and(|&b| is_cspace(b)) {
                         rest = &rest[1..];
                     }
-                    return Err(format!(
-                        "EXITING because of FATAL ERROR in input reads: wrong read ID line format: the read ID lines should start with @ or > \nOffending line for read # {}\n{} {}\nSOLUTION: verify and correct the input read files\n",
-                        self.i_read_all + 1,
-                        String::from_utf8_lossy(word1),
-                        String::from_utf8_lossy(rest)
+                    // ERROR_OUT prefix and EXIT_CODE_INPUT_FILES (a2-3, a6-4)
+                    return Err(crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_INPUT_FILES,
+                        format!(
+                            "ReadAlignChunk_processChunks.cpp:204:processChunks EXITING because of FATAL ERROR in input reads: wrong read ID line format: the read ID lines should start with @ or > \nOffending line for read # {}\n{} {}\nSOLUTION: verify and correct the input read files\n",
+                            self.i_read_all + 1,
+                            String::from_utf8_lossy(word1),
+                            String::from_utf8_lossy(rest)
+                        ),
                     ));
                 }
             }

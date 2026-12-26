@@ -390,3 +390,95 @@ fn sorted_bam_is_identical_for_any_sorting_thread_count() {
         assert!(b == &bodies[0], "sorted BAM differs for case {k}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// a2-1: outputs of chunks that must wait (BySJout stage 2 of threads 1..)
+// are spilled to files above a threshold; output order unchanged.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn committer_spills_waiting_chunks_and_keeps_chunk_order() {
+    use star_rs::in_out_streams::{OutStream, OutputSinks, OutputSinksHandle};
+    use star_rs::map_threads_spawn::{ChunkCommit, MapOutputCommitter, OrderedStream};
+    let dir = temp_dir("spill");
+    let out_path = dir.join("out.sam");
+    let sinks = OutputSinksHandle::new(OutputSinks {
+        sam: std::sync::Mutex::new(Some(OutStream::create_file(&s(&out_path)).unwrap())),
+        ..Default::default()
+    });
+    let spill = dir.join("tmp");
+    std::fs::create_dir_all(&spill).unwrap();
+    let committer = MapOutputCommitter::new(sinks.clone(), Default::default(), 0)
+        .with_spill_dir(Some(s(&spill)))
+        .with_spill_threshold(100);
+    let line = |seq: u64, k: usize| format!("chunk{seq}_piece{k}\n").repeat(7).into_bytes();
+    let mut expect = Vec::new();
+    // chunk 2 and 1 write before chunk 0: staged, spilled above 100 bytes
+    let mut staged2 = Vec::new();
+    for k in 0..20 {
+        committer.write_or_stage(2, OrderedStream::Sam, &line(2, k), &mut staged2).unwrap();
+    }
+    let mut staged1 = Vec::new();
+    for k in 0..20 {
+        committer.write_or_stage(1, OrderedStream::Sam, &line(1, k), &mut staged1).unwrap();
+    }
+    assert!(staged1.len() < 200 && staged2.len() < 200, "staged data was not spilled");
+    assert!(std::fs::read_dir(&spill).unwrap().count() >= 2);
+    let mut staged0 = Vec::new();
+    for k in 0..20 {
+        committer.write_or_stage(0, OrderedStream::Sam, &line(0, k), &mut staged0).unwrap();
+    }
+    committer
+        .commit(0, ChunkCommit { sam: staged0, ..Default::default() })
+        .unwrap();
+    // chunk 1 is now next: further writes catch up (spill, staged, new data)
+    for k in 20..25 {
+        committer.write_or_stage(1, OrderedStream::Sam, &line(1, k), &mut staged1).unwrap();
+    }
+    assert!(staged1.is_empty());
+    committer
+        .commit(2, ChunkCommit { sam: staged2, ..Default::default() })
+        .unwrap();
+    committer
+        .commit(1, ChunkCommit { sam: staged1, ..Default::default() })
+        .unwrap();
+    sinks.finish_all().unwrap();
+    for seq in 0..3u64 {
+        let n = if seq == 1 { 25 } else { 20 };
+        for k in 0..n {
+            expect.extend_from_slice(&line(seq, k));
+        }
+    }
+    assert!(read(&out_path) == expect, "committed output is out of order");
+    assert_eq!(std::fs::read_dir(&spill).unwrap().count(), 0, "spill files left");
+}
+
+#[test]
+fn bysjout_with_threads_gives_the_same_output_as_before() {
+    let data = test_data("bysjout", 1500);
+    let extra = |sorted: bool| -> Vec<&str> {
+        let mut v = vec![
+            "--outFilterType", "BySJout",
+            "--outSAMunmapped", "Within",
+            "--outReadsUnmapped", "Fastx",
+            "--quantMode", "TranscriptomeSAM",
+        ];
+        v.extend_from_slice(&PE_IO);
+        if sorted {
+            v.extend_from_slice(&["--outSAMtype", "BAM", "Unsorted", "SortedByCoordinate"]);
+        }
+        v
+    };
+    let a = align(&data, "b3", 3, &[&data.r1, &data.r2], &extra(true));
+    let b = align(&data, "b3again", 3, &[&data.r1, &data.r2], &extra(true));
+    let one = align(&data, "b1", 1, &[&data.r1, &data.r2], &extra(true));
+    // deterministic for a given N
+    for f in ["Aligned.out.bam", "Aligned.sortedByCoord.out.bam"] {
+        assert!(bam_body(&a.join(f)) == bam_body(&b.join(f)), "{f}");
+    }
+    // sorted BAM identical to N=1, unsorted same records
+    assert!(bam_body(&a.join("Aligned.sortedByCoord.out.bam")) == bam_body(&one.join("Aligned.sortedByCoord.out.bam")));
+    assert_eq!(read(&a.join("SJ.out.tab")), read(&one.join("SJ.out.tab")));
+    assert_eq!(fastq_records(&a.join("Unmapped.out.mate1")), fastq_records(&one.join("Unmapped.out.mate1")));
+    assert!(!a.join("_STARtmp").exists());
+}
