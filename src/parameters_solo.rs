@@ -175,7 +175,41 @@ pub fn solo_cb_string_position(out_filter_by_sjout_stage: i32, i_read_all: u64) 
     stage2 | (i_read_all & !(1_u64 << 63))
 }
 
+/// The CB whitelist parts of `ParametersSolo` (C++ keeps one `P.pSolo`; star-rs moves these
+/// between holders instead of copying them, see `ParametersSolo::clone_without_whitelist`).
+#[derive(Debug, Default)]
+pub struct SoloWhitelist {
+    pub cb_wl: Vec<u64>,
+    pub cb_wl_str: Vec<String>,
+    pub cb_v: Vec<crate::solo_barcode::SoloBarcode>,
+}
+
 impl ParametersSolo {
+    /// Moves the CB whitelist out of these parameters (left empty).
+    pub fn take_whitelist(&mut self) -> SoloWhitelist {
+        SoloWhitelist {
+            cb_wl: std::mem::take(&mut self.cb_wl),
+            cb_wl_str: std::mem::take(&mut self.cb_wl_str),
+            cb_v: std::mem::take(&mut self.cb_v),
+        }
+    }
+
+    /// Puts a whitelist taken with `take_whitelist` back.
+    pub fn restore_whitelist(&mut self, wl: SoloWhitelist) {
+        self.cb_wl = wl.cb_wl;
+        self.cb_wl_str = wl.cb_wl_str;
+        self.cb_v = wl.cb_v;
+    }
+
+    /// A copy of these parameters without the CB whitelist (`cb_wl`, `cb_wl_str`, `cb_v`, which
+    /// can be millions of entries), for holders that only read the configuration.
+    pub fn clone_without_whitelist(&mut self) -> ParametersSolo {
+        let wl = self.take_whitelist();
+        let copy = self.clone();
+        self.restore_whitelist(wl);
+        copy
+    }
+
     /// --soloCBtype String: final (first-seen order) index of the provisional barcode index
     /// written into the solo records during mapping. Identity for other CB types.
     pub fn cb_type_final_index(&self, provisional: u64) -> Result<u64, String> {
@@ -326,8 +360,9 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         out_file_names_check(&p_solo)?;
         p_solo.yes = true;
         p_solo.umi_dedup.types_in = vec!["NoDedup".to_string()];
-        let p_solo_for_dedup = p_solo.clone();
-        parameterssolo_l585_umidedup_initialize(&mut p_solo.umi_dedup, &p_solo_for_dedup)?;
+        let mut umi_dedup = std::mem::take(&mut p_solo.umi_dedup);
+        parameterssolo_l585_umidedup_initialize(&mut umi_dedup, &p_solo)?;
+        p_solo.umi_dedup = umi_dedup;
         p.p_solo = p_solo;
         return Ok(log_main);
     }
@@ -624,8 +659,10 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
     }
 
     parameterssolo_l675_parameterssolo_init_cbmatchwl(&mut p_solo)?;
-    let p_solo_for_dedup = p_solo.clone();
-    parameterssolo_l585_umidedup_initialize(&mut p_solo.umi_dedup, &p_solo_for_dedup)?;
+    // (no copy of p_solo: it holds the whitelist by now)
+    let mut umi_dedup = std::mem::take(&mut p_solo.umi_dedup);
+    parameterssolo_l585_umidedup_initialize(&mut umi_dedup, &p_solo)?;
+    p_solo.umi_dedup = umi_dedup;
 
     // ParametersSolo.cpp:277-285: make the output directory if needed
     if out_file_names_set
@@ -869,8 +906,9 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         ));
     }
 
-    let p_solo_for_multi = p_solo.clone();
-    parameterssolo_l624_multimappers_initialize(&mut p_solo.multi_map, &p_solo_for_multi)?;
+    let mut multi_map = std::mem::take(&mut p_solo.multi_map);
+    parameterssolo_l624_multimappers_initialize(&mut multi_map, &p_solo)?;
+    p_solo.multi_map = multi_map;
     if p_solo.multi_map.yes_multi {
         if p_solo.solo_type == SOLO_TYPE_CB_SAM_TAG_OUT || p_solo.solo_type == SOLO_TYPE_SMART_SEQ {
             return Err(format!(

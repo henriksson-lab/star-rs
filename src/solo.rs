@@ -48,6 +48,20 @@ pub fn solo_l5_solo_solo(
     solo
 }
 
+/// `Solo::Solo` for the run (STAR.cpp): like `solo_l5_solo_solo`, but the CB whitelist is moved
+/// from `p.p_solo` into `Solo::p_solo` instead of being copied (C++ has one `P.pSolo`; a5-1).
+/// `p.p_solo` keeps the configuration; `solo_l48_solo_processandoutput` moves the whitelist back
+/// into `p.p_solo` when it is done.
+pub fn solo_l5_solo_solo_moving_whitelist(
+    p: &mut crate::parameters_chimeric::Parameters,
+    trans: &crate::transcriptome::Transcriptome,
+) -> crate::solo::Solo {
+    let wl = p.p_solo.take_whitelist();
+    let mut solo = solo_l5_solo_solo(p, trans);
+    solo.p_solo.restore_whitelist(wl);
+    solo
+}
+
 #[doc = "Original `Solo::Solo` at STAR/source/Solo.cpp:23. Args: Pin: Parameters, inTrans: Transcriptome"]
 pub fn solo_l23_solo_solo(
     p: &crate::parameters_chimeric::Parameters,
@@ -205,7 +219,9 @@ where
             ..Default::default()
         })
         .collect();
-    let mut p_solo = solo.p_solo.clone();
+    // the one copy of the solo parameters with the whitelist (C++ P.pSolo) is moved, not cloned
+    let mut p_solo = std::mem::take(&mut solo.p_solo);
+    solo.p_solo = p_solo.clone_without_whitelist();
     let mut read_bar_sum = solo
         .read_bar_sum
         .take()
@@ -286,13 +302,15 @@ where
         p_solo.shared.lock().bam_tags = Some(std::sync::Arc::new(
             crate::parameters_solo::SoloBamTags {
                 read_info: std::mem::take(&mut tags_feature.read_info),
-                cb_wl_str: p_solo.cb_wl_str.clone(),
+                // moved, not copied: after counting only the BAM tags read the CB strings
+                // (p.p_solo.cb_wl_str is left empty when CB/UB tags are requested)
+                cb_wl_str: std::mem::take(&mut p_solo.cb_wl_str),
                 umi_l: p_solo.umi_l,
             },
         ));
     }
 
-    solo.p_solo = p_solo.clone();
+    solo.p_solo = p_solo.clone_without_whitelist();
     solo.read_bar_sum = Some(read_bar_sum);
     // C++ pSolo is P.pSolo: sumThreads (no-whitelist mode) defines the whitelist in the global
     // parameters, which later consumers (BAM CB/UB tags) read.

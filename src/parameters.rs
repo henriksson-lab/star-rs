@@ -1253,8 +1253,10 @@ fn parameters_inputparameters_body(
     let solo_log = parameterssolo_l10_parameterssolo_initialize(p, whitelist_contents, solo_time)?;
     state.log_main.push_str(&solo_log);
 
-    let parameters_for_clip = p.clone();
-    parametersclip_initialize_l6_parametersclip_initialize(&mut p.p_clip, &parameters_for_clip)?;
+    // r3solo (a5-1): no full Parameters copy here (it would copy the CB whitelist)
+    let mut p_clip = std::mem::take(&mut p.p_clip);
+    parametersclip_initialize_l6_parametersclip_initialize(&mut p_clip, p)?;
+    p.p_clip = p_clip;
 
     p.align_ends_type.ext = [[false; 2]; 2];
     match p.align_ends_type.in_.as_str() {
