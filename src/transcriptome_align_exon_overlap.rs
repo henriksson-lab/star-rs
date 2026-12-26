@@ -41,7 +41,7 @@ pub fn transcriptome_alignexonoverlap_l10_transcriptome_alignexonoverlap(
         let a_g_end = last_exon[EX_G] as u64 + last_exon[EX_L] as u64 - 1;
 
         let mut tr1 = servicefuns_l239_binarysearch1a(
-            a_g_start as u32,
+            a_g_start,
             &transcriptome.tr_s,
             transcriptome.n_tr as i32,
         );
@@ -52,7 +52,7 @@ pub fn transcriptome_alignexonoverlap_l10_transcriptome_alignexonoverlap(
         loop {
             tr1 -= 1;
             let tr = tr1 as usize;
-            if a_g_end <= transcriptome.tr_e[tr] as u64 {
+            if a_g_end <= transcriptome.tr_e[tr] {
                 let mut str1 = if strand_type == 0 {
                     a_g.str_ as i32
                 } else {
@@ -67,7 +67,7 @@ pub fn transcriptome_alignexonoverlap_l10_transcriptome_alignexonoverlap(
                         a_g,
                         transcriptome.tr_ex_n[tr],
                         &transcriptome.ex_se[ex_start..ex_start + ex_len],
-                        transcriptome.tr_s[tr] as u64,
+                        transcriptome.tr_s[tr],
                     );
                 if n_overlap >= 0 {
                     let mut exl = 0_i32;
@@ -89,7 +89,7 @@ pub fn transcriptome_alignexonoverlap_l10_transcriptome_alignexonoverlap(
                 }
             }
 
-            if !(transcriptome.tr_e_max[tr] as u64 >= a_g_end && tr1 > 0) {
+            if !(transcriptome.tr_e_max[tr] >= a_g_end && tr1 > 0) {
                 break;
             }
         }
@@ -170,7 +170,10 @@ pub fn transcriptome_alignexonoverlap_l236_alignblocksoverlapexons(
             i1 += 1;
             sj_concord = false;
         } else {
-            n_overlap += std::cmp::min(re1, re2) as i32 - std::cmp::max(rs1, rs2) as i32;
+            // C++ subtracts in uint64, then truncates to int32
+            n_overlap = n_overlap.wrapping_add(
+                std::cmp::min(re1, re2).wrapping_sub(std::cmp::max(rs1, rs2)) as i32,
+            );
 
             if i1 > 0 && rs1 != rs2 && a_g.canon_sj[i1 as usize - 1] >= 0 {
                 sj_concord = false;

@@ -45,41 +45,59 @@ pub fn readalign_quanttranscriptome_l7_readalign_quanttranscriptome(
                     left1 = align2_storage.exons[iab][EX_R];
                 } else if align2_storage.canon_sj[iab - 1] == -3 {
                     left1 = align2_storage.exons[iab][EX_R]
-                        - read_align.read_length[align2_storage.exons[iab - 1][EX_IFRAG] as usize]
-                        - 1;
+                        .saturating_sub(
+                            read_align.read_length
+                                [align2_storage.exons[iab - 1][EX_IFRAG] as usize],
+                        )
+                        .saturating_sub(1);
                 }
 
                 if iab == align2_storage.n_exons as usize - 1 {
-                    right1 = read_align.l_read
-                        - align2_storage.exons[iab][EX_R]
-                        - align2_storage.exons[iab][EX_L];
+                    right1 = read_align
+                        .l_read
+                        .saturating_sub(align2_storage.exons[iab][EX_R])
+                        .saturating_sub(align2_storage.exons[iab][EX_L]);
                 } else if align2_storage.canon_sj[iab] == -3 {
                     right1 = read_align.read_length[align2_storage.exons[iab][EX_IFRAG] as usize]
-                        - align2_storage.exons[iab][EX_R]
-                        - align2_storage.exons[iab][EX_L];
+                        .saturating_sub(align2_storage.exons[iab][EX_R])
+                        .saturating_sub(align2_storage.exons[iab][EX_L]);
                 }
 
-                for b in 1..=left1 {
-                    let r1 = r[(align2_storage.exons[iab][EX_R] - b) as usize];
-                    let g1 = map_gen.g[(align2_storage.exons[iab][EX_G] - b) as usize];
+                // Genome reads before G[0] / past the end hit STAR's spacer
+                // padding (value 5, never counted as mismatch): docs D1.
+                let ex_r = align2_storage.exons[iab][EX_R] as i64;
+                let ex_g = align2_storage.exons[iab][EX_G] as i64;
+                let ex_l = align2_storage.exons[iab][EX_L] as i64;
+                let read_base = |i: i64| -> u8 {
+                    if i < 0 {
+                        MARK_FRAG_SPACER_BASE
+                    } else {
+                        r.get(i as usize).copied().unwrap_or(MARK_FRAG_SPACER_BASE)
+                    }
+                };
+                for b in 1..=left1 as i64 {
+                    let r1 = read_base(ex_r - b);
+                    let g1 = crate::suffix_array_funs::genome_base_padded(&map_gen.g, ex_g - b);
                     if r1 != g1 && r1 < 4 && g1 < 4 {
                         n_mm1 += 1;
                     }
                 }
-                for b in 0..right1 {
-                    let r1 = r[(align2_storage.exons[iab][EX_R]
-                        + align2_storage.exons[iab][EX_L]
-                        + b) as usize];
-                    let g1 = map_gen.g[(align2_storage.exons[iab][EX_G]
-                        + align2_storage.exons[iab][EX_L]
-                        + b) as usize];
+                for b in 0..right1 as i64 {
+                    let r1 = read_base(ex_r + ex_l + b);
+                    let g1 =
+                        crate::suffix_array_funs::genome_base_padded(&map_gen.g, ex_g + ex_l + b);
                     if r1 != g1 && r1 < 4 && g1 < 4 {
                         n_mm1 += 1;
                     }
                 }
-                align2_storage.exons[iab][EX_R] -= left1;
-                align2_storage.exons[iab][EX_G] -= left1;
-                align2_storage.exons[iab][EX_L] += left1 + right1;
+                // C++ uint arithmetic: a start extended before the genome start
+                // wraps and then matches no transcript.
+                align2_storage.exons[iab][EX_R] =
+                    align2_storage.exons[iab][EX_R].wrapping_sub(left1);
+                align2_storage.exons[iab][EX_G] =
+                    align2_storage.exons[iab][EX_G].wrapping_sub(left1);
+                align2_storage.exons[iab][EX_L] =
+                    align2_storage.exons[iab][EX_L].wrapping_add(left1.wrapping_add(right1));
             }
 
             if align2_storage.n_mm + n_mm1
@@ -95,11 +113,16 @@ pub fn readalign_quanttranscriptome_l7_readalign_quanttranscriptome(
             &mut align2_storage
         };
 
+        // C++ quantAlign(*align1, alignT+nAlignT): projections of every genomic
+        // alignment are appended after the previous ones.
+        let mut projections = Vec::new();
         let added = transcriptome_quantalign_l91_transcriptome_quantalign(
             transcriptome,
             align1,
-            &mut align_t,
+            &mut projections,
         );
+        projections.truncate(added as usize);
+        align_t.extend(projections);
         n_align_t += added as u64;
     }
 

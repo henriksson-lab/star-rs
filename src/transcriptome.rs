@@ -13,9 +13,9 @@ pub struct Transcriptome {
     pub ge_name: Vec<String>,
     pub ge_biotype: Vec<String>,
     pub tr_id: Vec<String>,
-    pub tr_s: Vec<u32>,
-    pub tr_e: Vec<u32>,
-    pub tr_e_max: Vec<u32>,
+    pub tr_s: Vec<u64>,
+    pub tr_e: Vec<u64>,
+    pub tr_e_max: Vec<u64>,
     pub tr_ex_n: Vec<u16>,
     pub tr_ex_i: Vec<u32>,
     pub tr_str: Vec<u8>,
@@ -137,17 +137,17 @@ pub fn transcriptome_l7_transcriptome_transcriptome(
             transcriptome.tr_s[itr] = tr_tokens
                 .next()
                 .ok_or_else(|| "transcriptInfo.tab ended before trS".to_string())?
-                .parse::<u32>()
+                .parse::<u64>()
                 .map_err(|_| "transcriptInfo.tab has invalid trS".to_string())?;
             transcriptome.tr_e[itr] = tr_tokens
                 .next()
                 .ok_or_else(|| "transcriptInfo.tab ended before trE".to_string())?
-                .parse::<u32>()
+                .parse::<u64>()
                 .map_err(|_| "transcriptInfo.tab has invalid trE".to_string())?;
             transcriptome.tr_e_max[itr] = tr_tokens
                 .next()
                 .ok_or_else(|| "transcriptInfo.tab ended before trEmax".to_string())?
-                .parse::<u32>()
+                .parse::<u64>()
                 .map_err(|_| "transcriptInfo.tab has invalid trEmax".to_string())?;
             transcriptome.tr_str[itr] = tr_tokens
                 .next()
