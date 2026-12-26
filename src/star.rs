@@ -723,6 +723,9 @@ pub fn star_l58_main(
             &mut sjdb_loci,
         )?;
         result.log_main.push_str(&sjdb.log_main);
+        result
+            .log_stdout
+            .push_str(&sjdb_insert_stdout_lines(&sjdb));
         result.sjdb_insert = Some(sjdb);
     }
 
@@ -1257,4 +1260,34 @@ pub fn star_l58_main(
     result.stats_all = stats_all;
     result.read_chunks = ra_chunks;
     Ok(result)
+}
+
+/// Lines of the junction-insertion log that C++ also writes to stdout
+/// (GTF.cpp:21, sjdbBuildIndex.cpp:28).
+pub fn sjdb_insert_stdout_lines(
+    sjdb: &crate::parameters_chimeric::SjdbInsertJunctionsResult,
+) -> String {
+    let mut out = Vec::<&str>::new();
+    for line in sjdb
+        .log_main
+        .lines()
+        .chain(sjdb.sjdb_build_index.log_main.lines())
+    {
+        if (line.ends_with(" ..... processing annotations GTF")
+            || line.ends_with(" ..... inserting junctions into the genome indices"))
+            && !out.contains(&line)
+        {
+            out.push(line);
+        }
+    }
+    let mut text = String::new();
+    for line in out {
+        if line.starts_with(' ') {
+            // gtf.rs logs this line without the time stamp
+            text.push_str(&timefunctions_l4_timemonthdaytime());
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
