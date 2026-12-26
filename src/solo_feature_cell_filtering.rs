@@ -36,17 +36,17 @@ pub fn solofeature_cellfiltering_l5_solofeature_cellfiltering(
 
             if let Some(so_fe_ge) = gene_solo_feature {
                 for ic in 0..so_fe_ge.n_cb as usize {
-                    let gene_cb = so_fe_ge.ind_cb[ic] as usize;
-                    if so_fe_ge.filtered_cells.filt_vec_bool[ic]
-                        && solo_feature
-                            .ind_cb_wl
-                            .get(gene_cb)
-                            .copied()
-                            .unwrap_or(u32::MAX)
-                            != u32::MAX
+                    let passed = so_fe_ge.filtered_cells.filt_vec_bool.get(ic).copied().unwrap_or(false);
+                    let velo_cb = so_fe_ge
+                        .ind_cb
+                        .get(ic)
+                        .and_then(|&gene_cb| solo_feature.ind_cb_wl.get(gene_cb as usize))
+                        .copied()
+                        .unwrap_or(u32::MAX);
+                    if passed && velo_cb != u32::MAX
+                        && let Some(flag) = solo_feature.filtered_cells.filt_vec_bool.get_mut(velo_cb as usize)
                     {
-                        let velo_cb = solo_feature.ind_cb_wl[gene_cb] as usize;
-                        solo_feature.filtered_cells.filt_vec_bool[velo_cb] = true;
+                        *flag = true;
                     }
                 }
             }

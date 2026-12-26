@@ -72,38 +72,24 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
     }
 
     if p.run_restart_type == 1 {
+        // C++ takes the 4th (SJ: 5th) token, which is the gene or cbMatch, not the CB (S-18).
+        // Record layout: umi [iRead flag] feature(SJ: start gap) cbMatch cb.
+        // (runRestart.type is never set from the command line, in C++ or star-rs.)
+        let read_index_yes = usize::try_from(solo_feature.feature_type)
+            .ok()
+            .and_then(|ft| p_solo.read_index_yes.get(ft).copied())
+            .unwrap_or(false);
+        let feature_pos = if read_index_yes { 3 } else { 1 };
+        let feature_tokens = if solo_feature.feature_type == SOLO_FEATURE_SJ { 2 } else { 1 };
         for (read_feat_i, read_feat) in read_feat_all.iter().enumerate() {
             for (line_i, line1) in read_feat.stream_reads.lines().enumerate() {
-                let mut line1stream = line1.split_whitespace();
-                for field_i in 0..3 {
-                    let token = line1stream.next().ok_or_else(|| {
-                        format!(
-                            "Malformed STARsolo restart record: missing field {field_i} in read feature {read_feat_i} line {}",
-                            line_i + 1
-                        )
-                    })?;
-                    token.parse::<usize>().map_err(|_| {
-                        format!(
-                            "Malformed STARsolo restart record: invalid field {field_i} value {token} in read feature {read_feat_i} line {}",
-                            line_i + 1
-                        )
-                    })?;
-                }
-                if solo_feature.feature_type == SOLO_FEATURE_SJ {
-                    let token = line1stream.next().ok_or_else(|| {
-                        format!(
-                            "Malformed STARsolo restart record: missing SJ field in read feature {read_feat_i} line {}",
-                            line_i + 1
-                        )
-                    })?;
-                    token.parse::<usize>().map_err(|_| {
-                        format!(
-                            "Malformed STARsolo restart record: invalid SJ field value {token} in read feature {read_feat_i} line {}",
-                            line_i + 1
-                        )
-                    })?;
-                }
-                let cb_token = line1stream.next().ok_or_else(|| {
+                let tokens: Vec<&str> = line1.split_whitespace().collect();
+                let cb_pos = if tokens.get(feature_pos) == Some(&"-1") {
+                    feature_pos + 2
+                } else {
+                    feature_pos + feature_tokens + 1
+                };
+                let cb_token = tokens.get(cb_pos).ok_or_else(|| {
                     format!(
                         "Malformed STARsolo restart record: missing cell barcode index in read feature {read_feat_i} line {}",
                         line_i + 1
