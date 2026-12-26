@@ -20,7 +20,7 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
     }
 
     let mut cursors = vec![0usize; bam_in_file.len()];
-    let mut current_records: Vec<Option<(Vec<u8>, u32)>> = vec![None; bam_in_file.len()];
+    let mut current_records: Vec<Option<(Vec<u8>, u32, u64)>> = vec![None; bam_in_file.len()];
     let mut start_pos = std::collections::BTreeMap::<u64, usize>::new();
 
     for it in 0..bam_in_file.len() {
@@ -56,7 +56,7 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
             let i_read =
                 u64::from_le_bytes(file_bytes[record_end..trailer_end].try_into().unwrap());
             cursors[it] = trailer_end;
-            current_records[it] = Some((record, bam_size));
+            current_records[it] = Some((record, bam_size, i_read));
             start_pos.insert(i_read >> 32, it);
         } else if cursors[it] != file_bytes.len() {
             return Err(format!(
@@ -87,10 +87,13 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
             .unwrap_or(u64::MAX);
 
         loop {
-            let (record, bam_size) = current_records[it]
+            let (record, bam_size, i_read) = current_records[it]
                 .take()
                 .expect("BAMbinSortUnmapped current record missing");
-            bgzf_bin.extend_from_slice(&record[..bam_size as usize]);
+            match crate::solo_bam_tags_add(&p.p_solo, &record[..bam_size as usize], i_read) {
+                Some(tagged) => bgzf_bin.extend_from_slice(&tagged),
+                None => bgzf_bin.extend_from_slice(&record[..bam_size as usize]),
+            }
 
             let file_bytes = temp_files.get(it).map(|v| v.as_slice()).unwrap_or(&[]);
             if cursors[it] + 4 <= file_bytes.len() {
@@ -125,7 +128,7 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
                 let i_read =
                     u64::from_le_bytes(file_bytes[record_end..trailer_end].try_into().unwrap());
                 cursors[it] = trailer_end;
-                current_records[it] = Some((record, bam_size));
+                current_records[it] = Some((record, bam_size, i_read));
                 let i_read_top = i_read >> 32;
                 if i_read_top > start_next {
                     start_pos.insert(i_read_top, it);

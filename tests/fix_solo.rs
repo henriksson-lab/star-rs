@@ -316,3 +316,112 @@ fn format_double_matches_cpp_ostream_defaults() {
     assert_eq!(solo_format_double(f64::INFINITY), "inf");
     assert_eq!(solo_format_double(f64::NEG_INFINITY), "-inf");
 }
+
+/// (read name, Z-type tags) of every record of a BGZF BAM file.
+fn bam_records_z_tags(path: &Path) -> Vec<(String, Vec<(String, String)>)> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    flate2::read::MultiGzDecoder::new(std::fs::File::open(path).unwrap())
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(&data[..4], b"BAM\x01");
+    let i32_at = |p: usize| i32::from_le_bytes(data[p..p + 4].try_into().unwrap()) as usize;
+    let mut p = 8 + i32_at(4);
+    let n_ref = i32_at(p);
+    p += 4;
+    for _ in 0..n_ref {
+        p += 4 + i32_at(p) + 4;
+    }
+    let mut out = Vec::new();
+    while p < data.len() {
+        let block = i32_at(p);
+        let rec = &data[p + 4..p + 4 + block];
+        p += 4 + block;
+        let l_name = rec[8] as usize;
+        let n_cigar = u16::from_le_bytes([rec[12], rec[13]]) as usize;
+        let l_seq = u32::from_le_bytes(rec[16..20].try_into().unwrap()) as usize;
+        let name = String::from_utf8(rec[32..32 + l_name - 1].to_vec()).unwrap();
+        let mut i = 32 + l_name + 4 * n_cigar + l_seq.div_ceil(2) + l_seq;
+        let mut tags = Vec::new();
+        while i < rec.len() {
+            let tag = String::from_utf8(rec[i..i + 2].to_vec()).unwrap();
+            let ty = rec[i + 2];
+            i += 3;
+            match ty {
+                b'Z' => {
+                    let end = i + rec[i..].iter().position(|&b| b == 0).unwrap();
+                    tags.push((tag, String::from_utf8(rec[i..end].to_vec()).unwrap()));
+                    i = end + 1;
+                }
+                b'c' | b'C' | b'A' => i += 1,
+                b's' | b'S' => i += 2,
+                b'i' | b'I' | b'f' => i += 4,
+                other => panic!("unexpected BAM tag type {other}"),
+            }
+        }
+        out.push((name, tags));
+    }
+    out
+}
+
+#[test]
+fn sorted_bam_gets_cb_ub_tags() {
+    // F12/S-04: CB/UB added while writing the coordinate-sorted BAM
+    // (run_solo cannot be used: it already passes --outSAMtype None)
+    let fx = fixture();
+    let outdir = fx.dir.join("bamtags2");
+    let _ = std::fs::remove_dir_all(&outdir);
+    std::fs::create_dir_all(&outdir).unwrap();
+    let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+    let prefix = format!("{}/", outdir.to_str().unwrap());
+    let r = run_cli(&args(&[
+        "--genomeDir",
+        &d("gen"),
+        "--readFilesIn",
+        &d("R2.fq"),
+        &d("R1.fq"),
+        "--soloType",
+        "CB_UMI_Simple",
+        "--soloCBwhitelist",
+        &d("wl.txt"),
+        "--soloUMIlen",
+        "12",
+        "--outSAMtype",
+        "BAM",
+        "SortedByCoordinate",
+        "--outSAMattributes",
+        "NH",
+        "HI",
+        "CR",
+        "UR",
+        "CB",
+        "UB",
+        "--outFileNamePrefix",
+        &prefix,
+    ]))
+    .unwrap();
+    assert_eq!(r.exit_code, 0);
+    let records = bam_records_z_tags(&outdir.join("Aligned.sortedByCoord.out.bam"));
+    assert_eq!(records.len(), 14);
+    let get = |name: &str, tag: &str| -> String {
+        let (_, tags) = records.iter().find(|(n, _)| n == name).unwrap();
+        tags.iter()
+            .find(|(t, _)| t == tag)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{name} has no {tag}: {tags:?}"))
+    };
+    // exact whitelist CB
+    assert_eq!(get("r0", "CB"), CB_A);
+    assert_eq!(get("r0", "UB"), UMIS[0]);
+    // CB with one mismatch is corrected; CR keeps the raw sequence
+    assert_eq!(get("r10", "CR"), mismatch(CB_C, 5));
+    assert_eq!(get("r10", "CB"), CB_C);
+    assert_eq!(get("r10", "UB"), UMIS[7]);
+    // CB not in the whitelist
+    assert_eq!(get("r12", "CB"), "-");
+    assert_eq!(get("r12", "UB"), "-");
+    // CB and UB come last, in this order
+    let (_, tags) = records.iter().find(|(n, _)| n == "r7").unwrap();
+    let names: Vec<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(names, ["CR", "UR", "CB", "UB"]);
+}

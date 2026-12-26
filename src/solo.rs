@@ -276,6 +276,24 @@ where
         result.feature_results.push(feature_result);
     }
 
+    if p_solo.sam_attr_yes {
+        // C++ BAM sorting reads soloFeat[featureInd[samAttrFeature]]->readInfo afterwards
+        let tags_feature = solo
+            .solo_feat
+            .iter_mut()
+            .find(|sf| sf.feature_type as i32 == p_solo.sam_attr_feature)
+            .ok_or_else(|| {
+                "EXITING because of fatal PARAMETERS error: CB/UB SAM attributes require the corresponding --soloFeatures\n".to_string()
+            })?;
+        p_solo.shared.lock().bam_tags = Some(std::sync::Arc::new(
+            crate::parameters_solo::SoloBamTags {
+                read_info: std::mem::take(&mut tags_feature.read_info),
+                cb_wl_str: p_solo.cb_wl_str.clone(),
+                umi_l: p_solo.umi_l,
+            },
+        ));
+    }
+
     solo.p_solo = p_solo.clone();
     solo.read_bar_sum = Some(read_bar_sum);
     // C++ pSolo is P.pSolo: sumThreads (no-whitelist mode) defines the whitelist in the global

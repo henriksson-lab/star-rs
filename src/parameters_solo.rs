@@ -91,6 +91,17 @@ pub struct SoloSharedInner {
     /// CB_UMI_Complex: UMI length, defined by the first processed barcode read (C++ sets
     /// `pSolo.umiL` from the first read).
     pub umi_l: u32,
+    /// CB/UB tags for the coordinate-sorted / unmapped BAM, published after Solo counting
+    /// (C++ BAMbinSortByCoordinate calls `soloFeat[featureInd[samAttrFeature]]->addBAMtags`).
+    pub bam_tags: Option<std::sync::Arc<SoloBamTags>>,
+}
+
+/// Per-read CB/UMI of the `samAttrFeature` feature, used to add CB/UB tags to sorted BAM records.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SoloBamTags {
+    pub read_info: Vec<crate::solo_feature::SoloFeatureReadInfo>,
+    pub cb_wl_str: Vec<String>,
+    pub umi_l: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -103,7 +114,7 @@ impl PartialEq for SoloSharedState {
         }
         let a = self.lock();
         let b = other.lock();
-        a.cb_type_str_map == b.cb_type_str_map && a.umi_l == b.umi_l
+        a.cb_type_str_map == b.cb_type_str_map && a.umi_l == b.umi_l && a.bam_tags == b.bam_tags
     }
 }
 

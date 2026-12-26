@@ -248,7 +248,7 @@ where
                                             &mut p_one_read,
                                             &bam.records[iline],
                                             bam_size,
-                                            chunk.ra.i_read_all,
+                                            chunk.ra.i_read_all << 32, // C++ ChimericAlign_chimericBAMoutput.cpp:102
                                         )?;
                                     }
                                 }
@@ -297,7 +297,7 @@ where
                                             &mut p_one_read,
                                             &bam.records[iline],
                                             bam_size,
-                                            chunk.ra.i_read_all,
+                                            chunk.ra.i_read_all << 32, // C++ ChimericAlign_chimericBAMoutput.cpp:102
                                         )?;
                                     }
                                 }
@@ -360,7 +360,7 @@ where
                                             &mut p_one_read,
                                             &bam.records[iline],
                                             bam_size,
-                                            chunk.ra.i_read_all,
+                                            chunk.ra.i_read_all << 32, // C++ ChimericAlign_chimericBAMoutput.cpp:102
                                         )?;
                                     }
                                 }
@@ -409,7 +409,7 @@ where
                                             &mut p_one_read,
                                             &bam.records[iline],
                                             bam_size,
-                                            chunk.ra.i_read_all,
+                                            chunk.ra.i_read_all << 32, // C++ ChimericAlign_chimericBAMoutput.cpp:102
                                         )?;
                                     }
                                 }
@@ -453,7 +453,15 @@ where
                                     &mut p_one_read,
                                     &bam.records[iline],
                                     bam_size,
-                                    chunk.ra.i_read_all,
+                                    // C++ ReadAlign_outputAlignments.cpp:200/228/247: mapped (alignType -1) records carry
+                                    // iTr and iFrag below iRead; Solo CB/UB tags read iRead from the upper 32 bits
+                                    if request.align_type < 0 {
+                                        (chunk.ra.i_read_all << 32)
+                                            | (request.i_tr_out << 8)
+                                            | request.transcript.exons[0][EX_IFRAG]
+                                    } else {
+                                        chunk.ra.i_read_all << 32
+                                    },
                                 )?;
                             }
                             if p_one_read.out_wig_flags.yes

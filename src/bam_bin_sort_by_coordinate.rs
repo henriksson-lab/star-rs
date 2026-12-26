@@ -105,7 +105,11 @@ pub fn bambinsortbycoordinate_l7_bambinsortbycoordinate(
                 i_bin
             ));
         }
-        bgzf_bin.extend_from_slice(&bam_in[offset..offset + size0]);
+        let record = &bam_in[offset..offset + size0];
+        match crate::solo_bam_tags_add(&p.p_solo, record, start_pos[ia][1]) {
+            Some(tagged) => bgzf_bin.extend_from_slice(&tagged),
+            None => bgzf_bin.extend_from_slice(record),
+        }
     }
 
     Ok((bgzf_bin, removed_files))
