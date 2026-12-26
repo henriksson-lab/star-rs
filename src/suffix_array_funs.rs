@@ -9,6 +9,31 @@ pub fn suffixarrayfuns_l4_medianuint2(a: u64, b: u64) -> u64 {
     a / 2 + b / 2 + (a % 2 + b % 2) / 2
 }
 
+/// Genome base at signed position `idx`, with C++ STAR's padding emulated:
+/// STAR allocates `GENOME_spacingChar` padding before `G[0]` and after the
+/// last base, and several routines legitimately read into it. The Rust genome
+/// buffer is unpadded, so out-of-range positions return the spacing char.
+#[inline(always)]
+pub fn genome_base_padded(g: &[u8], idx: i64) -> u8 {
+    if idx < 0 {
+        GENOME_SPACING_CHAR
+    } else {
+        g.get(idx as usize).copied().unwrap_or(GENOME_SPACING_CHAR)
+    }
+}
+
+#[inline(always)]
+fn read_base(s: &[u8], idx: i64) -> u8 {
+    // Read buffers in C++ are fixed-size and spacer-terminated; outside the
+    // slice we return a value that cannot equal any genome base (0..=5).
+    if idx < 0 {
+        MARK_FRAG_SPACER_BASE
+    } else {
+        s.get(idx as usize).copied().unwrap_or(MARK_FRAG_SPACER_BASE)
+    }
+}
+
+
 #[doc = "Original `compareSeqToGenome` at STAR/source/SuffixArrayFuns.cpp:10. Args: mapGen: Genome, s2: char, S: uint, N: uint, L: uint, iSA: uint, dirR: bool, compRes: bool"]
 pub fn suffixarrayfuns_l10_compareseqtogenome(
     map_gen: &crate::genome::Genome,
@@ -25,92 +50,34 @@ pub fn suffixarrayfuns_l10_compareseqtogenome(
     }
     let mut sastr = genome_sa_index_value(map_gen, i_sa);
     let dir_g = (sastr >> map_gen.gstrand_bit) == 0;
-    sastr &= map_gen.gstrand_mask as u64;
-    let s_usize = s as usize;
-    let l_usize = l as usize;
-    let n_minus_l = n - l;
-
-    if dir_r && dir_g {
-        let s_start = s_usize + l_usize;
-        let g_start = sastr as usize + l_usize;
-        let s_ptr = unsafe { s2[0].as_ptr().add(s_start) };
-        let g_ptr = unsafe { map_gen.g.as_ptr().add(g_start) };
-        for ii in 0..n_minus_l as usize {
-            let sb = unsafe { *s_ptr.add(ii) };
-            let gb = unsafe { *g_ptr.add(ii) };
-            if sb != gb {
-                *comp_res = sb > gb;
-                return ii as u64 + l;
-            }
-        }
-        n
-    } else if dir_r && !dir_g {
-        let s_start = s_usize + l_usize;
-        let Some(g_start) = map_gen
-            .n_genome
-            .checked_sub(1)
-            .and_then(|v| v.checked_sub(sastr))
-            .and_then(|v| v.checked_sub(l))
-            .map(|v| v as usize)
-        else {
-            *comp_res = false;
-            return l;
-        };
-        let s_ptr = unsafe { s2[1].as_ptr().add(s_start) };
-        let g_ptr = unsafe { map_gen.g.as_ptr().add(g_start) };
-        for ii in 0..n_minus_l as usize {
-            let sb = unsafe { *s_ptr.add(ii) };
-            let gb = unsafe { *g_ptr.sub(ii) };
-            if sb != gb {
-                *comp_res = !(sb > gb || gb > 3);
-                return ii as u64 + l;
-            }
-        }
-        n
-    } else if !dir_r && dir_g {
-        let Some(s_start) = s_usize.checked_sub(l_usize) else {
-            *comp_res = false;
-            return l;
-        };
-        let g_start = sastr as usize + l_usize;
-        let s_ptr = unsafe { s2[1].as_ptr().add(s_start) };
-        let g_ptr = unsafe { map_gen.g.as_ptr().add(g_start) };
-        for ii in 0..n_minus_l as usize {
-            let sb = unsafe { *s_ptr.sub(ii) };
-            let gb = unsafe { *g_ptr.add(ii) };
-            if sb != gb {
-                *comp_res = sb > gb;
-                return ii as u64 + l;
-            }
-        }
-        n
+    sastr &= map_gen.gstrand_mask;
+    let g = map_gen.g.as_slice();
+    let n_minus_l = (n - l) as i64;
+    let l_i = l as i64;
+    let s_i = s as i64;
+    // Starting genome position (signed: may point into the virtual padding).
+    let g_start: i64 = if dir_g {
+        sastr as i64 + l_i
     } else {
-        let Some(s_start) = s_usize.checked_sub(l_usize) else {
-            *comp_res = false;
-            return l;
-        };
-        let Some(g_start) = map_gen
-            .n_genome
-            .checked_sub(1)
-            .and_then(|v| v.checked_sub(sastr))
-            .and_then(|v| v.checked_sub(l))
-            .map(|v| v as usize)
-        else {
-            *comp_res = false;
-            return l;
-        };
-        let s_ptr = unsafe { s2[0].as_ptr().add(s_start) };
-        let g_ptr = unsafe { map_gen.g.as_ptr().add(g_start) };
-        for ii in 0..n_minus_l as usize {
-            let sb = unsafe { *s_ptr.sub(ii) };
-            let gb = unsafe { *g_ptr.sub(ii) };
-            if sb != gb {
-                *comp_res = !(sb > gb || gb > 3);
-                return ii as u64 + l;
-            }
+        map_gen.n_genome as i64 - 1 - sastr as i64 - l_i
+    };
+    // Read sequence and starting position.
+    let (seq, s_start, s_step): (&[u8], i64, i64) = match (dir_r, dir_g) {
+        (true, true) => (s2[0], s_i + l_i, 1),
+        (true, false) => (s2[1], s_i + l_i, 1),
+        (false, true) => (s2[1], s_i - l_i, -1),
+        (false, false) => (s2[0], s_i - l_i, -1),
+    };
+    let g_step: i64 = if dir_g { 1 } else { -1 };
+    for ii in 0..n_minus_l {
+        let sb = read_base(seq, s_start + s_step * ii);
+        let gb = genome_base_padded(g, g_start + g_step * ii);
+        if sb != gb {
+            *comp_res = if dir_g { sb > gb } else { !(sb > gb || gb > 3) };
+            return ii as u64 + l;
         }
-        n
     }
+    n
 }
 
 #[doc = "Original `findMultRange` at STAR/source/SuffixArrayFuns.cpp:106. Args: mapGen: Genome, i3: uint, L3: uint, i1: uint, L1: uint, i1a: uint, L1a: uint, i1b: uint, L1b: uint, s: char, dirR: bool, S: uint"]
