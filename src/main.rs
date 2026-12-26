@@ -5,18 +5,11 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    let args = star_rs::cli::cli_args();
-    match star_rs::cli::run_cli(&args) {
-        Ok(result) => {
-            star_rs::cli::print_result(&result);
-            std::process::exit(result.exit_code);
-        }
+    let code = match star_rs::cli::cli_args_os() {
+        Ok(args) => star_rs::cli::run_cli_binary(&args),
         Err(err) => {
-            eprint!("{}", err);
-            if !err.ends_with('\n') {
-                eprintln!();
-            }
-            std::process::exit(1);
+            star_rs::cli::report_fatal_error(&star_rs::cli::CliContext::default(), &err)
         }
-    }
+    };
+    std::process::exit(code);
 }

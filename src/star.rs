@@ -124,10 +124,8 @@ pub fn star_l58_main(
             result.genome_generate.push(gen_orig);
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result
             .log_main
@@ -615,10 +613,8 @@ pub fn star_l58_main(
             return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result.exit_code = 0;
         result.parameters = p;
@@ -727,6 +723,9 @@ pub fn star_l58_main(
             &mut sjdb_loci,
         )?;
         result.log_main.push_str(&sjdb.log_main);
+        result
+            .log_stdout
+            .push_str(&sjdb_insert_stdout_lines(&sjdb));
         result.sjdb_insert = Some(sjdb);
     }
 
@@ -774,11 +773,18 @@ pub fn star_l58_main(
     } else {
         String::new()
     };
+    // samHeaders.cpp:35-53: extra references listed in genomeDir
+    let extra_references_txt = star_read_extra_references(&p.p_ge.g_dir)?;
+    // Parameters_openReadsFiles.cpp:106-108: @PG/@CO/@RG/... header lines of
+    // input SAM reads are copied to the output header
+    if p.read_files_type_n == 10 && p.sam_header_extra.is_empty() {
+        p.sam_header_extra = star_read_input_sam_header(&p)?;
+    }
     samheaders_l5_samheaders(
         &mut p,
         &mut genome_main,
         &transcriptome_main,
-        "",
+        &extra_references_txt,
         &sam_header_comment_txt,
     );
     let sam_header_for_chim = p.sam_header.clone();
@@ -1249,10 +1255,8 @@ pub fn star_l58_main(
     ));
     result.log_main.push_str("ALL DONE!\n");
 
-    if p.out_tmp_keep == "None" && !p.out_file_tmp.is_empty() {
-        if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-            result.removed_tmp = true;
-        }
+    if p.out_tmp_keep == "None" && sysremovedir_remove_created_tmp(&p) {
+        result.removed_tmp = true;
     }
     result.killed_read_command_pids =
         parameters_closereadsfiles_l5_parameters_closereadsfiles(&mut p);
@@ -1263,4 +1267,130 @@ pub fn star_l58_main(
     result.stats_all = stats_all;
     result.read_chunks = ra_chunks;
     Ok(result)
+}
+
+/// Lines of the junction-insertion log that C++ also writes to stdout
+/// (GTF.cpp:21, sjdbBuildIndex.cpp:28).
+pub fn sjdb_insert_stdout_lines(
+    sjdb: &crate::parameters_chimeric::SjdbInsertJunctionsResult,
+) -> String {
+    let mut out = Vec::<&str>::new();
+    for line in sjdb
+        .log_main
+        .lines()
+        .chain(sjdb.sjdb_build_index.log_main.lines())
+    {
+        if (line.ends_with(" ..... processing annotations GTF")
+            || line.ends_with(" ..... inserting junctions into the genome indices"))
+            && !out.contains(&line)
+        {
+            out.push(line);
+        }
+    }
+    let mut text = String::new();
+    for line in out {
+        if line.starts_with(' ') {
+            // gtf.rs logs this line without the time stamp
+            text.push_str(&timefunctions_l4_timemonthdaytime());
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Contents of `<genomeDir>/extraReferences.txt` (empty if absent). Lines are
+/// validated here because upstream `stoll` aborts on a malformed length
+/// (upstream bug U10).
+fn star_read_extra_references(g_dir: &str) -> Result<String, String> {
+    let path = format!("{}/extraReferences.txt", g_dir);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return Ok(String::new());
+    };
+    for line in contents.lines() {
+        let mut fields = line.split(crate::parameter_info::cpp_is_space).filter(|f| !f.is_empty());
+        if fields.next().is_none() {
+            continue;
+        }
+        let name_ok = fields.next().is_some_and(|f| f.len() > 3);
+        let length_ok = fields
+            .next()
+            .and_then(|f| f.get(3..))
+            .is_some_and(|f| f.parse::<u64>().is_ok());
+        if !name_ok || !length_ok {
+            return Err(crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_GENOME_FILES,
+                format!(
+                    "EXITING because of FATAL ERROR: malformed line in {}: {}\nSOLUTION: each line has to be an @SQ header line: @SQ SN:name LN:length\n",
+                    path, line
+                ),
+            ));
+        }
+    }
+    Ok(contents)
+}
+
+/// Header lines (except @HD/@SQ) of the input SAM read files
+/// (Parameters_readSAMheader.cpp).
+fn star_read_input_sam_header(
+    p: &crate::parameters_chimeric::Parameters,
+) -> Result<String, String> {
+    let mut extra = String::new();
+    let Some(files) = p.read_files_names.first() else {
+        return Ok(extra);
+    };
+    let mut add_header = |text: &str| {
+        for line in text.lines() {
+            if !line.starts_with('@') {
+                break;
+            }
+            if line.get(1..3) != Some("HD") && line.get(1..3) != Some("SQ") {
+                extra.push_str(line);
+                extra.push('\n');
+            }
+        }
+    };
+    let plain = p.read_files_command_string.is_empty()
+        || (p.read_files_command.first().map(String::as_str) == Some("-"));
+    if plain {
+        // C++ reads the header of the first input stream only
+        if let Some(file_name) = files.first() {
+            let mut reader = crate::io_utils::open_bufread_auto_gzip(file_name).map_err(|_| {
+                format!(
+                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
+                    file_name
+                )
+            })?;
+            let mut header = String::new();
+            loop {
+                let buf = std::io::BufRead::fill_buf(&mut reader).map_err(|e| e.to_string())?;
+                if buf.first() != Some(&b'@') {
+                    break;
+                }
+                let mut line = Vec::new();
+                std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                header.push_str(&String::from_utf8_lossy(&line));
+            }
+            add_header(&header);
+        }
+    } else {
+        for file_name in files {
+            let command_words = &p.read_files_command;
+            let output = std::process::Command::new(&command_words[0])
+                .args(&command_words[1..])
+                .arg(file_name)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
+                        command_words.join(" "),
+                        file_name,
+                        e
+                    )
+                })?;
+            add_header(&String::from_utf8_lossy(&output.stdout));
+        }
+    }
+    Ok(extra)
 }
