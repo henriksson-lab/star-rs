@@ -453,6 +453,13 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
                 .p_solo
                 .shared
                 .define_umi_l(solo_read_barcode.umi_seq.len() as u32);
+            if umi_l > 16 {
+                // S21: UMIs are packed into 32 bits (readInfo/cbP); C++ silently truncates
+                return Err(format!(
+                    "EXITING because of fatal PARAMETERS error: UMI length is too long: {} (from the --soloUMIposition of CB_UMI_Complex)\nSOLUTION: UMI length cannot be longer than 16\n",
+                    umi_l
+                ));
+            }
             p.p_solo.umi_l = umi_l;
             p.p_solo.umi_mask_low = parameterssolo_umi_mask_low(umi_l);
         }

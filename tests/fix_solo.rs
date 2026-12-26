@@ -497,3 +497,110 @@ fn solo_cell_filtering_run_mode_with_emptydrops_does_not_panic() {
     assert!(log.contains("emptyDrops_CR filtering: total number of cells: nCB=3"), "{log}");
     assert!(Path::new(&filtered).join("matrix.mtx").exists());
 }
+
+/// Run STAR in a fresh output directory; `{dir}` in arguments is replaced by the fixture dir.
+fn run_star(label: &str, extra: &[&str]) -> Result<PathBuf, String> {
+    let fx = fixture();
+    let out = fx.dir.join(label);
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+    let mut a: Vec<String> = vec![
+        "--genomeDir".into(),
+        d("gen"),
+        "--readFilesIn".into(),
+        d("R2.fq"),
+        d("R1.fq"),
+        "--outFileNamePrefix".into(),
+        format!("{}/", out.to_str().unwrap()),
+    ];
+    a.extend(
+        extra
+            .iter()
+            .map(|s| s.replace("{dir}", fx.dir.to_str().unwrap())),
+    );
+    let r = run_cli(&args(&a.iter().map(String::as_str).collect::<Vec<_>>()))?;
+    if r.exit_code != 0 {
+        return Err(format!("exit code {}", r.exit_code));
+    }
+    Ok(out)
+}
+
+#[test]
+fn complex_barcodes_give_same_counts_as_simple() {
+    // S3/S4/S9/S18: complex positions parsed, umiL shared across chunks
+    let fx = fixture();
+    std::fs::write(fx.dir.join("wl1.txt"), "AAACCCAA\nCAACCCAA\nGAACCCAA\n").unwrap();
+    std::fs::write(fx.dir.join("wl2.txt"), "GAAACACT\n").unwrap();
+    let out = run_star(
+        "complex",
+        &[
+            "--soloType",
+            "CB_UMI_Complex",
+            "--soloCBwhitelist",
+            "{dir}/wl1.txt",
+            "{dir}/wl2.txt",
+            "--soloCBposition",
+            "0_0_0_7",
+            "0_8_0_15",
+            "--soloUMIposition",
+            "0_16_0_27",
+            "--soloCBmatchWLtype",
+            "1MM",
+            "--outSAMtype",
+            "None",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        read(&out.join("Solo.out/Gene/raw/barcodes.tsv")),
+        "AAACCCAA_GAAACACT\nCAACCCAA_GAAACACT\nGAACCCAA_GAAACACT\n"
+    );
+    assert_eq!(
+        read(&out.join("Solo.out/Gene/raw/matrix.mtx")),
+        format!("{MTX_HEADER}3 3 5\n1 1 2\n2 1 2\n1 2 1\n3 2 1\n2 3 2\n")
+    );
+    let bstats = read(&out.join("Solo.out/Barcodes.stats"));
+    assert!(bstats.contains("yesOneWLmatchWithMM              1\n"), "{bstats}");
+}
+
+#[test]
+fn smartseq_counts_and_cell_read_stats_do_not_panic() {
+    // S-02/S-19: SmartSeq used readFeatAll (never filled) and misparsed records with read index
+    for (label, extra) in [
+        ("smartseq", &[][..]),
+        ("smartseq_stats", &["--soloCellReadStats", "Standard"][..]),
+    ] {
+        let mut a = vec![
+            "--soloType",
+            "SmartSeq",
+            "--outSAMattrRGline",
+            "ID:c1",
+            "--soloUMIdedup",
+            "Exact",
+            "NoDedup",
+            "--soloFeatures",
+            "Gene",
+            "--outSAMtype",
+            "None",
+        ];
+        a.extend_from_slice(extra);
+        // SmartSeq uses only the cDNA read: one file, one read group
+        let fx = fixture();
+        let out = fx.dir.join(label);
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let r2 = fx.dir.join("R2.fq").to_str().unwrap().to_string();
+        let genome_dir = fx.dir.join("gen").to_str().unwrap().to_string();
+        let prefix = format!("{}/", out.to_str().unwrap());
+        let mut full = vec!["--genomeDir", &genome_dir, "--readFilesIn", &r2, "--outFileNamePrefix", &prefix];
+        full.extend_from_slice(&a);
+        let r = run_cli(&args(&full)).unwrap();
+        assert_eq!(r.exit_code, 0, "{label}");
+        // every distinct alignment start is a "UMI": G1 7 reads (incl. the non-whitelist CB read),
+        // G2 4, G3 1 (antisense and intronic reads are not counted)
+        let expected = format!("{MTX_HEADER}3 1 3\n1 1 7\n2 1 4\n3 1 1\n");
+        assert_eq!(read(&out.join("Solo.out/Gene/raw/umiDedup-Exact.mtx")), expected, "{label}");
+        assert_eq!(read(&out.join("Solo.out/Gene/raw/umiDedup-NoDedup.mtx")), expected, "{label}");
+    }
+}

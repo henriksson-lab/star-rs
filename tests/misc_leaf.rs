@@ -4362,7 +4362,8 @@ fn solo_feature_load_raw_matrix_sorts_counts_and_loads_side_files() {
     assert_eq!(sf.output_prefix, "/filtered/out");
     assert_eq!(sf.output_prefix_filtered, "/filtered/out");
     assert_eq!(sf.count_mat_stride, 3);
-    assert_eq!(sf.n_cb, 2);
+    // three cells (C++ leaves nCB one short; see solo_upstream.md)
+    assert_eq!(sf.n_cb, 3);
     assert_eq!(sf.ind_cb, vec![0, 1, 2]);
     assert_eq!(sf.count_cell_gene_umi_index, vec![0, 3, 9]);
     assert_eq!(sf.n_gene_per_cb, vec![1, 2, 1]);
@@ -4581,7 +4582,9 @@ fn solo_feature_cell_filtering_top_cells_computes_stats_and_outputs_filtered_mat
         },
         cell_filter: SoloCellFilter {
             type_: vec!["TopCells".to_string()],
-            top_cells: 1,
+            // C++ keeps topCells+1 cells (off-by-one, see solo_upstream.md); star-rs keeps the
+            // top N, so N=2 gives the two cells this test expects
+            top_cells: 2,
             ..Default::default()
         },
         ..Default::default()
@@ -6496,10 +6499,11 @@ fn solo_cell_filtering_constructor_loads_matrix_filters_and_reports_exit() {
     assert!(result.log_main.ends_with("ALL DONE!\n"));
     assert_eq!(result.solo.solo_feat.len(), 1);
     assert_eq!(result.solo.solo_feat[0].feature_type, -1);
-    assert_eq!(result.solo.solo_feat[0].n_cb, 1);
+    // both cells are loaded (C++ leaves nCB one short); TopCells keeps the top cell
+    assert_eq!(result.solo.solo_feat[0].n_cb, 2);
     assert_eq!(
         result.solo.solo_feat[0].filtered_cells.filt_vec_bool,
-        vec![true]
+        vec![true, false]
     );
     assert_eq!(result.solo.solo_feat[0].filtered_cells.n_cells, 1);
     assert_eq!(
@@ -12364,7 +12368,8 @@ fn solo_feature_redistribute_reads_by_cb_partitions_raw_records() {
         &mut solo_feature,
         &p_solo,
         2,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         log,
@@ -12394,7 +12399,8 @@ fn solo_feature_redistribute_reads_by_cb_partitions_raw_records() {
         &mut solo_feature,
         &p_solo,
         1,
-    );
+    )
+    .unwrap();
     assert_eq!(
         solo_feature.redistr_files_streams,
         vec!["201 1 2 3 0\n".to_string(), "200 1 2 3 4\n".to_string()]

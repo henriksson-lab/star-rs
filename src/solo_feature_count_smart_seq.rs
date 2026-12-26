@@ -12,20 +12,19 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
     time_finished_collapsing: &str,
     time_finished_counting: &str,
 ) -> Result<String, String> {
-    for ii in 0..p.run_thread_n as usize {
-        let rf_in = solo_feature.read_feat_all[ii].clone();
+    for ii in 0..(p.run_thread_n.max(0) as usize).min(solo_feature.read_feat_all.len()) {
         let read_feat_sum = solo_feature
             .read_feat_sum
             .as_mut()
-            .expect("SoloFeature::countSmartSeq requires readFeatSum");
-        soloreadfeature_l47_soloreadfeature_addstats(read_feat_sum, &rf_in);
+            .ok_or_else(|| "SoloFeature::countSmartSeq requires readFeatSum".to_string())?;
+        soloreadfeature_l47_soloreadfeature_addstats(read_feat_sum, &solo_feature.read_feat_all[ii]);
     }
 
     let mut log_main = solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
         solo_feature,
         &p.p_solo,
         p.run_thread_n,
-    );
+    )?;
     log_main.push_str(time_finished_redistribution);
     log_main.push_str(" ... Finished redistribution of reads from Solo read files\n");
 
@@ -43,6 +42,11 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
         let i_cb2 = solo_feature.redistr_files_cb_first[ired + 1] as usize;
         let mut v_feature_umi: Vec<Vec<(u32, u64)>> = vec![Vec::new(); i_cb2 - i_cb1];
 
+        // S-19: records carry iRead/flag when readIndexYes (C++ always parses without them)
+        let read_index_yes = usize::try_from(solo_feature.feature_type)
+            .ok()
+            .and_then(|ft| p.p_solo.read_index_yes.get(ft).copied())
+            .unwrap_or(false);
         let mut tokens = solo_feature.redistr_files_streams[ired].split_whitespace();
         loop {
             let mut feature = 0_u32;
@@ -54,7 +58,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
             if !soloinputfeatureumi_l5_soloinputfeatureumi(
                 &mut tokens,
                 solo_feature.feature_type,
-                false,
+                read_index_yes,
                 &p.sj_all,
                 &mut iread,
                 &mut cbmatch,
