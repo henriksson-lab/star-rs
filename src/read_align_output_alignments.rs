@@ -609,13 +609,10 @@ pub fn readalign_outputalignments_l259_readalign_outreadsunmapped(
     if out_reads_unmapped == "Fastx" {
         for im in 0..read_nends as usize {
             chunk_out_unmapped_reads_stream[im].push_str(&read_name_mates[im]);
-            chunk_out_unmapped_reads_stream[im]
-                .push_str(&format!(
-                    " {}:{}: {}",
-                    im,
-                    read_filter as u8 as char,
-                    read_name_extra[im]
-                ));
+            chunk_out_unmapped_reads_stream[im].push_str(&format!(
+                " {}:{}: {}",
+                im, read_filter as u8 as char, read_name_extra[im]
+            ));
             if read_nmates > 1 {
                 chunk_out_unmapped_reads_stream[im].push_str(&format!(
                     " {}{}",

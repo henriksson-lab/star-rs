@@ -241,12 +241,14 @@ pub fn parameters_open_read_input_streams(
                         p.read_files_in.get(ii).cloned().unwrap_or_default()
                     )
                 });
-            streams.push(crate::io_utils::open_bufread_auto_gzip(&rf_name).map_err(|_| {
-                format!(
-                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                    rf_name
-                )
-            })?);
+            streams.push(
+                crate::io_utils::open_bufread_auto_gzip(&rf_name).map_err(|_| {
+                    format!(
+                        "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
+                        rf_name
+                    )
+                })?,
+            );
         }
         return Ok((streams, log_main));
     }
@@ -269,10 +271,7 @@ pub fn parameters_open_read_input_streams(
             match std::fs::File::open(file_name) {
                 Ok(_) => log_main.push_str(&format!("{}\n", file_name)),
                 Err(_) => {
-                    log_main.push_str(&format!(
-                        "!!!!! WARNING:  Could not ls {}\n",
-                        file_name
-                    ));
+                    log_main.push_str(&format!("!!!!! WARNING:  Could not ls {}\n", file_name));
                     return Err(read_file_openable_error(file_name));
                 }
             }

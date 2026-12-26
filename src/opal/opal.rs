@@ -1378,9 +1378,7 @@ pub fn opal_l1553_opalinitsearchresult(result: &mut crate::opal::opal::OpalSearc
 }
 
 #[doc = "Original `opalSearchResultIsEmpty` at STAR/source/opal/opal.cpp:1561. Args: result: OpalSearchResult"]
-pub fn opal_l1561_opalsearchresultisempty(
-    result: &crate::opal::opal::OpalSearchResult,
-) -> i32 {
+pub fn opal_l1561_opalsearchresultisempty(result: &crate::opal::opal::OpalSearchResult) -> i32 {
     if result.score_set == 0 { 1 } else { 0 }
 }
 

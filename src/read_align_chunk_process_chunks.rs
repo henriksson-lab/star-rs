@@ -192,7 +192,9 @@ where
                         let mut lines = vec![std::mem::take(&mut line)];
                         for _ in 1..p.read_nmates {
                             let mut mate_line = Vec::new();
-                            read_in[0].read_until(b'\n', &mut mate_line).map_err(io_err)?;
+                            read_in[0]
+                                .read_until(b'\n', &mut mate_line)
+                                .map_err(io_err)?;
                             strip_newline(&mut mate_line);
                             lines.push(mate_line);
                         }
@@ -374,7 +376,9 @@ where
                     for imate in 0..p.read_nends as usize {
                         if p.out_filter_by_sjout_stage != 2 {
                             line.clear();
-                            read_in[imate].read_until(b'\n', &mut line).map_err(io_err)?;
+                            read_in[imate]
+                                .read_until(b'\n', &mut line)
+                                .map_err(io_err)?;
                             strip_newline(&mut line);
                             let out = &mut chunk.chunk_in[imate];
                             if p.out_sam_read_id == "Number" {

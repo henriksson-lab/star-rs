@@ -10,7 +10,9 @@ pub type ReadStream = Box<dyn BufRead + Send>;
 /// Read up to `GZIP_MAGIC.len()` bytes from `reader` without seeking (works on
 /// pipes, FIFOs, process substitution and /dev/stdin), and return a reader that
 /// yields exactly the original byte stream together with the gzip verdict.
-fn peek_gzip<R: Read>(mut reader: R) -> std::io::Result<(bool, std::io::Chain<std::io::Cursor<Vec<u8>>, R>)> {
+fn peek_gzip<R: Read>(
+    mut reader: R,
+) -> std::io::Result<(bool, std::io::Chain<std::io::Cursor<Vec<u8>>, R>)> {
     let mut magic = [0u8; 2];
     let mut n = 0;
     while n < magic.len() {
@@ -22,7 +24,10 @@ fn peek_gzip<R: Read>(mut reader: R) -> std::io::Result<(bool, std::io::Chain<st
         }
     }
     let is_gzip = n == magic.len() && magic == GZIP_MAGIC;
-    Ok((is_gzip, std::io::Cursor::new(magic[..n].to_vec()).chain(reader)))
+    Ok((
+        is_gzip,
+        std::io::Cursor::new(magic[..n].to_vec()).chain(reader),
+    ))
 }
 
 /// Wrap any byte source into a buffered reader, transparently decompressing
