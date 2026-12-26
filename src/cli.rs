@@ -419,6 +419,14 @@ fn run_cli_impl(
 /// Missing read files give the upstream error before any genome I/O
 /// (Parameters_openReadsFiles.cpp:14-18, 52-62).
 fn check_read_files_exist(parameters: &Parameters, log_main: &mut String) -> Result<(), String> {
+    // Parameters.cpp:827: reads are opened only for alignReads without
+    // --genomeLoad Remove/LoadAndExit
+    if parameters.run_mode_in.first().map(String::as_str) != Some("alignReads")
+        || parameters.p_ge.g_load == "Remove"
+        || parameters.p_ge.g_load == "LoadAndExit"
+    {
+        return Ok(());
+    }
     if parameters.read_files_command_string.is_empty() {
         // same file names as the stream opener (parameters_open_read_input_streams);
         // a one-line --readFilesManifest uses its file, not readFilesIn
