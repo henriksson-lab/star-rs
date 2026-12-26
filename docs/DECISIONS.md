@@ -28,3 +28,322 @@ Round-1 audit reports (7 parallel auditors) were split into five fix streams
 with disjoint file ownership (core, io, bam, solo, params), each in its own
 git worktree, merged back to main. Each stream's revisit-worthy decisions are
 merged into this file below under "Round 1".
+
+## Round 1 decisions
+
+IDs are prefixed by fix stream (CORE, IO, B=bam, SOLO, params, M=merge).
+
+## Round 1 — core stream
+
+### CORE-D1 Random multimapper order: port std::mt19937 + libstdc++ uniform_real_distribution (F1)
+- Context: `--outMultimapperOrder Random`, `--outSAMprimaryFlag`/multNmax random primary, and toTranscriptome primary pick all draw from `rngMultOrder` (std::mt19937, seeded `runRNGseed*(iChunk+1)`) through `rngUniformReal0to1` (std::uniform_real_distribution<double>(0,1)). Rust used fixed placeholder values.
+- Choice: src/std_random.rs `Mt19937`; `uniform_real_0_1` = libstdc++ generate_canonical<double,53>: two 32-bit draws, (x1 + x2*2^32)/2^64, clamped to nextafter(1,0). Seed is `(runRNGseed as i32).wrapping_mul(iChunk+1) as u32` (C++ int product converted to the uint_fast32 seed). funPrimaryAlignMark takes the RNG by value (C++ passes `std::mt19937 rngMultOrder` by value, so the copy's draws are discarded - kept). quantTranscriptome draws one value from the member RNG per read when quantTranscriptomeSAMoutput is on (ReadAlign_outputAlignments.cpp), was hard-coded 0.0.
+- Why: libstdc++ is the reference build (Linux static binary). libc++ (Mac binary) produces the same doubles except it does not clamp to <1 (only differs when the result would round to 1.0, probability ~2^-54), so the Mac binary can verify it. Verified SAM-identical to the Mac binary single-threaded (repeats, palindromic PE, Random +/- multNmax/AllBestScore/runRNGseed).
+- Revisit: multi-threaded runs are not comparable with upstream anyway (chunk-to-thread assignment is nondeterministic upstream; Rust maps single-threaded, see IO-D3/R17).
+
+### CORE-D2 Remove expand_collapsed_same_locus_paired_multimaps (F6)
+- Context: function had no upstream counterpart (added in 12922c8 "stable but incomplete") and invented extra paired alignments.
+- Choice: deleted. Experiments (3-locus repeat with overlapping mates; palindromic repeats; outFilterMultimapNmax 100; Random order variants; peOverlap) are SAM-identical to upstream without it, so no real divergence was being papered over in those cases.
+- Revisit: if a SAM diff with collapsed paired multimappers shows up, look at stitchWindowAligns/multMapSelect window dedup, not at a post-hoc expansion.
+
+### CORE-D3 trBest/trMult pointer identity emulated by index (F7)
+- Context: C++ trMult[i] and trBest are pointers into trAll; writes through them (chr/str/roStr/roStart/cStart/primaryFlag) are visible everywhere, and `trMult[i]==trBest` is pointer identity. Rust holds copies.
+- Choice: multMapSelect tracks the (iW,iTr) origin of each trMult entry, swaps it with the shuffle, returns the trMult index of trBest (`ReadAlign.tr_mult_best_index`), and mirrors the written fields back into tr_all and tr_best. transformGenome uses the index instead of struct equality. trBest is found by key-field match against window [0] entries, falling back to the first window whose [0] has maxScore.
+- Revisit: if a consumer reads another field written through trMult pointers.
+
+### CORE-D4 Upstream bugs kept for parity (no memory error): F9, F16, F17
+- F9 WlastAnchor=-1 (uint) disables last-anchor marking; F16 lDel=nDel in peOverlapSEtoPE; F17 flagDirMap compares Shift+L with splitR[1] only.
+- Choice: replicated. They change which seeds/alignments/stat values exist; fixing them changes output vs upstream on valid input. No UB involved.
+- Revisit: if the project decides to fix upstream logic bugs deliberately (would need a flag).
+
+### CORE-D5 Upstream memory bugs where star-rs does the intended thing
+- F3 (exons[-1] when a mate has no exons): guarded, conversion fails like an empty mate. F4 (21st exon): checked before the write, conversion fails. F10/F11/F12/F13/F15: kept the existing bounded behavior. F14: transformGenome diploid dedup compares the real last exon (exons[nExons-1]) instead of the stale exons[nExons] slot. F22: i64 gaps instead of int truncation. G15: convertNucleotidesToNumbersRemoveControls writes compactly (r1[ir1]) - a control char inside a sequence line no longer shifts bases/leaves a stale byte. G16/G18/G19 kept. G17: memcmp past the buffer replaced by a bounded compare that treats bytes past the end as GENOME_spacingChar (5).
+- Why: BRIEF rule 2. On valid input without these triggers output is identical.
+
+### CORE-D6 Virtual genome padding for out-of-range genome reads in sjdbPrepare (G3)
+- Context: C++ reads G[-1], G[-2], ... (the allocation has a padding prefix filled with GENOME_spacingChar) and past the end when junction flanks run off the genome; Rust panicked.
+- Choice: all such reads go through `suffix_array_funs::genome_base_padded` (same rule as D1 on main); coordinate arithmetic wraps like C++ uint.
+- Verified: GTF exon 1-50 with overhang 100: Genome/SA/SAindex/sjdbInfo/sjdbList byte-identical to upstream; SAM identical; on-the-fly insertion and twopassMode Basic identical.
+
+### CORE-D7 Unsupported features fail fast (G4, G12, G13)
+- G4 `--genomeFastaFiles` at the mapping step (extra sequences): Err "not supported in star-rs" (the port was broken: SA insertion never wired). 
+- G12 `--genomeTransformType` != None at genomeGenerate, `--genomeTransformOutput` at mapping (transformed genome), genomeType SuperTranscriptome at mapping: Err "not supported in star-rs".
+- G13 genomeLoad: NoSharedMemory unchanged. Remove and LoadAndExit: Err "not supported in star-rs: genomes are never loaded into shared memory" (Remove used to print a false "DONE"). LoadAndKeep/LoadAndRemove: load a private copy and add a WARNING to Log.out (results identical, only memory sharing differs).
+- Revisit: implement shared memory (shared_memory.rs is an unused simulation) or genome transformation / insertSeqSA if users need them.
+
+### CORE-D8 Load-time index validation (G9, G7, G18) - once per run
+- chrName/chrLength/chrStart counts consistent, chrStart monotonic, nGenome >= chrStart[nChrReal]; Genome/SA sizes vs genomeFileSizes; truncated SA/SAindex; GstrandBit+3 <= 64; gChrBinNbits too large; gSAindexNbases >= 32 (generate and load). Errors use the "re-generate genome" style. genomeGenerate refuses an empty SA (all-N FASTA) - upstream aborts with bad_alloc (exit 134).
+- PackedArray reads: the unchecked read_unaligned replaced by a bounds-checked slice copy (panic instead of UB on a corrupt index). assignAlignToWindow: get_unchecked replaced by indexing; the seedPerWindowNmax BUG panic is now Err.
+- Why: D2 allows once-per-run checks; the bounds checks in PackedArray/assignAlignToWindow are per-seed but replace UB, which rule 4 forbids; their cost is one compare on an L1-resident length. Not put behind validateinput because then the default build could still be UB on corrupt input.
+- Revisit: if profiling shows the PackedArray check matters, move it behind validateinput and rely on the load-time size validation (SA content itself is not validated).
+
+### CORE-D9 Byte-based FASTA/GTF/sjdb reading (G11, G5)
+- Files read as bytes and split on '\n' (C++ getline); names converted with from_utf8_lossy; in sequence lines bytes >= 0x80 are controls (C++ signed char < 32) and skipped. genomeScanFastaFiles sizes are u64. chrName.txt split on '\n' only ('\r' stays in the name, like C++).
+- Revisit: lossy conversion changes non-UTF-8 chromosome names in output (U+FFFD) - upstream writes the raw bytes.
+
+### CORE-D10 Genome/SA/SAindex read without gzip sniffing (G10)
+- Plain std::fs::read in cli.rs. A gzipped index is now rejected (as upstream). tests/cli.rs `cli_align_reads_auto_detects_gzip_genome_index_files` encoded the old behavior; renamed to `..._rejects_gzip_...` and asserts the error.
+
+### CORE-D11 GTF exons with start 0 or end < start skipped with a warning (G20)
+- Upstream wraps uint and builds garbage junctions. star-rs skips the exon (like upstream's own end > chrLength rule) and logs a WARNING.
+
+### CORE-D12 sjdbOverhang user detection by inputLevel (G14)
+- Parameters::inputParameters now stores the sjdbOverhang inputLevel in `ParametersGenome.sjdb_overhang_input_level` (params-owned file, 1 field + 5 lines). genomeLoad: inputLevel==0 && genome value >0 -> take it; sjdbInfo && inputLevel>0 && differ -> fatal. genomeGenerate without annotations and explicit >0 --sjdbOverhang -> fatal (upstream message). Verified against the binary (messages identical; exit code is 1 in star-rs vs 104/105 upstream - general star-rs exit-code mapping, params stream).
+- Note: Parameters built programmatically (not via inputParameters) have inputLevel 0, i.e. "default".
+
+### CORE-D13 Lazy init of auxiliary ReadAlign objects (peOverlap, WASP)
+- read_align_chunk_map_chunk.rs (bam stream) builds peMergeRA/waspRA as Default with empty buffers; peOverlap panicked (also the ROUND2 note "max_score_mate empty"). `readalign_ensure_aux_initialized` builds them on first use with the main RA's RNG seed. Verified peOverlap SAM-identical, incl. chimMultimapNmax>0 and old chimeric WithinBAM (no panic).
+
+### CORE-D14 WASP remapping inline (F20)
+- variationAdjust applied in place to alignsGenOut.alMult[0]; when no injected remap outcomes are present waspMap remaps inline (mapOneRead, multMapSelect, mappedFilter, transformGenome) instead of returning the previous read's stale type; a missing injected outcome is Err "BUG".
+- Not verifiable end-to-end: Rust params never set wasp_yes and vA/vG/vW are not output (params/bam streams).
+
+### CORE-D15 64-bit counters and coordinates (F2, F5, F21, G2, G5, G21, G22)
+- Stats counters u64 (C++ uint). createExtendWindowsWithAlign a1 u64. maxMappableLength2strands: gSAsparseD>16 accepted (heap fallback), ind1 u64. winBinNbits rounding floor(log2(x)+0.5) restored (1e6 gap -> 18, C++ Log.out confirms). sjdbBuildIndex nGsj/offsets u64 (parameters_chimeric.rs n_gsj field widened). Genome::OpenStream sizes u64. genomeChrBinNbases u64.
+- Not changed: `chr_length_all: Vec<u32>` (bam/SAM header code, chromosomes > 4 Gb) - bam stream.
+
+### CORE-D16 Log.final.out formatting
+- Section headers (UNIQUE/MULTI-MAPPING/UNMAPPED/CHIMERIC READS:) use width w1-1: C++ setw counts the embedded "\n". NaN printed as "-nan" (glibc x86_64; the Mac binary prints "nan"). Verified against the binary.
+
+### CORE-D17 Build isolation
+- Shared CARGO_TARGET_DIR: worktrees overwrite each other's star_rs artifacts (same package path hash). All builds/tests ran with RUSTFLAGS="--cfg star_rs_fix_core" (earlier "-Cmetadata=fixcore") via scratchpad/core_cargo.sh; the binary used for parity runs is copied to scratchpad/core_star_rs and checked for a marker string.
+
+## Round 1 — io stream
+
+### IO-D1. Read names / sequences must be UTF-8 / ASCII (R6, R14, R15)
+- Context: STAR treats read files as bytes. star-rs carries read names, readNameExtra, sequences
+  and qualities in `String`s through the whole output path (SAM text is a `String`, BAM name from
+  `read_name: String`, unmapped/BySJout buffers are `String`s), owned by several streams.
+- Choice: the chunker (processChunks) and readLoad now work on bytes, so no UTF-8 validation or
+  lossy conversion happens while reading. readLoad then requires: read name token and
+  readNameExtra valid UTF-8; sequence and quality ASCII. Violations give a clean fatal error
+  ("... contains bytes that are not valid UTF-8, which star-rs does not support" / "... contains
+  non-ASCII bytes ..."), never a panic and never silent mangling.
+- Why: converting every output sink to `Vec<u8>` touches read_align_one_read, map_chunk, BAM,
+  direct.rs, chimeric/unmapped outputs (other streams) — too large and conflict-prone for this round.
+  Non-ASCII sequence/quality is invalid FASTQ; non-UTF-8 read names are rare (Latin-1 names).
+- Divergence: STAR maps such reads (verified: Latin-1 byte in read name -> STAR maps 10/10,
+  star-rs exits with the error above). Output-side `from_utf8(..).unwrap()` sites were replaced by
+  lossy conversions as a second guard (unreachable via readLoad).
+- Revisit: make `ReadAlign::read_name`, `read_name_extra`, and the SAM/unmapped/BySJout buffers
+  `Vec<u8>`; then drop `readload_utf8`/`readload_ascii` in src/read_load.rs. With bytes, R15 (signed
+  char clamp of qualities >=128 to 33 under --outQSconversionAdd) must also be ported.
+
+### IO-D2. Mate files with different numbers of records are a fatal error (R12)
+- Context: STAR stops at the first EOF of either mate stream; when mate 2 is shorter it reads out
+  of bounds and then errors; when mate 2 is longer it silently ignores the extra mate-2 reads
+  (verified: exit 0, 7 reads mapped).
+- Choice: when mate 1 has a record but another mate stream is at EOF, or mate 1 ends while
+  another mate stream still starts with '@'/'>', exit with STAR's own message "EXITING because of
+  FATAL ERROR: read files are not consistent, reached the end of the one before the other one".
+  Trailing blank lines in a mate file are not an error. Not applied to SAM input (one stream).
+- Why: silently dropping reads is data loss; invalid input should fail loudly.
+- Revisit: src/read_align_chunk_process_chunks.rs (`check_mates`, `MATES_INCONSISTENT_ERR`).
+
+### IO-D3. --runThreadN: mapping stays single-threaded (R17)
+- Context: upstream N-thread output is chunk-interleaved and nondeterministic; the reference is the
+  single-thread order. star-rs maps only `ra_chunks[0]` on the calling thread.
+- Choice: not implemented this round. Output is identical for every --runThreadN value.
+- Why: a deterministic parallel design (reader hands chunks to N workers, outputs re-ordered by
+  chunk index) needs: per-worker ReadAlign/transcriptome copies (map_chunk takes `&mut
+  Transcriptome`), merging per-chunk SJ/BAM-coordinate-bin/solo state in chunk order, a fixed
+  multimapper RNG seeding independent of thread count (STAR seeds per thread:
+  runRNGseed*(iChunk+1), so even single-thread order would only match with N=1), and changes to
+  read_align_chunk_map_chunk.rs / star.rs / solo, owned by other streams.
+- Mitigation: per-thread chunk input buffers are now allocated on demand, so the N-1 unused
+  ReadAlignChunk objects no longer each hold chunkInSizeBytesArray*readNends bytes.
+- Revisit: map_threads_spawn.rs + star.rs mapping loop; give each worker its own chunk, collect
+  `ReadAlignChunkMapChunkResult`s keyed by `i_chunk_in` and append in order.
+
+### IO-D4. Read input streaming design (R7, F16, F17)
+- `parameters_open_read_input_streams` (src/parameters_open_reads_files.rs) returns one
+  `Box<dyn BufRead + Send>` per entry of readFilesNames:
+  - no readFilesCommand, one file per mate: file opened directly; gzip detected by reading the
+    first two bytes and chaining them back (no seek: FIFOs, `<(...)`, /dev/stdin work). Gzip
+    auto-detection is a documented star-rs extension (README); STAR itself fails on .gz.
+  - several files per mate, no command (STAR uses `cat`): built-in lazy concatenation with
+    `FILE i` markers and per-file gzip detection; a missing final newline is added so the next
+    `FILE` marker stays on its own line (STAR would glue it to the last line).
+  - readFilesCommand: `<sysShell or /bin/sh> -c "echo FILE i\n<cmd>   \"file\"\n..."`, stdout piped
+    and streamed; stdin/stderr inherited; exit status ignored (as STAR); the child is killed and
+    reaped when the stream is dropped (STAR's closeReadsFiles kills too). No FIFO / readsCommand
+    file is created in _STARtmp; Log.out gets the script text but not the `ls -lL` listing.
+- All files are checked for openability up front (STAR's `rftry`), with STAR's error text.
+
+### IO-D5. FASTA line without trailing newline at EOF keeps its last base
+- STAR's getline/gcount arithmetic drops the last character of a final FASTA sequence line that
+  lacks '\n'. star-rs keeps it. (Only reachable for a single directly-read file; lists/commands
+  add the newline.)
+
+### IO-D6. O11: PE-merged old chimeric output uses seRA's junction values
+- STAR passes the PE ReadAlign's chimJ0/chimJ1/chimMotif/chimRepeat0/1, never set for the read.
+  star-rs passes seRA's (the detection ran on seRA; values are genomic coordinates). Old detection
+  with peOverlap only allows --chimOutType WithinBAM, where these fields are not written, so no
+  observable output changes today. Could not be checked with the binary because star-rs panics in
+  the peOverlap path (see report: read_align.rs:238, core stream).
+
+### IO-D7. O10: BySJout stage-1 SJ buffer
+- STAR tests chunkOutSJ1->N against chunkOutSJ->Nstore and grows chunkOutSJ. star-rs tests sj1
+  against its own capacity and grows sj1 (collapse results are identical; only collapse timing and
+  the "Increased the size of chunkOutSJ" Log.out number can differ).
+
+### IO-D8. O12: peOverlapChimericSEtoPE tie-breaker kept as in STAR
+- `exons[jj][EX_R]` uses the mate index as exon index (intent unclear: maybe the junction exon of
+  that mate). Kept as STAR (no memory error in Rust: fixed-size exon array). The shift loop that
+  reads past nExons in STAR stays bounded in Rust.
+
+### IO-D9. CR4 clipChunk on malformed chunks (R16)
+- findChar is bounded; a missing '\n' ends the scan, and out-of-range clip offsets are skipped
+  instead of returning a star-rs-specific error, so readLoad then reports the malformed read with
+  STAR's "quality string length is not equal to sequence length" message, as STAR does.
+
+### IO-D10. Single shared read-input opener (merge note)
+- All read-file opening (direct file, comma-separated list, readFilesCommand) is in
+  `crate::parameters_open_reads_files::parameters_open_read_input_streams(&p) -> Result<(Vec<ReadStream>, String /*Log.out text*/), String>`.
+  star.rs's main mapping uses it; the params stream's copy of the old opening block in
+  two_pass_run_pass1.rs (pass 1) should be replaced by a call to this function after merge, and its
+  streams passed to `readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks`
+  (which now takes `&mut Vec<Box<dyn BufRead + Send>>`). Pass 2 must open fresh streams (call again).
+
+## Round 1 — bam stream
+
+### B1. State shared across chunks/threads (F2): `SharedMapStateHandle`
+- Context: upstream keeps run-wide state in the one shared `Parameters P` (e.g. `P.outBAMsortingBinStart`, decided by the first chunk/thread that fills its coord buffer, then used by every thread). star-rs clones `Parameters` per chunk/read (`p_one_read = p.clone()`), so writes were lost and each chunk computed its own bins.
+- Choice: `read_align_chunk_map_chunk::SharedMapState` (Mutex fields) behind `SharedMapStateHandle(Arc<..>)`, stored in `Parameters::shared_map_state`. `Clone` shares the Arc (every clone of a run's Parameters sees the same state); `Default` makes a fresh one; `PartialEq` is always true; `reset()` gives a new state (called by parameter initialisation, so each run starts fresh). `shared_map_state_apply(&mut p_one_read)` copies already-decided shared values into the per-chunk clone; `shared_bam_sorting_bins_determine(p, compute)` decides once under the mutex.
+- How to extend (solo: CB-name map, UMI length, ...): add a `Mutex<Option<T>>` field to `SharedMapState`, a determine-once helper like `shared_bam_sorting_bins_determine`, and copy it into the clone in `shared_map_state_apply`.
+- Revisit: a typed "run context" separate from Parameters would be cleaner.
+
+### B2. BAM bytes: identity of the decompressed stream, not the compressed bytes (F13)
+- BGZF layout follows htslib (header flushed into its own block, data in 0xff00-byte blocks, EOF block); level from htslib `mode2level` on "w"+level (first digit: -1 -> 1, 10 -> 1, 0 -> 0).
+- Compressed bytes differ from upstream because flate2 (miniz_oxide backend) is not zlib. All checks compare decompressed records/header. Revisit: switch flate2 to the zlib backend if byte identity of .bam files is required.
+
+### B3. Sorted BAM in memory; no temporary bin files
+- star-rs keeps sorting bins in memory (no `_STARtmp/BAMsort` files), so there is nothing to clean up with remove_dir_all in the BAM path; tmp-dir policy belongs to "params". With `limitBAMsortRAM` star-rs errors where upstream can wait forever (U-B10, F21).
+
+### B4. bamRemoveDuplicates ordering
+- Upstream qsorts the group by name, then pairs by coord/flag/CIGAR/seq, and keeps the first highest-AS pair among identical pairs. qsort is not stable and is platform dependent (glibc mergesort vs macOS), so for equal-AS identical pairs the chosen pair differs between upstream builds. star-rs uses a stable sort (= glibc's mergesort result). Verified identical to the macOS binary whenever the best AS is unique (cpp_parity test uses unique best scores).
+- Names are compared as signed `char` (x86 upstream).
+- Only NH==1 records (the ones compared) are validated; multimappers are only flagged, like upstream.
+
+### B5. Read names > 254 characters (O9)
+- BAM l_read_name is 8 bits; upstream writes a corrupt record. star-rs: Err "read name is too long for BAM output (maximum 254 characters)".
+
+### B6. Attribute buffer
+- Attributes are appended to a growable Vec (upstream: fixed `attrOutArray`, overflowable with long CB/UB/GN). Same bytes for valid input.
+
+### B7. toTranscriptome primary flag / random order (deferred to core)
+- Rust always marks the first projection as primary: `primary_pick_fraction` is 0.0 and there is no mt19937 `rngMultOrder` per chunk. Matches upstream for default `--quantTranscriptomeBan`/`--outMultimapperOrder Old_2.4`; differs with `--outMultimapperOrder Random` (needs core's RNG port).
+
+### B8. WASP (F06)
+- `--varVCFfile` is implemented (VCF loaded at genome load like STAR.cpp:142, vA/vG tags verified identical to upstream).
+- `--waspOutputMode SAMtag`: upstream parameter checks (unknown mode exit, requires VCF, requires BAM) are ported; after them star-rs fails fast with "--waspOutputMode SAMtag (WASP re-mapping) is not supported in star-rs". Re-mapping needs a full second ReadAlign per read inside core's oneRead (wasp_remap_outcomes are never supplied). `--varVCFfile` + `--outTransformOutput` also fails fast (genOut genome not supported).
+
+### B9. VCF parsing
+- Lines are parsed one at a time. Upstream reads tokens across line ends, so a line without the sample column swallows the next line (U-B9); star-rs treats it as undefined genotype. Genotype alleles use C `atoi` like upstream ('.' -> 0), no separator check (upstream has none). Invalid POS / allele index beyond ALT list -> Err (upstream: stream failure / std::out_of_range abort).
+
+### B10. outSJfilter* negative values (F09/F14)
+- Parameters.cpp:722-727 maps negative minimums to INT32_MAX; ported in parameters.rs (minimal edit, params' file). Fewer than 4 values -> parameter error (upstream `.at()` abort). outputSJ compares as unsigned like upstream.
+
+### B11. signalFromBAM bounds (F30)
+- Reference ids outside the header and signal positions outside [0, chrLen) (crafted BAM, read1_5p at position 0) -> Err; upstream reads/writes out of bounds. Positions computed in u64 (upstream uint32 overflow for chromosomes >= 1.07 Gb when stranded).
+
+## Round 1 — solo stream
+
+### SOLO-D1 Shared solo state across features and chunks (S1, S4, S-01, S-02)
+- Context: C++ shares `P.pSolo`, `readBarSum` and `readFeatAll` between features through pointers. The Rust translation cloned them per feature/chunk, so readBarSum was never set (every run panicked), readFeatAll was empty, and CB-string maps / complex umiL learned during mapping were lost.
+- Choice: `Solo::processAndOutput` moves `readBarSum` into each SoloFeature for the duration of its processing, and moves each chunk's `readFeat[feature]` into `readFeatAll` (they are consumed by one feature only). Mapping-time state (`--soloCBtype String` map, complex umiL, and the BAM CB/UB tag table) lives in `ParametersSolo.shared: SoloSharedState(Arc<Mutex<SoloSharedInner>>)`. Per-chunk `Parameters` clones share the Arc, and `parameterssolo_sync_shared_state` copies the results into `p.p_solo` before Solo counting. read_align_chunk_map_chunk.rs was not touched for this.
+- Why: it is local to solo files and independent of the general per-chunk clone mechanism (`shared_map_state` from the bam stream). The map is append-only, so first-seen indices stay global.
+- Revisit: the same state could be moved into `SharedMapState`. That needs no change in behavior.
+
+### SOLO-D2 Errors from counting propagate (S-03, S5)
+- Choice: the count/quant closures return `Result<String,String>`, and star.rs propagates with `?`. Malformed temp records are `Err` with a "Malformed STARsolo ... record" message (they are internal files, so this indicates a bug, not user input).
+
+### SOLO-D3 Double formatting = C++ ostream default (S-08)
+- Choice: `solo_format_double` emulates `%g` with precision 6. NaN is printed as `-nan` (glibc x86-64: 0/0 gives the default NaN with the sign bit set), and infinities as `inf`/`-inf`. It is used for Summary.csv, UniqueAndMult matrices, transcriptEndDistanceDistribution.txt, the Transcript3p matrix and the Solo GiB log line.
+- Revisit: positive NaNs (not produced by these formulas) would print `nan` in glibc.
+
+### SOLO-D4 EmptyDrops_CR RNG = libstdc++ (S-10)
+- Choice: `Mt19937` with seed `(19760110*(isim+1)) mod 2^32`. `LibstdcxxDiscreteDistribution` normalizes the weights by their sum, takes partial sums with the last one set to 1.0, and returns the `lower_bound` of `generate_canonical<double,53>`. That canonical value uses two draws, `(r1 + r2*2^32)/2^64` with the sum rounded to double, clamped to nextafter(1,0). With fewer than 2 weights it returns 0 without drawing (libstdc++ clears _M_prob).
+- Why: Linux STAR built with libstdc++ is the reference. libc++ (Mac) would differ.
+- Revisit: not verified against a Linux binary (none available offline). Unit tests check the mt19937 10000th value and the draw/lookup structure.
+
+### SOLO-D5 S-15 sort
+- Choice: the graph collapse sorts records by their first word with a stable `sort_by_key`. UMIs within a gene are distinct, so the order equals qsort's for any stability.
+
+### SOLO-D6 S-12 SGT with < 5 points
+- Choice: skip EmptyDrops_CR, log "only N distinct non-zero ambient gene counts, Simple Good-Turing estimation needs at least 5; no additional non-ambient cells will be detected", and keep the simple-filter cells. C++ behavior is undefined there (uninitialized PZero). The old Rust fallback (an invented estimator) was removed.
+
+### SOLO-D7 Barcode window past the read end (S7, S8, S12)
+- Choice: Simple/samTagOut CB/UMI extraction uses C++ `substr` semantics (clamped end). A start beyond the read length is a fatal error (C++ throws out_of_range). `--soloCBstart 0` / `--soloUMIstart 0` are fatal parameter errors. extractBarcode rejects pos[1] >= length instead of returning a truncated barcode (SOLO-U9).
+
+### SOLO-D8 Things not emulated
+- CellReads.stats row order: C++ iterates an unordered_map (hash order, libstdc++-specific). Rust uses BTreeMap (sorted by CB index). The content is the same, but the row order differs. Revisit if a byte-exact comparison is needed (that would require emulating std::hash<uint32> bucket order).
+- Multimapper gene order inside a UMI's gene set (S-14): C++ iterates unordered_map, Rust iterates BTreeMap, so the norm summation order can differ in the last bit. The 1/norm multiplication was matched.
+- S26 (non-ASCII barcode quality bytes): not fixed (invalid FASTQ only, low).
+- S-24: indices are not widened to u64. Growth past 2^32 is a fatal error instead of wrapping.
+
+### SOLO-D9 SmartSeq CellReads.stats
+- With `--soloCellReadStats Standard`, SmartSeq now completes (S-19). Its CellReads.stats has only the header and the CBnotInPasslist row, because no per-cell flag counts are accumulated for SmartSeq in C++ either (countSmartSeq never calls countsAdd).
+
+### SOLO-D10 Transcript info for --soloFeatures Gene (cli.rs, outside ownership)
+- C++ Transcriptome.cpp:32 loads transcriptInfo/exonInfo for `quant.trSAM || quant.gene || quant.geneFull_Ex50pAS`. cli.rs passed only trSAM, so Gene counted nothing. This was fixed in cli.rs (one condition).
+
+### SOLO-D11 BAM CB/UB tags (F12, S-04)
+- After counting, Solo publishes the samAttrFeature readInfo (moved, not copied), cbWLstr and umiL as `SoloBamTags` in the shared state. bam_bin_sort_by_coordinate.rs and bam_bin_sort_unmapped.rs call `solo_bam_tags_add(&p.p_solo, record, iReadWord)` (a one-line call site each, owned by the bam stream). The unmapped sorter keeps each record's iRead word. Tag values follow SoloFeature_addBAMtags.cpp ("-" when undefined).
+
+### SOLO-D12 Velocyto without Gene
+- Fatal parameter error at processing time (C++ indexes featureInd[Gene] = -1, SOLO-U23).
+
+## Round 1 — params stream
+
+### P1. Exit codes carried in error strings
+- Context: star-rs propagates fatal errors as `Err(String)` everywhere; C++ exits with 102/104/105/109/... (F14).
+- Choice: `error_warning::fatal_error(code, msg)` prefixes a marker (`\u{1}STAR_EXIT_CODE=<code>\u{1}`) that `cli::report_fatal_error` strips. Unmarked errors are classified by matching the longest upstream `exitWithError` message literal (table generated from STAR/source, 192 entries) contained in the message; unmatched messages default to 102 (EXIT_CODE_PARAMETER, 141 of 190 upstream calls). `fatal_error_log_only` covers `limitGenomeGenerateRAM=0` (C++: message only in Log.out, `exit(1)`).
+- Why: no signature churn across streams; messages copied verbatim from C++ get the right code automatically.
+- Revisit: other streams can wrap their errors with `fatal_error(EXIT_CODE_..., msg)` where the message text differs from C++. A typed error enum would be cleaner long term. Library callers that compare error strings with `==` must strip the marker (`fatal_error_code_and_message`); no existing test does.
+
+### P2. Library `run_cli` vs binary `run_cli_binary`
+- Context: F02 (no output when argv[0]=="STAR"). Existing tests call `run_cli(["STAR", ...])` without `--outFileNamePrefix` and rely on it not writing into the crate directory.
+- Choice: the binary (`main.rs`) always uses `run_cli_binary`, which writes Log.out/outputs/tmp dirs like upstream regardless of argv[0]. The library function `run_cli` keeps an explicit, documented in-memory mode for argv[0]=="STAR" with the default prefix "./" (no filesystem side effects at all, including no `_STARtmp`).
+- Revisit: if the library API should always behave like the binary, convert the tests to use temp prefixes and drop the in-memory mode.
+
+### P3. Never delete a directory star-rs did not create (F01)
+- Choice: a user `--outTmpDir` must not exist (mkdir, exit 102 with the C++ message). The default `<prefix>_STARtmp/` and the STAR-reserved run dirs `<prefix>_STARpass1/`, `<prefix>_STARgenome/` are cleared and re-created like upstream (stale dirs from crashed runs would otherwise make every later run fail). At the end of a run `_STARtmp`/`--outTmpDir` is removed only if `Parameters::out_file_tmp_created` is set (new field, set only by `sysremovedir_prepare_tmp_dir`). `remove_dir_all` does not follow symlinks (like nftw FTW_PHYS).
+- Audit of removals: `sys_remove_dir.rs` (only removal of directories; call sites: star.rs x3 now guarded, cli prepare for the three reserved names); `read_align_chunk.rs:218,294` remove chunk files `<outFileTmp>/Aligned.out.sam.chunkN` that the run writes into its own tmp dir; `genome_genome_generate.rs:594` removes `SA_N` chunk files it wrote into genomeDir. No other `remove_*` calls in src/.
+- Revisit: if clearing a stale `<prefix>_STARtmp/` is considered too risky, replace it by an error.
+
+### P4. Parameter tokenization (F10/F11/F25/F26, U06)
+- Choice: values are parsed with an emulation of C++ `istringstream`: ASCII-only whitespace (C `isspace`); string values honour per-token double quotes; scalars read only the first value (trailing tokens/comments ignored); vectors read to the end of the line; `""` yields one empty string. Numeric tokens are strict: the whole token must be a number (C++ silently reads 0 / the numeric prefix, U06) -> exit 102 "invalid value of parameter X". Unsigned values follow libc++/libstdc++: "-N" wraps modulo 2^width, overflow saturates at the max.
+- Log.out / `commandLineFull` (@PG CL) print values like C++ `printValues` (numbers re-printed, doubles as `%g`, strings quoted if they contain blanks, vector values each followed by three spaces).
+- Numeric vectors with a trailing `// comment` in a parameters file are rejected (C++ would append a 0 value).
+
+### P5. C++ `uint` parameters stored in narrower star-rs fields (F21)
+- Choice: parse with C++ u64 semantics, then saturate into the existing Rust field width (u32 fields: alignIntronMax, alignMatesGapMax, outFilterMismatchNmax, seed*, win*, sjdbOverhang, ...). No Parameters field types were changed. `readQualityScoreBase` (C++ uint32) saturates into u8 (only compared against quality characters <= 255, so equivalent); the solo `qs_base` is no longer overwritten from it (C++ sets QSbase=33 in ParametersSolo). `outSAMflagOR/AND` use C++ uint16 semantics (70000 -> 65535, like upstream). `outBAMsortingThreadN` (C++ int) rejects negative values.
+- Revisit: values between 2^32 and 2^64 behave as u32::MAX, which only matters for genomic spans > 4.29 Gb.
+
+### P6. Non-UTF-8 command-line arguments (F12)
+- Choice: fatal error 102 ("command-line argument is not valid UTF-8") instead of lossy conversion, because a lossy file name would fail later with a misleading "could not open" and a lossy RG line would silently change output.
+
+### P7. --genomeLoad without shared memory (F13)
+- star-rs has no shared memory. `Remove`: exit 105 with the upstream "Did not find the genome in memory" error (true for star-rs). `LoadAndExit`: load and check the genome, write Log.out (+ a WARNING that nothing is kept in RAM), exit 0 like upstream. `LoadAndKeep`/`LoadAndRemove`: run like NoSharedMemory with a Log.out warning (the Mac upstream binary also maps normally).
+
+### P8. Log.out / stdout / stderr (F14/F15)
+- Log.out is created right after the initial command-line scan (like C++); errors before that only go to stderr. On a later fatal error Log.out contains the parameter log (and the genome-loading log when available) followed by the exitWithError text; logs produced inside the main run before the error are not preserved (star-rs accumulates them in memory).
+- stdout gets only what C++ writes to logStdOut (plus the --outStd stream); logs are no longer echoed to stderr. stdout is written after the run (star-rs does not stream progress lines). A closed stdout pipe ends the process quietly with status 141 (C++ is killed by SIGPIPE, which shells report as 141).
+
+### P9. Two-pass pass 1 read input (F03)
+- `two_pass_run_pass1.rs::twopass_open_read_inputs` is a copy of the 2nd-pass read-input setup in `star.rs` (region owned by stream io). When io changes that block (F16 FIFOs/stdin, F17 shell readFilesCommand streaming), the merge should apply the same change to the copy, or better make both call one helper.
+
+### P10. F09 not done here
+- The `<0 -> i32::MAX` conversion of outSJfilter*/alignSJstitchMismatchNmax (Parameters.cpp:684-691) belongs to stream bam (F09). Only the 4-value length validation (U05) was added in parameters.rs, right before where that conversion would go.
+
+## Round 1 — merge stream
+
+### M1. --genomeLoad without shared memory (reconciled params vs core streams)
+star-rs has no System V shared memory. `Remove`: report upstream's own
+"Did not find the genome in memory" (exit 105) — exactly what upstream does
+when no genome is loaded, which is always the case here. `LoadAndExit`: load and
+check the genome, exit 0 with a WARNING that nothing is kept in RAM (keeps
+pipelines that pre-load genomes working; later LoadAndKeep runs load a private
+copy). `LoadAndKeep`/`LoadAndRemove`: private copy + warning. Revisit if real
+shared-memory support is added.

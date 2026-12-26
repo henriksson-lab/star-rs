@@ -66,6 +66,19 @@ some Rust-specific CLI/filesystem glue where that makes use more practical.
   and data provided through such commands is not re-detected or re-decompressed
   by star-rs.
 
+- Where upstream STAR has a memory-safety bug (out-of-bounds access, uninitialized
+  values, overflow), star-rs does the evidently intended thing or exits with a
+  clear error instead. A few deterministic upstream logic quirks are kept on
+  purpose so that alignments stay identical. See
+  [docs/UPSTREAM_BUGS.md](docs/UPSTREAM_BUGS.md) and
+  [docs/DECISIONS.md](docs/DECISIONS.md).
+- Not supported (they exit with a "not supported in star-rs" error): System V
+  shared-memory genomes, genome transformation (`--genomeTransformType`), the
+  SuperTranscriptome, `--genomeFastaFiles` at the mapping step, and WASP
+  re-mapping (`--waspOutputMode`).
+- `--features validateinput` turns on extra input checks in hot loops. Cheaper
+  checks are always on.
+
 ## Testing
 
 Run the full Rust test suite:
