@@ -4,6 +4,21 @@
 
 use crate::*;
 
+/// f64 formatted like C++ `ostream << double` with glibc on x86_64 for NaN:
+/// 0.0/0.0 is printed as "-nan" (Rust prints "NaN").
+struct CppF(f64);
+
+impl std::fmt::Display for CppF {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_nan() {
+            let w = f.width().unwrap_or(0);
+            write!(f, "{:>w$}", "-nan", w = w)
+        } else {
+            std::fmt::Display::fmt(&self.0, f)
+        }
+    }
+}
+
 #[doc = "Original class `Stats` at STAR/source/Stats.h:9."]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
@@ -192,16 +207,16 @@ pub fn stats_l73_stats_progressreport(
             } else {
                 0.0
             },
-            if stats.read_n > 0 {
+            CppF(if stats.read_n > 0 {
                 stats.mapped_bases as f64 / stats.mapped_reads_u as f64
             } else {
                 0.0
-            },
-            if stats.read_n > 0 {
+            }),
+            CppF(if stats.read_n > 0 {
                 stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0
             } else {
                 0.0
-            },
+            }),
             if stats.read_n > 0 {
                 stats.mapped_reads_m as f64 / read_n * 100.0
             } else {
@@ -387,7 +402,7 @@ pub fn stats_l99_stats_reportfinal(
         out,
         "{:>w1$}{:.2}%",
         "Mismatch rate per base, % |\t",
-        stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0,
+        CppF(stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0),
         w1 = w1
     )
     .unwrap();

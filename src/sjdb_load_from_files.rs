@@ -13,7 +13,10 @@ pub fn sjdbloadfromfiles_l6_sjdbloadfromfiles(
 
     if p.p_ge.sjdb_file_chr_start_end.first().map(|v| v.as_str()) != Some("-") {
         for file_name in &p.p_ge.sjdb_file_chr_start_end {
-            let contents = std::fs::read_to_string(file_name).map_err(|_| {
+            // Bytes, converted lossily: C++ accepts arbitrary bytes.
+            let contents = std::fs::read(file_name)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|_| {
                 format!(
                     "FATAL INPUT error, could not open input file pGe.sjdbFileChrStartEnd={}\n",
                     file_name

@@ -50,10 +50,11 @@ pub fn packedarray_h18_packedarray_index(
     let b = ii * packed.word_length;
     let byte = (b / 8) as usize;
     let shift = (b % 8) as u32;
-    let a1 = unsafe {
-        debug_assert!(byte + std::mem::size_of::<u64>() <= packed.char_array.len());
-        std::ptr::read_unaligned(packed.char_array.as_ptr().add(byte) as *const u64)
-    };
+    // Bounds-checked: a corrupt or mismatched index panics instead of reading
+    // out of bounds (one predictable compare per access).
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&packed.char_array[byte..byte + std::mem::size_of::<u64>()]);
+    let a1 = u64::from_ne_bytes(w);
     ((a1 >> shift) << packed.word_comp_length) >> packed.word_comp_length
 }
 

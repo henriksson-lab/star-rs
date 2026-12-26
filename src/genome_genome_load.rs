@@ -24,12 +24,19 @@ pub fn genome_genomeload_l18_genome_genomeload(
         timefunctions_l14_timemonthdaytime(raw_time)
     ));
 
-    if genome.p_ge.g_load == "Remove" {
-        result.removed_shared_memory = true;
-        result
-            .log_main
-            .push_str("DONE: removed the genome from shared memory\n");
-        return Ok(result);
+    if genome.p_ge.g_load == "Remove" || genome.p_ge.g_load == "LoadAndExit" {
+        // star-rs never places genomes in System V shared memory, so it can
+        // neither remove one nor leave one loaded for later jobs.
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: --genomeLoad {} is not supported in star-rs: genomes are never loaded into shared memory\nSOLUTION: use --genomeLoad NoSharedMemory (LoadAndKeep and LoadAndRemove are accepted and load a private copy)\n",
+            genome.p_ge.g_load
+        ));
+    }
+    if genome.p_ge.g_load == "LoadAndKeep" || genome.p_ge.g_load == "LoadAndRemove" {
+        result.log_main.push_str(&format!(
+            "WARNING: --genomeLoad {}: shared memory is not supported in star-rs, loading a private copy of the genome\n",
+            genome.p_ge.g_load
+        ));
     }
 
     genome.gstrand_bit = 0;
@@ -132,7 +139,8 @@ pub fn genome_genomeload_l18_genome_genomeload(
     }
 
     genome.chr_name.clear();
-    for line in chr_name_contents.lines() {
+    // C++ getline splits on '\n' only (a '\r' stays in the name).
+    for line in chr_name_contents.split('\n') {
         if line.is_empty() {
             break;
         }
@@ -149,6 +157,21 @@ pub fn genome_genomeload_l18_genome_genomeload(
         .take(genome.n_chr_real as usize + 1)
         .map(|w| w.parse::<u64>().unwrap_or(0))
         .collect();
+    // C++ pre-sizes these vectors and silently keeps zeros for missing values;
+    // star-rs refuses inconsistent chromosome files instead.
+    if genome.n_chr_real == 0
+        || genome.chr_length.len() != genome.n_chr_real as usize
+        || genome.chr_start.len() != genome.n_chr_real as usize + 1
+        || genome.chr_start.windows(2).any(|w| w[0] > w[1])
+    {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: inconsistent chromosome information in genome files {}/chrName.txt, chrLength.txt, chrStart.txt ({} names, {} lengths, {} starts)\nSOLUTION: re-generate the genome index\n",
+            genome.p_ge.g_dir,
+            genome.n_chr_real,
+            genome.chr_length.len(),
+            genome.chr_start.len()
+        ));
+    }
     result.log_main.push_str(&format!(
         "Number of real (reference) chromosomes= {}\n",
         genome.n_chr_real
@@ -173,7 +196,13 @@ pub fn genome_genomeload_l18_genome_genomeload(
 
     genome.p_ge.g_saindex_nbases = p1.p_ge.g_saindex_nbases;
     genome.p_ge.g_chr_bin_nbits = p1.p_ge.g_chr_bin_nbits;
-    genome.genome_chr_bin_nbases = 1_u32.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
+    genome.genome_chr_bin_nbases = 1_u64.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
+    if genome.genome_chr_bin_nbases == 0 {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: genomeChrBinNbits={} in {}/genomeParameters.txt is too large\nSOLUTION: re-generate genome from scratch with the latest version of STAR\n",
+            genome.p_ge.g_chr_bin_nbits, genome.p_ge.g_dir
+        ));
+    }
     genome.p_ge.g_sasparse_d = p1.p_ge.g_sasparse_d;
     p.p_ge.g_saindex_nbases = p1.p_ge.g_saindex_nbases;
     p.p_ge.g_chr_bin_nbits = p1.p_ge.g_chr_bin_nbits;
@@ -215,13 +244,33 @@ pub fn genome_genomeload_l18_genome_genomeload(
     result.log_main.push_str("Started loading the genome: \n");
     genome.n_genome = genome_contents.len() as u64;
     genome.n_sa_byte = sa_contents.len() as u64;
+    // C++ takes the sizes from genomeFileSizes (when present) and reads that
+    // many bytes; check the files against them once instead.
+    let fs = &genome.p_ge.g_file_sizes;
+    if fs.len() >= 2 && fs[0] > 0 && fs[1] > 0 && (fs[0] != genome.n_genome || fs[1] != genome.n_sa_byte)
+    {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: genome files Genome ({} bytes) and SA ({} bytes) in {} do not match genomeFileSizes {} {} in genomeParameters.txt\nSOLUTION: re-generate the genome index\n",
+            genome.n_genome, genome.n_sa_byte, genome.p_ge.g_dir, fs[0], fs[1]
+        ));
+    }
+    if genome.n_genome < genome.chr_start[genome.n_chr_real as usize] {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: genome file {}/Genome is shorter ({} bytes) than the chromosomes in chrStart.txt ({} bytes)\nSOLUTION: re-generate the genome index\n",
+            genome.p_ge.g_dir, genome.n_genome, genome.chr_start[genome.n_chr_real as usize]
+        ));
+    }
 
     if sa_index_contents.len() < 8 {
         return Err("EXITING because of FATAL ERROR: failed reading from genome file: SAindex\nSOLUTION: re-generate the genome index\n".to_string());
     }
     let mut first8 = [0u8; 8];
     first8.copy_from_slice(&sa_index_contents[..8]);
-    genome.p_ge.g_saindex_nbases = u64::from_ne_bytes(first8) as u32;
+    let sai_nbases = u64::from_ne_bytes(first8);
+    if sai_nbases >= 32 {
+        return Err("EXITING because of FATAL ERROR: failed reading from genome file: SAindex\nSOLUTION: re-generate the genome index\n".to_string());
+    }
+    genome.p_ge.g_saindex_nbases = sai_nbases as u32;
     p.p_ge.g_saindex_nbases = genome.p_ge.g_saindex_nbases;
     let index_n = genome.p_ge.g_saindex_nbases as usize + 1;
     let legacy_u32_saindex = if sa_index_contents.len() >= 8 + index_n * 8 {
@@ -265,6 +314,12 @@ pub fn genome_genomeload_l18_genome_genomeload(
             ((genome.n_genome as f64).log2().floor() as u32 + 1).max(32)
         };
     }
+    if genome.gstrand_bit + 3 > 64 {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: genome {} is too large (GstrandBit={})\nSOLUTION: re-generate the genome index\n",
+            genome.p_ge.g_dir, genome.gstrand_bit
+        ));
+    }
     genome.gstrand_mask = if genome.gstrand_bit >= 64 {
         u64::MAX
     } else {
@@ -282,6 +337,14 @@ pub fn genome_genomeload_l18_genome_genomeload(
     );
     genome.sa_packed.char_array = sa_contents;
     if genome.sa_packed.char_array.len() < genome.sa_packed.length_byte as usize {
+        // Only the last word can be partial: pad it (C++ reads into a
+        // buffer of lengthByte). A shorter file means a truncated SA.
+        if genome.sa_packed.char_array.len() + 8 < genome.sa_packed.length_byte as usize {
+            return Err(format!(
+                "EXITING because of FATAL ERROR: genome file {}/SA is truncated\nSOLUTION: re-generate the genome index\n",
+                genome.p_ge.g_dir
+            ));
+        }
         genome
             .sa_packed
             .char_array
@@ -297,6 +360,12 @@ pub fn genome_genomeload_l18_genome_genomeload(
         n_sai as u64,
     );
     genome.sai_packed.char_array = sa_index_contents.split_off(sai_bytes_start);
+    if genome.sai_packed.char_array.len() + 8 < genome.sai_packed.length_byte as usize {
+        return Err(format!(
+            "EXITING because of FATAL ERROR: genome file {}/SAindex is truncated\nSOLUTION: re-generate the genome index\n",
+            genome.p_ge.g_dir
+        ));
+    }
     if genome.sai_packed.char_array.len() < genome.sai_packed.length_byte as usize {
         genome
             .sai_packed
@@ -346,7 +415,11 @@ pub fn genome_genomeload_l18_genome_genomeload(
     }
 
     if genome.p_ge.g_fasta_files.first().is_some_and(|f| f != "-") {
-        genome_insertsequences_l9_genome_insertsequences(genome, p)?;
+        // C++ scans the FASTA files here (genomeScanFastaFiles(..., false)) to
+        // extend chrName/chrStart/chrLength, then insertSequences() inserts the
+        // sequences into G, SA and SAi. That path is not ported: fail instead
+        // of silently mapping without the extra sequences.
+        return Err("EXITING because of FATAL INPUT ERROR: --genomeFastaFiles at the mapping stage (inserting extra sequences on the fly) is not supported in star-rs\nSOLUTION: add the sequences to the genome at the genome generation step (--runMode genomeGenerate)\n".to_string());
     }
     genome_l209_genome_chrbinfill(genome);
     result
@@ -401,6 +474,15 @@ pub fn genome_genomeload_l18_genome_genomeload(
     p.win_bin_chr_nbits = genome.p_ge.g_chr_bin_nbits - p.win_bin_nbits;
     p.win_bin_n = (genome.n_genome / (1_u64 << p.win_bin_nbits)) as u32 + 1;
 
+    if genome.p_ge.g_type_string == "SuperTranscriptome" {
+        // C++ (gType==101) loads the superTranscriptome and the full genome
+        // (genomeOut) here. Not ported: fail instead of mapping without it.
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: genomeType SuperTranscriptome (genome {}) is not supported in star-rs\nSOLUTION: use a genome generated with --genomeType Full\n",
+            genome.p_ge.g_dir
+        ));
+    }
+
     genome.p_ge.transform.type_ = match p1.p_ge.transform.type_string.as_str() {
         "Haploid" => 1,
         "Diploid" => 2,
@@ -410,6 +492,14 @@ pub fn genome_genomeload_l18_genome_genomeload(
     if genome.p_ge.transform.out_yes && genome.p_ge.transform.type_ == 0 {
         return Err(format!(
             "EXITING because of FATAL INPUT ERROR: outTransformOutput is set, but the genome {} was generated without transformation\nSOLUTION: use the default--outTransformOutput None, or re-generate the genome with transformation options.\n",
+            genome.p_ge.g_dir
+        ));
+    }
+    if genome.p_ge.transform.out_yes {
+        // C++ loads the original genome (OriginalGenome/, transformGenomeBlocks.tsv)
+        // as genomeOut here and converts alignments back. Not ported.
+        return Err(format!(
+            "EXITING because of FATAL INPUT ERROR: --genomeTransformOutput (output in the original coordinates of the transformed genome {}) is not supported in star-rs\nSOLUTION: use the default --genomeTransformOutput None\n",
             genome.p_ge.g_dir
         ));
     }
@@ -472,11 +562,12 @@ pub fn genome_genomeload_l471_genome_loadsjdb(
         genome.sjdb_shift_right[ii] = words.next().and_then(|w| w.parse::<u8>().ok()).unwrap_or(0);
         genome.sjdb_strand[ii] = words.next().and_then(|w| w.parse::<u8>().ok()).unwrap_or(0);
 
-        genome.sj_dstart[ii] = genome.sjdb_start[ii] - genome.p_ge.sjdb_overhang as u64;
-        genome.sj_astart[ii] = genome.sjdb_end[ii] + 1;
+        // uint arithmetic in C++: wraps for junctions near the genome start.
+        genome.sj_dstart[ii] = genome.sjdb_start[ii].wrapping_sub(genome.p_ge.sjdb_overhang as u64);
+        genome.sj_astart[ii] = genome.sjdb_end[ii].wrapping_add(1);
         if genome.sjdb_motif[ii] == 0 {
-            genome.sj_dstart[ii] += genome.sjdb_shift_left[ii] as u64;
-            genome.sj_astart[ii] += genome.sjdb_shift_left[ii] as u64;
+            genome.sj_dstart[ii] = genome.sj_dstart[ii].wrapping_add(genome.sjdb_shift_left[ii] as u64);
+            genome.sj_astart[ii] = genome.sj_astart[ii].wrapping_add(genome.sjdb_shift_left[ii] as u64);
         }
     }
 
