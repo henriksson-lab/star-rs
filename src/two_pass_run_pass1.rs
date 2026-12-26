@@ -92,11 +92,16 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     // Pass-1 mapping (twoPassRunPass1.cpp:74-79): map up to twopass1readsN
     // reads with the pass-1 parameters; only the junctions are collected.
     let mapping_injected = pass1_chunks_in_given;
-    let mut transcriptome_pass1 = transcriptome_main.cloned().unwrap_or_default();
-    let mut thread_chunks = crate::thread_control::ThreadControl::default();
+    // C++ passes no transcriptome to the 1st pass; threads without their own
+    // copy use this one
+    let transcriptome_pass1 = transcriptome_main.cloned().unwrap_or_default();
     p1.i_read_all = 0;
-    let mut process_result =
-        Option::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::None;
+    let committer = std::sync::Arc::new(crate::map_threads_spawn::MapOutputCommitter::new(
+        crate::in_out_streams::OutputSinksHandle::default(),
+        std::mem::take(&mut stats_all),
+        raw_time_start,
+    ));
+    let mut mapped = false;
     result
         .log_main
         .push_str(&mapthreadsspawn_l6_mapthreadsspawn(
@@ -110,40 +115,29 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
                 // Same streaming read input as the 2nd pass (star.rs).
                 let (mut readers, _open_log) =
                     crate::parameters_open_reads_files::parameters_open_read_input_streams(&p1)?;
-                let process =
-                    readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
-                        &mut pass1_chunks[0],
-                        &mut p1,
-                        &mut thread_chunks,
-                        &mut stats_all,
-                        raw_time_start,
-                        &mut readers,
-                        |_ra| -1,
-                        Some((&*genome_main, &mut transcriptome_pass1)),
-                    )?;
-                let log_main = process.log_main.clone();
-                process_result = Some(process);
-                Ok(log_main)
+                let ctx = crate::map_threads_spawn::MapThreadsContext {
+                    p: &p1,
+                    genome: &*genome_main,
+                    transcriptome: &transcriptome_pass1,
+                    committer: &committer,
+                    time_current: raw_time_start,
+                    thread_tmp_files: false,
+                };
+                crate::map_threads_spawn::map_threads_process_chunks(
+                    &ctx,
+                    &mut pass1_chunks,
+                    Some(&mut readers),
+                    0,
+                )?;
+                mapped = true;
+                Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
             },
         )?);
     // Stats::progressReport lines of the 1st pass (ReadAlignChunk_mapChunk.cpp:126)
-    if let Some(process) = &process_result {
-        for map_chunk in &process.map_chunks {
-            if let Some(line) = &map_chunk.progress_report {
-                result.log_progress.push_str(line);
-            }
-        }
-    }
-    if process_result.is_some()
-        && let Some(chunk) = pass1_chunks.first()
-    {
-        stats_all.read_n += chunk.ra.stats_ra.read_n;
-        stats_all.read_bases += chunk.ra.stats_ra.read_bases;
-        stats_all.mapped_reads_u += chunk.ra.stats_ra.mapped_reads_u;
-        stats_all.mapped_reads_m += chunk.ra.stats_ra.mapped_reads_m;
-        stats_all.unmapped_mismatch += chunk.ra.stats_ra.unmapped_mismatch;
-        stats_all.unmapped_short += chunk.ra.stats_ra.unmapped_short;
-        stats_all.unmapped_other += chunk.ra.stats_ra.unmapped_other;
+    let st = committer.take_state();
+    stats_all = st.stats_all;
+    if mapped {
+        result.log_progress.push_str(&st.log_progress);
     }
     let output_sj = outputsj_l20_outputsj(&pass1_chunks, &mut p1, genome_main)?;
     result.log_main.push_str(&output_sj.log_main);

@@ -8,7 +8,7 @@ use crate::*;
 pub fn readalign_oneread_l8_readalign_oneread(
     read_align: &mut crate::read_align::ReadAlign,
     read_in_streams: &mut [&mut dyn std::io::BufRead],
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     map_gen: &crate::genome::Genome,
     transcriptome: &mut crate::transcriptome::Transcriptome,
     splice_graph: Option<&mut crate::splice_graph::SpliceGraph>,
@@ -140,7 +140,7 @@ pub fn readalign_oneread_l8_readalign_oneread(
 #[doc = "STAR direct API helper: map/output one read after caller has loaded ReadAlign scratch fields."]
 pub fn readalign_oneread_l8_readalign_oneread_loaded(
     read_align: &mut crate::read_align::ReadAlign,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     map_gen: &crate::genome::Genome,
     transcriptome: &mut crate::transcriptome::Transcriptome,
     mut splice_graph: Option<&mut crate::splice_graph::SpliceGraph>,

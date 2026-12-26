@@ -147,8 +147,9 @@ fn bamoutput_coordinate_constructor_rebins_and_flushes_records() {
 
     bamoutput_l168_bamoutput_coordflush(&mut out, &mut p).unwrap();
     assert_eq!(out.n_bins, 4);
-    assert_eq!(p.out_bam_sorting_bin_start, vec![0, 300, 500, 0]);
-    assert!(p.bam_sorting_log.contains("BAM sorting: 3 mapped reads"));
+    // bin starts / log are kept per output so mapping threads share &Parameters
+    assert_eq!(out.bin_start, vec![0, 300, 500, 0]);
+    assert!(out.log.contains("BAM sorting: 3 mapped reads"));
     assert_eq!(out.bin_total_n[0], 1);
     assert_eq!(out.bin_total_n[1], 1);
     assert_eq!(out.bin_total_n[2], 1);

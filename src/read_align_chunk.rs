@@ -31,6 +31,9 @@ pub struct ReadAlignChunk {
     pub chunk_out_filter_by_sjout_paths: Vec<String>,
     /// Output streams of the run (default: none, outputs stay in the results).
     pub out_sinks: crate::in_out_streams::OutputSinksHandle,
+    /// Set by the mapping driver while this chunk maps chunk `seq`: SAM and
+    /// unsorted/transcriptome BAM blocks go to the run's ordered committer.
+    pub out_order: Option<crate::map_threads_spawn::ChunkOrderHandle>,
     pub wasp_ra_present: bool,
     pub pe_merge_ra_present: bool,
     pub log_main: String,
@@ -45,6 +48,8 @@ pub struct ReadAlignChunkMapChunkResult {
     pub unmapped_fastx_outputs: Vec<String>,
     pub signal_records: Vec<SignalFromBamRecord>,
     pub quant_bam_output: Vec<u8>,
+    /// Unsorted BAM bytes held for the ordered committer (empty otherwise).
+    pub staged_bam_unsorted: Vec<u8>,
     pub paired_keep_input_order_tmp_name: Option<String>,
     pub paired_keep_input_order_final_name: Option<String>,
     pub progress_report: Option<String>,
@@ -212,6 +217,7 @@ pub fn readalignchunk_l5_readalignchunk_readalignchunk(
         chunk_out_filter_by_sjout_files,
         chunk_out_filter_by_sjout_paths,
         out_sinks: Default::default(),
+        out_order: None,
         wasp_ra_present: p.wasp_yes,
         pe_merge_ra_present: p.pe_overlap_nbases_min > 0,
         log_main,

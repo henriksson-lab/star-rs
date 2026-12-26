@@ -76,7 +76,8 @@ fn lock_shared<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Copy shared mapping-time state into a (per-chunk) `Parameters` clone.
+/// Copy shared mapping-time state into a `Parameters` value (the coordinate
+/// BAM sorting bins once they are determined).
 pub fn shared_map_state_apply(p: &mut crate::parameters_chimeric::Parameters) {
     let bins = lock_shared(&p.shared_map_state.0.bam_sorting_bin_start).clone();
     if let Some(bins) = bins {
@@ -86,28 +87,38 @@ pub fn shared_map_state_apply(p: &mut crate::parameters_chimeric::Parameters) {
 
 /// `coordBins` critical section (BAMoutput.cpp:122-146): if no thread has
 /// determined the bin starts yet, compute them with `compute` (which returns
-/// `None` when it has no data) and publish them; then copy the shared bin
-/// starts into `p`. Returns true if this call determined the bins.
+/// `None` when it has no data) and publish them. Returns the run-wide bin
+/// starts if they are determined (by this call or earlier).
+///
+/// Multi-threaded mapping: upstream lets the first thread (in time) whose
+/// buffer fills decide. star-rs makes the choice deterministic: before
+/// deciding, a thread with data waits until no other thread can still reach
+/// this point in an earlier chunk (input order), see
+/// [`crate::map_threads_spawn::chunk_turn_wait`]. With one thread this is the
+/// upstream behavior.
 pub fn shared_bam_sorting_bins_determine<F>(
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
+    has_data: bool,
     compute: F,
-) -> Result<bool, String>
+) -> Result<Option<Vec<u64>>, String>
 where
     F: FnOnce(&crate::parameters_chimeric::Parameters) -> Result<Option<Vec<u64>>, String>,
 {
     let handle = p.shared_map_state.clone();
+    {
+        let guard = lock_shared(&handle.0.bam_sorting_bin_start);
+        if guard.is_some() || !has_data {
+            return Ok(guard.clone());
+        }
+    }
+    crate::map_threads_spawn::chunk_turn_wait();
     let mut guard = lock_shared(&handle.0.bam_sorting_bin_start);
-    let mut determined = false;
     if guard.is_none() {
         if let Some(bins) = compute(p)? {
             *guard = Some(bins);
-            determined = true;
         }
     }
-    if let Some(bins) = guard.as_ref() {
-        p.out_bam_sorting_bin_start = bins.clone();
-    }
-    Ok(determined)
+    Ok(guard.clone())
 }
 
 fn out_chim_sam(
@@ -147,8 +158,7 @@ pub fn readalignchunk_mapchunk_l7_readalignchunk_mapchunk<F>(
 where
     F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
 {
-    let mut p_run = p.clone();
-    readalignchunk_mapchunk_mut(chunk, &mut p_run, stats_all, time_current, one_read, real_context)
+    readalignchunk_mapchunk_mut(chunk, p, stats_all, time_current, one_read, real_context)
 }
 
 /// mapChunk on the run's (shared) `Parameters`, like upstream's single `P`:
@@ -158,7 +168,7 @@ where
 /// whitelist for every chunk).
 pub fn readalignchunk_mapchunk_mut<F>(
     chunk: &mut crate::read_align_chunk::ReadAlignChunk,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
     one_read: F,
@@ -228,10 +238,9 @@ pub fn readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams<F>(
 where
     F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
 {
-    let mut p_run = p.clone();
     readalignchunk_mapchunk_with_read_streams_mut(
         chunk,
-        &mut p_run,
+        p,
         stats_all,
         time_current,
         one_read,
@@ -244,7 +253,7 @@ where
 /// the run's `Parameters` (see [`readalignchunk_mapchunk_mut`]).
 pub fn readalignchunk_mapchunk_with_read_streams_mut<F>(
     chunk: &mut crate::read_align_chunk::ReadAlignChunk,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
     one_read: F,
@@ -316,7 +325,7 @@ where
     F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
     N: FnMut(
         &mut crate::read_align::ReadAlign,
-        &mut crate::parameters_chimeric::Parameters,
+        &crate::parameters_chimeric::Parameters,
         &crate::genome::Genome,
         &mut crate::transcriptome::Transcriptome,
         &mut crate::read_align::ReadAlign,
@@ -328,10 +337,9 @@ where
         &mut String,
     ) -> Result<crate::quantifications::ReadAlignOneReadResult, String>,
 {
-    let mut p_run = p.clone();
     readalignchunk_mapchunk_with_next_read_mut(
         chunk,
-        &mut p_run,
+        p,
         stats_all,
         time_current,
         one_read,
@@ -343,7 +351,7 @@ where
 /// Core of mapChunk, on the run's `Parameters` (see [`readalignchunk_mapchunk_mut`]).
 pub fn readalignchunk_mapchunk_with_next_read_mut<F, N>(
     chunk: &mut crate::read_align_chunk::ReadAlignChunk,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
     mut one_read: F,
@@ -357,7 +365,7 @@ where
     F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
     N: FnMut(
         &mut crate::read_align::ReadAlign,
-        &mut crate::parameters_chimeric::Parameters,
+        &crate::parameters_chimeric::Parameters,
         &crate::genome::Genome,
         &mut crate::transcriptome::Transcriptome,
         &mut crate::read_align::ReadAlign,
@@ -371,7 +379,11 @@ where
 {
     stats_l4_stats_resetn(&mut chunk.ra.stats_ra);
 
-    let paired_keep_input_order = p.out_sam_order == "PairedKeepInputOrder" && p.run_thread_n > 1;
+    // With the ordered committer the SAM output is already in input chunk
+    // order, which is what the per-chunk files of PairedKeepInputOrder give.
+    let paired_keep_input_order = p.out_sam_order == "PairedKeepInputOrder"
+        && p.run_thread_n > 1
+        && chunk.out_order.is_none();
     let mut result = crate::read_align_chunk::ReadAlignChunkMapChunkResult::default();
     if paired_keep_input_order {
         chunk.chunk_out_bam_file_name = format!(
@@ -385,7 +397,6 @@ where
     let mut pe_merge_ra = crate::read_align::ReadAlign::default();
     let mut wasp_ra = crate::read_align::ReadAlign::default();
     let mut chunk_out_unmapped_reads_stream = vec![String::new(); p.read_nends as usize];
-    shared_map_state_apply(p);
     let sinks = chunk.out_sinks.clone();
     while read_status == 0 {
         chunk.ra.out_bam_bytes = 0;
@@ -398,7 +409,7 @@ where
             let mut out_sam_stream = String::new();
             let one_read_result = next_one_read(
                 &mut chunk.ra,
-                &mut *p,
+                p,
                 *map_gen,
                 &mut **transcriptome,
                 &mut pe_merge_ra,
@@ -424,7 +435,7 @@ where
                                     request.i_tr,
                                     request.chim_n,
                                     request.is_best_chim_align,
-                                    &*p,
+                                    p,
                                 );
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -432,7 +443,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &*p,
+                                        p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -465,7 +476,7 @@ where
                                 if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut *p,
+                                        p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -483,7 +494,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &*p,
+                                        p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -516,7 +527,7 @@ where
                                 if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut *p,
+                                        p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -540,7 +551,7 @@ where
                                     request.i_tr,
                                     request.chim_n,
                                     request.is_best_chim_align,
-                                    &*p,
+                                    p,
                                 );
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -548,7 +559,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &*p,
+                                        p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -581,7 +592,7 @@ where
                                 if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut *p,
+                                        p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -599,7 +610,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &*p,
+                                        p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -632,7 +643,7 @@ where
                                 if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut *p,
+                                        p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -654,7 +665,7 @@ where
                             .unwrap_or_default();
                         let bam = crate::read_align_align_bam::readalign_alignbam_with_annot(
                             &mut chunk.ra,
-                            &*p,
+                            p,
                             map_gen,
                             &request.transcript,
                             request.n_tr_out,
@@ -715,17 +726,14 @@ where
                             if to_coord && p.out_bam_coord {
                                 bamoutput_l77_bamoutput_coordonealign(
                                     &mut chunk.chunk_out_bam_coord,
-                                    &mut *p,
+                                    p,
                                     &bam.records[iline],
                                     bam_size,
                                     coord_key,
                                 )?;
                             }
-                            if p.out_wig_flags.yes
-                                && let Some(signal_record) = bam.signal_records[iline].clone()
-                            {
-                                result.signal_records.push(signal_record);
-                            }
+                            // wiggle output is computed from the sorted BAM after
+                            // mapping (STAR.cpp signalFromBAM), not collected here
                         }
                     }
                     if let Some(quant_transcriptome) = &output_alignments.quant_transcriptome {
@@ -735,7 +743,7 @@ where
                             // ReadAlign_outputAlignments.cpp:42-56).
                             let bam = crate::read_align_align_bam::readalign_alignbam_transcriptomic(
                                 &mut chunk.ra,
-                                &*p,
+                                p,
                                 map_gen,
                                 &request.transcript,
                                 request.n_align_t,
@@ -788,10 +796,18 @@ where
             } else if chunk.chunk_out_bam_total + p.limit_out_sam_one_read_bytes
                 > p.chunk_out_bam_size_bytes
                 || (read_status == -1 && chunk.no_reads_left)
+                // ordered output: every chunk hands its own SAM records over
+                || (read_status == -1 && chunk.out_order.is_some())
             {
                 let bytes = chunk.chunk_out_bam_total as usize;
                 let out = &chunk.chunk_out_bam[..bytes.min(chunk.chunk_out_bam.len())];
-                if paired_keep_input_order {
+                if let Some(order) = &chunk.out_order {
+                    order.write_or_stage(
+                        crate::map_threads_spawn::OrderedStream::Sam,
+                        out,
+                        &mut result.direct_sam_output,
+                    )?;
+                } else if paired_keep_input_order {
                     result.paired_keep_input_order_tmp.extend_from_slice(out);
                 } else if !sinks.write_sam(out)? {
                     result.direct_sam_output.extend_from_slice(out);
@@ -867,7 +883,14 @@ where
     }
     if let Some(out_bam_unsorted) = chunk.chunk_out_bam_unsorted.as_mut() {
         bamoutput_l70_bamoutput_unsortedflush(out_bam_unsorted);
-        if !out_bam_unsorted.bgzf_bam.is_empty()
+        if let Some(order) = &chunk.out_order {
+            order.write_or_stage(
+                crate::map_threads_spawn::OrderedStream::BamUnsorted,
+                &out_bam_unsorted.bgzf_bam,
+                &mut result.staged_bam_unsorted,
+            )?;
+            out_bam_unsorted.bgzf_bam.clear();
+        } else if !out_bam_unsorted.bgzf_bam.is_empty()
             && sinks.write_bam_unsorted(&out_bam_unsorted.bgzf_bam)?
         {
             out_bam_unsorted.bgzf_bam.clear();
@@ -875,7 +898,16 @@ where
     }
     if let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut() {
         bamoutput_l70_bamoutput_unsortedflush(out_bam_quant);
-        if !out_bam_quant.bgzf_bam.is_empty() && sinks.write_bam_quant(&out_bam_quant.bgzf_bam)? {
+        if let Some(order) = &chunk.out_order {
+            order.write_or_stage(
+                crate::map_threads_spawn::OrderedStream::BamQuant,
+                &out_bam_quant.bgzf_bam,
+                &mut result.quant_bam_output,
+            )?;
+            out_bam_quant.bgzf_bam.clear();
+        } else if !out_bam_quant.bgzf_bam.is_empty()
+            && sinks.write_bam_quant(&out_bam_quant.bgzf_bam)?
+        {
             out_bam_quant.bgzf_bam.clear();
         }
     }
@@ -915,12 +947,12 @@ where
         && p.out_filter_by_sjout_stage != 1
         && chunk.ra.i_read > 0
     {
-        bamoutput_l168_bamoutput_coordflush(&mut chunk.chunk_out_bam_coord, &mut *p)?;
+        bamoutput_l168_bamoutput_coordflush(&mut chunk.chunk_out_bam_coord, p)?;
     }
     // coordBins log lines (upstream writes them to Log.out directly).
     result
         .log_main
-        .push_str(&std::mem::take(&mut p.bam_sorting_log));
+        .push_str(&std::mem::take(&mut chunk.chunk_out_bam_coord.log));
     result.log_main.push_str(&std::mem::take(&mut chunk.ra.log_main));
     if p.out_reads_unmapped == "Fastx" {
         for (imate, unmapped) in chunk_out_unmapped_reads_stream.iter_mut().enumerate() {
@@ -930,7 +962,9 @@ where
         }
         result.unmapped_fastx_outputs = chunk_out_unmapped_reads_stream;
     }
-    if let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut() {
+    if chunk.out_order.is_none()
+        && let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut()
+    {
         // Hand over only what this chunk produced; the per-chunk outputs are
         // concatenated by the caller (empty when streamed).
         result.quant_bam_output = std::mem::take(&mut out_bam_quant.bgzf_bam);

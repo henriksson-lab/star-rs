@@ -194,94 +194,23 @@ pub fn star_l58_main_with_output(
         if !p.out_wig_flags.yes && p.bam_remove_duplicates_type == "-" {
             return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
-        let bam_err = |what: &str| -> String {
-            format!(
-                "EXITING because of fatal ERROR: {} --inputBAMfile {}\n",
-                what, bam_file_name
-            )
+        let bam_err = {
+            let bam_file_name = bam_file_name.clone();
+            move |what: &str| -> String {
+                format!(
+                    "EXITING because of fatal ERROR: {} --inputBAMfile {}\n",
+                    what, bam_file_name
+                )
+            }
         };
         // The BAM is streamed (decompressed block by block), never loaded
         // whole: memory is bounded by one dedup group (upstream: bgzf_read into
         // a limitBAMsortRAM buffer).
         let mut bam_in = crate::bam_functions::open_input_bam_stream(&bam_file_name)?;
-        // Read exactly buf.len() bytes; Ok(false) on a clean EOF before the
-        // first byte, Err(what) on a short read.
-        let read_bytes = |reader: &mut dyn std::io::Read,
-                          buf: &mut [u8],
-                          short: &str|
-         -> Result<bool, String> {
-            let mut got = 0usize;
-            while got < buf.len() {
-                match reader.read(&mut buf[got..]) {
-                    Ok(0) => break,
-                    Ok(n) => got += n,
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(err) => {
-                        let msg = err.to_string();
-                        return Err(if msg.starts_with("EXITING") {
-                            msg
-                        } else {
-                            bam_err("could not read BAM header from")
-                        });
-                    }
-                }
-            }
-            if got == 0 && !buf.is_empty() {
-                return Ok(false);
-            }
-            if got < buf.len() {
-                return Err(bam_err(short));
-            }
-            Ok(true)
-        };
-
-        let mut header_bytes = vec![0u8; 12];
-        if !read_bytes(&mut *bam_in, &mut header_bytes[..8], "could not read BAM header from")?
-            || &header_bytes[0..4] != b"BAM\x01"
-        {
-            return Err(bam_err("could not read BAM header from"));
-        }
-        let header_len_i32 = i32::from_ne_bytes(header_bytes[4..8].try_into().unwrap());
-        if header_len_i32 < 0 {
-            return Err(bam_err("malformed BAM header in"));
-        }
-        let header_len = header_len_i32 as usize;
-        header_bytes.resize(8 + header_len + 4, 0);
-        if !read_bytes(&mut *bam_in, &mut header_bytes[8..], "truncated BAM header in")? {
-            return Err(bam_err("truncated BAM header in"));
-        }
-        let ref_n = i32::from_ne_bytes(header_bytes[8 + header_len..].try_into().unwrap());
-        if ref_n < 0 {
-            return Err(bam_err("malformed BAM reference header in"));
-        }
-        let mut target_names = Vec::<String>::new();
-        let mut target_lens = Vec::<u32>::new();
-        for _ in 0..ref_n {
-            let mut len4 = [0u8; 4];
-            if !read_bytes(&mut *bam_in, &mut len4, "truncated BAM reference header in")? {
-                return Err(bam_err("truncated BAM reference header in"));
-            }
-            let name_len_i32 = i32::from_ne_bytes(len4);
-            if name_len_i32 <= 0 {
-                return Err(bam_err("malformed BAM reference header in"));
-            }
-            let name_len = name_len_i32 as usize;
-            let mut name_and_len = vec![0u8; name_len + 4];
-            if !read_bytes(&mut *bam_in, &mut name_and_len, "truncated BAM reference header in")? {
-                return Err(bam_err("truncated BAM reference header in"));
-            }
-            header_bytes.extend_from_slice(&len4);
-            header_bytes.extend_from_slice(&name_and_len);
-            let name_bytes = &name_and_len[..name_len];
-            let name_end = name_bytes
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(name_bytes.len());
-            target_names.push(String::from_utf8_lossy(&name_bytes[..name_end]).to_string());
-            target_lens.push(u32::from_ne_bytes(
-                name_and_len[name_len..].try_into().unwrap(),
-            ));
-        }
+        let header = crate::signal_from_bam::bam_read_header(&mut *bam_in, &bam_err)?;
+        let header_bytes = header.bytes;
+        let target_names = header.names;
+        let target_lens = header.lens;
 
         let dedup_mode = !p.out_wig_flags.yes;
         let processed_name = format!("{}Processed.out.bam", p.out_file_name_prefix);
@@ -332,142 +261,26 @@ pub fn star_l58_main_with_output(
             Ok(())
         };
 
-        let mut signal_records = Vec::<crate::parameters_chimeric::SignalFromBamRecord>::new();
         let mut record = Vec::<u8>::new();
-        loop {
-            let mut len4 = [0u8; 4];
-            if !read_bytes(&mut *bam_in, &mut len4, "truncated BAM record in")? {
-                break;
-            }
-            let block_len = i32::from_ne_bytes(len4);
-            if block_len < 32 {
-                return Err(bam_err("malformed BAM record in"));
-            }
-            let record_len = 4usize
-                .checked_add(block_len as usize)
-                .ok_or_else(|| bam_err("malformed BAM record in"))?;
-            record.clear();
-            record.extend_from_slice(&len4);
-            record.resize(record_len, 0);
-            if !read_bytes(&mut *bam_in, &mut record[4..], "truncated BAM record in")? {
-                return Err(bam_err("truncated BAM record in"));
-            }
-            let record = &record[..];
-            let mut bam1 = crate::bam_output::Bam1::default();
-            if bamfunctions_l30_bam_read1_fromarray(record, &mut bam1) < 0 {
-                return Err(bam_err("malformed BAM record in"));
-            }
-            let cigar_start = 4usize
-                .checked_add(32)
-                .and_then(|v| v.checked_add(bam1.core.l_qname as usize))
-                .ok_or_else(|| {
-                    bam_err("malformed BAM record in")
-                })?;
-            let cigar_bytes = (bam1.core.n_cigar as usize).checked_mul(4).ok_or_else(|| {
-                bam_err("malformed BAM record in")
-            })?;
-            let seq_start = cigar_start.checked_add(cigar_bytes).ok_or_else(|| {
-                bam_err("malformed BAM record in")
-            })?;
-            let seq_bytes = (bam1.core.l_qseq as usize).div_ceil(2);
-            let qual_start = seq_start.checked_add(seq_bytes).ok_or_else(|| {
-                bam_err("malformed BAM record in")
-            })?;
-            let aux_start = qual_start
-                .checked_add(bam1.core.l_qseq.max(0) as usize)
-                .ok_or_else(|| {
-                    bam_err("malformed BAM record in")
-                })?;
-            if aux_start > record.len() {
-                return Err(bam_err("malformed BAM record in"));
-            }
-            let mut cigar = Vec::<u32>::new();
-            for ic in 0..bam1.core.n_cigar as usize {
-                let start = cigar_start + ic * 4;
-                if start + 4 <= record.len() {
-                    cigar.push(u32::from_ne_bytes(
-                        record[start..start + 4].try_into().unwrap(),
-                    ));
+        if dedup_mode {
+            while crate::signal_from_bam::bam_read_record(&mut *bam_in, &mut record, &bam_err)? {
+                // same record checks as the wiggle path
+                crate::signal_from_bam::bam_record_signal_info(&record, &bam_err)?;
+                let record_len = record.len();
+                let words = record_len.div_ceil(4);
+                let mut record_words = vec![0u32; words];
+                for iw in 0..words {
+                    let start = iw * 4;
+                    let end = (start + 4).min(record_len);
+                    let mut word = [0u8; 4];
+                    word[..end - start].copy_from_slice(&record[start..end]);
+                    record_words[iw] = u32::from_ne_bytes(word);
                 }
+                dedup.push(record_words, record_len)?;
+                emit_ready(&mut dedup, &mut processed_out, &mut result.processed_bam_output)?;
             }
-            let mut nh = None;
-            let mut aux_pos = aux_start;
-            while aux_pos + 3 <= record.len() {
-                let tag0 = record[aux_pos];
-                let tag1 = record[aux_pos + 1];
-                let type_ = record[aux_pos + 2];
-                aux_pos += 3;
-                match type_ {
-                    b'c' | b'C' | b'A' => {
-                        if aux_pos + 1 > record.len() {
-                            break;
-                        }
-                        let value = record[aux_pos] as u32;
-                        if tag0 == b'N' && tag1 == b'H' {
-                            nh = Some(value);
-                        }
-                        aux_pos += 1;
-                    }
-                    b's' | b'S' => {
-                        if aux_pos + 2 > record.len() {
-                            break;
-                        }
-                        let value =
-                            u16::from_ne_bytes(record[aux_pos..aux_pos + 2].try_into().unwrap())
-                                as u32;
-                        if tag0 == b'N' && tag1 == b'H' {
-                            nh = Some(value);
-                        }
-                        aux_pos += 2;
-                    }
-                    b'i' | b'I' => {
-                        if aux_pos + 4 > record.len() {
-                            break;
-                        }
-                        let value =
-                            u32::from_ne_bytes(record[aux_pos..aux_pos + 4].try_into().unwrap());
-                        if tag0 == b'N' && tag1 == b'H' {
-                            nh = Some(value);
-                        }
-                        aux_pos += 4;
-                    }
-                    b'f' => {
-                        if aux_pos + 4 > record.len() {
-                            break;
-                        }
-                        aux_pos += 4;
-                    }
-                    b'Z' | b'H' => {
-                        while aux_pos < record.len() && record[aux_pos] != 0 {
-                            aux_pos += 1;
-                        }
-                        aux_pos += usize::from(aux_pos < record.len());
-                    }
-                    _ => break,
-                }
-            }
-            if !dedup_mode {
-                signal_records.push(crate::parameters_chimeric::SignalFromBamRecord {
-                    tid: bam1.core.tid,
-                    pos: bam1.core.pos.max(0) as u32,
-                    flag: bam1.core.flag as u16,
-                    cigar,
-                    nh,
-                });
-                continue;
-            }
-            let words = record_len.div_ceil(4);
-            let mut record_words = vec![0u32; words];
-            for iw in 0..words {
-                let start = iw * 4;
-                let end = (start + 4).min(record_len);
-                let mut word = [0u8; 4];
-                word[..end - start].copy_from_slice(&record[start..end]);
-                record_words[iw] = u32::from_ne_bytes(word);
-            }
-            dedup.push(record_words, record_len)?;
-            emit_ready(&mut dedup, &mut processed_out, &mut result.processed_bam_output)?;
         }
+        drop(bam_in);
 
         if p.out_wig_flags.yes {
             result.log_stdout.push_str(&format!(
@@ -478,12 +291,20 @@ pub fn star_l58_main_with_output(
                 "{} ..... reading from BAM, output wiggle\n",
                 timefunctions_l4_timemonthdaytime()
             ));
-            result.signal = Some(signalfrombam_l5_signalfrombam(
+            // signalFromBAM reads the BAM itself (twice with RPM normalization),
+            // streamed
+            let open_name = bam_file_name.clone();
+            let mut source = crate::signal_from_bam::BamStreamSignalSource {
+                open: move || crate::bam_functions::open_input_bam_stream(&open_name),
+                bam_err: Box::new(bam_err.clone()),
+            };
+            result.signal = Some(crate::signal_from_bam::signalfrombam_stream(
                 &format!("{}Signal", p.out_file_name_prefix),
                 &p,
                 &target_names,
                 &target_lens,
-                &signal_records,
+                &mut source,
+                output.files,
             )?);
             result.log_stdout.push_str(&format!(
                 "{} ..... done\n",
@@ -678,13 +499,39 @@ pub fn star_l58_main_with_output(
         chunks
     };
 
+    // Upstream computes the wiggle output from Aligned.sortedByCoord.out.bam;
+    // with --outStd BAM_SortedByCoordinate that BAM goes to stdout and
+    // upstream reads "-" (stdin) instead (upstream bug). Fail before mapping.
+    if p.out_wig_flags.yes && p.out_std == "BAM_SortedByCoordinate" && output.files {
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            "EXITING because of fatal PARAMETERS error: --outWigType requires the file Aligned.sortedByCoord.out.bam, which is not written with --outStd BAM_SortedByCoordinate\nSOLUTION: do not use --outStd BAM_SortedByCoordinate together with --outWigType\n".to_string(),
+        ));
+    }
+
     // Output streams (InOutStreams): opened before mapping and written while
     // mapping when the run writes files; otherwise outputs stay in memory.
     let (out_sinks, mut coord_out_stream) = star_open_output_sinks(&mut p, output)?;
     let bam_bins_on_disk = output.files && p.out_bam_coord && !map_chunks_injected;
+    // Thread 0 writes Chimeric.out.* / Unmapped.out.mate* straight to the
+    // outputs; threads 1.. append to their _STARtmp/*.thread<t> files, which
+    // are concatenated after mapping (upstream chunkFstreamCat). BySJout
+    // stage-1 reads go to the per-thread temp files for every thread.
+    let thread_sinks = if output.files {
+        crate::in_out_streams::OutputSinksHandle::new(crate::in_out_streams::OutputSinks {
+            by_sjout_tmp_files: true,
+            ..Default::default()
+        })
+    } else {
+        crate::in_out_streams::OutputSinksHandle::default()
+    };
     if !map_chunks_injected {
-        for chunk in ra_chunks.iter_mut() {
-            chunk.out_sinks = out_sinks.clone();
+        for (ithread, chunk) in ra_chunks.iter_mut().enumerate() {
+            chunk.out_sinks = if ithread == 0 {
+                out_sinks.clone()
+            } else {
+                thread_sinks.clone()
+            };
             if bam_bins_on_disk {
                 crate::bam_output::bamoutput_open_bin_files(
                     &mut chunk.chunk_out_bam_coord,
@@ -694,8 +541,16 @@ pub fn star_l58_main_with_output(
         }
     }
 
-    let mut collected_signal_records = Vec::<crate::parameters_chimeric::SignalFromBamRecord>::new();
-    let mut thread_chunks = crate::thread_control::ThreadControl::default();
+    // SAM / unsorted BAM / transcriptome BAM blocks, statistics and Log.out
+    // lines are emitted in input chunk order by the committer, for any
+    // --runThreadN (map_threads_spawn.rs).
+    let committer = std::sync::Arc::new(crate::map_threads_spawn::MapOutputCommitter::new(
+        out_sinks.clone(),
+        std::mem::take(&mut stats_all),
+        raw_time_map,
+    ));
+    let mut process_results = Vec::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::new();
+    let mut next_seq = 0u64;
 
     if p.run_restart_type != 1 {
         // Streaming read input (STAR: Parameters::openReadsFiles): files are
@@ -708,61 +563,46 @@ pub fn star_l58_main_with_output(
             result.log_main.push_str(&open_log);
             Some(streams)
         };
-        let mut process_chunks_result =
-            Option::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::None;
-        result
-            .log_main
-            .push_str(&mapthreadsspawn_l6_mapthreadsspawn(
-                p.run_thread_n,
-                &vec![0; p.run_thread_n.max(0) as usize],
-                &vec![0; p.run_thread_n.max(0) as usize],
-                || {
-                    if map_chunks_injected || ra_chunks.is_empty() {
-                        return Ok(String::new());
-                    }
-                    let Some(readers) = input_readers.as_mut() else {
-                        return Ok(String::new());
-                    };
-                    let process =
-                        readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
-                            &mut ra_chunks[0],
-                            &mut p,
-                            &mut thread_chunks,
-                            &mut stats_all,
-                            raw_time_map,
-                            readers,
-                            |_ra| -1,
-                            Some((&genome_main, &mut transcriptome_main)),
-                        )?;
-                    let log_main = process.log_main.clone();
-                    process_chunks_result = Some(process);
-                    Ok(log_main)
-                },
-            )?);
-        if let Some(mut process) = process_chunks_result {
-            if p.out_sam_bool {
-                // move (not copy) the SAM text: keeps one copy in memory
-                for map_chunk in &mut process.map_chunks {
-                    let sam = std::mem::take(&mut map_chunk.direct_sam_output);
-                    match String::from_utf8(sam) {
-                        Ok(text) if p.out_sam_contents.is_empty() => p.out_sam_contents = text,
-                        Ok(text) => p.out_sam_contents.push_str(&text),
-                        Err(e) => p
-                            .out_sam_contents
-                            .push_str(&String::from_utf8_lossy(e.as_bytes())),
-                    }
+        let mut reader_counters = None;
+        let phase_log = mapthreadsspawn_l6_mapthreadsspawn(
+            p.run_thread_n,
+            &vec![0; p.run_thread_n.max(0) as usize],
+            &vec![0; p.run_thread_n.max(0) as usize],
+            || {
+                if map_chunks_injected || ra_chunks.is_empty() {
+                    return Ok(String::new());
                 }
-            }
-            for map_chunk in &mut process.map_chunks {
-                collected_signal_records.append(&mut map_chunk.signal_records);
-                // ReadAlignChunk_mapChunk.cpp: progress report after each chunk
-                if let Some(line) = &map_chunk.progress_report {
-                    result.log_progress.push_str(line);
-                }
-            }
-            // (a2-12) mapChunk already added each chunk's stats to stats_all.
-            result.process_chunks.push(process);
+                let Some(readers) = input_readers.as_mut() else {
+                    return Ok(String::new());
+                };
+                let ctx = crate::map_threads_spawn::MapThreadsContext {
+                    p: &p,
+                    genome: &genome_main,
+                    transcriptome: &transcriptome_main,
+                    committer: &committer,
+                    time_current: raw_time_map,
+                    thread_tmp_files: output.files,
+                };
+                let outcome = crate::map_threads_spawn::map_threads_process_chunks(
+                    &ctx,
+                    &mut ra_chunks,
+                    Some(readers),
+                    0,
+                )?;
+                reader_counters = Some((outcome.i_read_all, outcome.read_files_index));
+                next_seq = outcome.next_seq;
+                process_results = outcome.per_thread;
+                Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
+            },
+        )?;
+        result.log_main.push_str(&phase_log);
+        if let Some((i_read_all, read_files_index)) = reader_counters {
+            p.i_read_all = i_read_all;
+            p.read_files_index = read_files_index;
         }
+        result
+            .log_progress
+            .push_str(&committer.with_state(|st| std::mem::take(&mut st.log_progress)));
     }
 
     if p.out_filter_by_sjout_stage == 1 {
@@ -781,45 +621,94 @@ pub fn star_l58_main_with_output(
                 )?;
             }
         }
+        let mut stage2_results = Vec::new();
+        let phase_log = mapthreadsspawn_l6_mapthreadsspawn(
+            p.run_thread_n,
+            &vec![0; p.run_thread_n.max(0) as usize],
+            &vec![0; p.run_thread_n.max(0) as usize],
+            || {
+                if map_chunks_injected || ra_chunks.is_empty() {
+                    return Ok(String::new());
+                }
+                let ctx = crate::map_threads_spawn::MapThreadsContext {
+                    p: &p,
+                    genome: &genome_main,
+                    transcriptome: &transcriptome_main,
+                    committer: &committer,
+                    time_current: raw_time_map,
+                    thread_tmp_files: output.files,
+                };
+                let outcome = crate::map_threads_spawn::map_threads_process_chunks(
+                    &ctx,
+                    &mut ra_chunks,
+                    None,
+                    next_seq,
+                )?;
+                stage2_results = outcome.per_thread;
+                Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
+            },
+        )?;
+        result.log_main.push_str(&phase_log);
         result
-            .log_main
-            .push_str(&mapthreadsspawn_l6_mapthreadsspawn(
-                p.run_thread_n,
-                &vec![0; p.run_thread_n.max(0) as usize],
-                &vec![0; p.run_thread_n.max(0) as usize],
-                || {
-                    if map_chunks_injected || ra_chunks.is_empty() {
-                        return Ok(String::new());
+            .log_progress
+            .push_str(&committer.with_state(|st| std::mem::take(&mut st.log_progress)));
+        // a thread's outputs of both stages belong together (per-thread files)
+        for (ithread, stage2) in stage2_results.into_iter().enumerate() {
+            match process_results.get_mut(ithread) {
+                Some(stage1) => {
+                    stage1.map_chunks.extend(stage2.map_chunks);
+                    stage1.flushed_bam_unsorted |= stage2.flushed_bam_unsorted;
+                    stage1.flushed_bam_coord |= stage2.flushed_bam_coord;
+                    stage1.flushed_bam_quant |= stage2.flushed_bam_quant;
+                    if stage2.chim_sam_cat_path.is_some() {
+                        stage1.chim_sam_cat_path = stage2.chim_sam_cat_path;
                     }
-                    let process = readalignchunk_processchunks_l11_readalignchunk_processchunks(
-                        &mut ra_chunks[0],
-                        &mut p,
-                        &mut thread_chunks,
-                        &mut stats_all,
-                        raw_time_map,
-                        &[],
-                        |_ra| -1,
-                        Some((&genome_main, &mut transcriptome_main)),
-                    )?;
-                    let mut process = process;
-                    let log_main = process.log_main.clone();
-                    if p.out_sam_bool {
-                        for map_chunk in &mut process.map_chunks {
-                            let sam = std::mem::take(&mut map_chunk.direct_sam_output);
-                            p.out_sam_contents.push_str(&String::from_utf8_lossy(&sam));
-                        }
+                    if stage2.chim_junction_cat_path.is_some() {
+                        stage1.chim_junction_cat_path = stage2.chim_junction_cat_path;
                     }
-                    for map_chunk in &mut process.map_chunks {
-                        collected_signal_records.append(&mut map_chunk.signal_records);
-                        if let Some(line) = &map_chunk.progress_report {
-                            result.log_progress.push_str(line);
-                        }
+                    if !stage2.unmapped_fastx_cat_paths.is_empty() {
+                        stage1.unmapped_fastx_cat_paths = stage2.unmapped_fastx_cat_paths;
                     }
-                    result.process_chunks.push(process);
-                    Ok(log_main)
-                },
-            )?);
+                }
+                None => process_results.push(stage2),
+            }
+        }
     }
+
+    // per-thread Chimeric.out.* / Unmapped.out.mate* files, in thread order
+    if output.files && !map_chunks_injected {
+        crate::map_threads_spawn::map_threads_cat_thread_files(&ra_chunks, &out_sinks)?;
+    }
+    {
+        let st = committer.take_state();
+        stats_all = st.stats_all;
+        result.log_main.push_str(&st.log_main);
+        result.log_progress.push_str(&st.log_progress);
+        // library in-memory mode: outputs that were not streamed
+        if !st.mem_sam.is_empty() {
+            match String::from_utf8(st.mem_sam) {
+                Ok(text) => p.out_sam_contents.push_str(&text),
+                Err(e) => p
+                    .out_sam_contents
+                    .push_str(&String::from_utf8_lossy(e.as_bytes())),
+            }
+        }
+        if !st.mem_bam_unsorted.is_empty()
+            && let Some(out_bam) = ra_chunks
+                .first_mut()
+                .and_then(|chunk| chunk.chunk_out_bam_unsorted.as_mut())
+        {
+            out_bam.bgzf_bam = st.mem_bam_unsorted;
+        }
+        if !st.mem_bam_quant.is_empty()
+            && let Some(map_chunk) = process_results
+                .first_mut()
+                .and_then(|process| process.map_chunks.first_mut())
+        {
+            map_chunk.quant_bam_output = st.mem_bam_quant;
+        }
+    }
+    result.process_chunks.append(&mut process_results);
 
     // STAR.cpp:221-232: close the unsorted and transcriptome BAM files
     out_sinks.finish_mapping_bams()?;
@@ -964,27 +853,24 @@ pub fn star_l58_main_with_output(
         result.solo_process_and_output = Some(solo_process);
     }
 
-    if p.quant_ge_count_yes && map_chunks_injected {
-        let mut summed_transcriptome = None;
-        if !ra_chunks.is_empty() {
-            let (first_chunk, rest_chunks) = ra_chunks.split_at_mut(1);
-            if let Some(first_chunk_tr) = first_chunk[0].chunk_tr.as_mut() {
-                for chunk in rest_chunks
-                    .iter()
-                    .take(p.run_thread_n.max(0).saturating_sub(1) as usize)
-                {
-                    if let Some(chunk_tr) = &chunk.chunk_tr {
-                        quantifications_l25_quantifications_addquants(
-                            &mut first_chunk_tr.quants,
-                            &chunk_tr.quants,
-                        );
-                    }
+    if p.quant_ge_count_yes {
+        // STAR.cpp:258-263: sum the per-thread gene counts (chunkTr quants)
+        let mut summed = None;
+        if let Some(first_tr) = ra_chunks.first().and_then(|chunk| chunk.chunk_tr.as_ref()) {
+            let mut quants = first_tr.quants.clone();
+            for chunk in ra_chunks
+                .iter()
+                .skip(1)
+                .take(p.run_thread_n.max(0).saturating_sub(1) as usize)
+            {
+                if let Some(chunk_tr) = &chunk.chunk_tr {
+                    quantifications_l25_quantifications_addquants(&mut quants, &chunk_tr.quants);
                 }
-                summed_transcriptome = Some(first_chunk_tr.clone());
             }
+            summed = Some(quants);
         }
-        if let Some(first_chunk_tr) = summed_transcriptome {
-            transcriptome_main = first_chunk_tr;
+        if let Some(quants) = summed {
+            transcriptome_main.quants = quants;
         }
     }
     if p.quant_ge_count_yes && output.files {
@@ -996,20 +882,9 @@ pub fn star_l58_main_with_output(
         )?;
     }
 
-    if p.run_thread_n > 1 && p.out_sam_order == "PairedKeepInputOrder" {
-        let mut chunk_cat = Vec::new();
-        let mut i_c = 0_u32;
-        readalignchunk_l151_readalignchunk_chunkfilescat(
-            &mut chunk_cat,
-            &format!("{}/Aligned.out.sam.chunk", p.out_file_tmp),
-            &mut i_c,
-        )
-        .map_err(|err| err.to_string())?;
-        if !out_sinks.write_sam(&chunk_cat)? {
-            p.out_sam_contents
-                .push_str(&String::from_utf8_lossy(&chunk_cat));
-        }
-    }
+    // PairedKeepInputOrder (runThreadN>1): the committer already wrote the SAM
+    // records in input chunk order, which is what upstream's per-chunk files
+    // (chunkFilesCat) produce.
 
     let chunk_bam_bin_files =
         if temp_files_by_bam_bin.is_empty() && p.out_bam_coord && !bam_bins_on_disk {
@@ -1077,17 +952,74 @@ pub fn star_l58_main_with_output(
             "{} ..... started wiggle output\n",
             timefunctions_l4_timemonthdaytime()
         ));
-        let signal = signalfrombam_l5_signalfrombam(
-            &format!("{}Signal", p.out_file_name_prefix),
-            &p,
-            &genome_main.chr_name_all,
-            &genome_main.chr_length_all,
-            if signal_records.is_empty() {
-                &collected_signal_records
-            } else {
-                signal_records
-            },
-        )?;
+        // STAR.cpp:275-282: signalFromBAM reads Aligned.sortedByCoord.out.bam
+        // (streamed; sorted order, so the result does not depend on how the
+        // reads were mapped)
+        let sig_name = format!("{}Signal", p.out_file_name_prefix);
+        let signal = if !signal_records.is_empty() {
+            signalfrombam_l5_signalfrombam(
+                &sig_name,
+                &p,
+                &genome_main.chr_name_all,
+                &genome_main.chr_length_all,
+                signal_records,
+            )?
+        } else if output.files && p.out_std != "BAM_SortedByCoordinate" {
+            let path = format!("{}Aligned.sortedByCoord.out.bam", p.out_file_name_prefix);
+            let bam_err = {
+                let path = path.clone();
+                move |what: &str| -> String {
+                    format!("EXITING because of fatal ERROR: {} {}\n", what, path)
+                }
+            };
+            let mut bam_in = crate::bam_functions::open_input_bam_stream(&path)?;
+            let header = crate::signal_from_bam::bam_read_header(&mut *bam_in, &bam_err)?;
+            drop(bam_in);
+            let mut source = crate::signal_from_bam::BamStreamSignalSource {
+                open: move || crate::bam_functions::open_input_bam_stream(&path),
+                bam_err: Box::new(bam_err),
+            };
+            crate::signal_from_bam::signalfrombam_stream(
+                &sig_name,
+                &p,
+                &header.names,
+                &header.lens,
+                &mut source,
+                true,
+            )?
+        } else {
+            // library in-memory mode: the uncompressed sorted BAM is in the result
+            let bam_err = |what: &str| -> String {
+                format!("EXITING because of fatal ERROR: {} the sorted BAM\n", what)
+            };
+            let sorted = result
+                .bam_sort
+                .as_ref()
+                .map(|sort| sort.output_bam.as_slice())
+                .unwrap_or(&[]);
+            let mut records = Vec::new();
+            let mut names = genome_main.chr_name_all.clone();
+            let mut lens = genome_main.chr_length_all.iter().map(|len| *len as u32).collect::<Vec<_>>();
+            if !sorted.is_empty() {
+                let mut reader: &[u8] = sorted;
+                let header = crate::signal_from_bam::bam_read_header(&mut reader, &bam_err)?;
+                names = header.names;
+                lens = header.lens;
+                let mut record = Vec::new();
+                while crate::signal_from_bam::bam_read_record(&mut reader, &mut record, &bam_err)? {
+                    records.push(crate::signal_from_bam::bam_record_signal_info(&record, &bam_err)?);
+                }
+            }
+            let mut source = records.as_slice();
+            crate::signal_from_bam::signalfrombam_stream(
+                &sig_name,
+                &p,
+                &names,
+                &lens,
+                &mut source,
+                output.files,
+            )?
+        };
         result.signal = Some(signal);
     }
 

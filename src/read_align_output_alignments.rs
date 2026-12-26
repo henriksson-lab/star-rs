@@ -7,7 +7,7 @@ use crate::*;
 #[doc = "Original `ReadAlign::outputAlignments` at STAR/source/ReadAlign_outputAlignments.cpp:5. Args: "]
 pub fn readalign_outputalignments_l5_readalign_outputalignments(
     read_align: &mut crate::read_align::ReadAlign,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     map_gen: &crate::genome::Genome,
     transcriptome: &mut crate::transcriptome::Transcriptome,
     solo_read: &mut crate::solo_read::SoloRead,

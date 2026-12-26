@@ -837,13 +837,14 @@ fn cli_align_reads_paired_keep_input_order_writes_chunk_file_output() {
     .unwrap();
 
     assert_eq!(aligned.exit_code, 0);
-    assert_eq!(aligned.process_chunks.len(), 1);
-    let map_chunk = &aligned.process_chunks[0].map_chunks[0];
-    let expected_chunk = format!("{}/Aligned.out.sam.chunk0", aligned.parameters.out_file_tmp);
-    assert_eq!(
-        map_chunk.paired_keep_input_order_final_name.as_deref(),
-        Some(expected_chunk.as_str())
-    );
+    // one result per mapping thread; the records are written in input chunk
+    // order by the ordered committer, so no per-chunk files are used (R3THR-D2)
+    assert_eq!(aligned.process_chunks.len(), 2);
+    for process in &aligned.process_chunks {
+        for map_chunk in &process.map_chunks {
+            assert_eq!(map_chunk.paired_keep_input_order_final_name, None);
+        }
+    }
     assert!(!dir
         .join("paired_order/_STARtmp/Aligned.out.sam.chunk0")
         .exists());
@@ -918,7 +919,9 @@ fn cli_align_reads_bysjout_runs_second_mapping_stage() {
     assert!(aligned
         .log_main
         .contains("Completed stage 1 mapping of outFilterBySJout mapping"));
-    assert_eq!(aligned.process_chunks.len(), 2);
+    // stage-2 results are merged into the thread's stage-1 result
+    assert_eq!(aligned.process_chunks.len(), 1);
+    assert!(aligned.process_chunks[0].map_chunks.len() >= 2);
     assert!(dir.join("bysjout/SJ.out.tab").exists());
 
     std::fs::remove_dir_all(dir).unwrap();
@@ -1047,56 +1050,6 @@ fn star_main_align_reads_sums_quant_gene_counts_from_chunks() {
     assert_eq!(gc.c_none, vec![32, 43, 54]);
     assert_eq!(gc.c_ambig, vec![65, 76, 87]);
     assert_eq!(gc.g_count, vec![vec![11, 13], vec![15, 17], vec![19, 21]]);
-}
-
-#[test]
-fn star_main_align_reads_concatenates_paired_keep_input_order_chunks() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "star_rs_star_main_chunk_cat_test_{}_{}",
-        std::process::id(),
-        unique
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Aligned.out.sam.chunk0"), "first\n").unwrap();
-    std::fs::write(dir.join("Aligned.out.sam.chunk1"), "second\n").unwrap();
-    let p = Parameters {
-        run_mode_in: vec!["alignReads".to_string()],
-        run_thread_n: 2,
-        out_sam_bool: true,
-        out_sam_order: "PairedKeepInputOrder".to_string(),
-        out_file_tmp: dir.to_string_lossy().to_string(),
-        out_sam_contents: "@HD\n".to_string(),
-        out_tmp_keep: "All".to_string(),
-        ..Default::default()
-    };
-
-    let result = star_l58_main(
-        &[
-            "STAR".to_string(),
-            "--runMode".to_string(),
-            "alignReads".to_string(),
-        ],
-        p,
-        b"",
-        Some(Genome::default()),
-        Some(Transcriptome::default()),
-        None,
-        Some(vec![ReadAlignChunk::default(), ReadAlignChunk::default()]),
-        &BTreeSet::new(),
-        &[],
-        &[],
-    )
-    .unwrap();
-
-    assert_eq!(result.parameters.out_sam_contents, "@HD\nfirst\nsecond\n");
-    assert!(!dir.join("Aligned.out.sam.chunk0").exists());
-    assert!(!dir.join("Aligned.out.sam.chunk1").exists());
-
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -28,6 +28,13 @@ pub struct BAMoutput {
     /// `<bam_dir>/<iBin>.BySJout`) like upstream, instead of `bin_streams` /
     /// `by_sjout_stream` in memory. Set by [`bamoutput_open_bin_files`].
     pub bin_files: bool,
+    /// Genomic start loci of the sorting bins as known to this output
+    /// (C++ `P.outBAMsortingBinStart`): initialised from the parameters and
+    /// set from the run-wide shared value by coordBins. Kept per output
+    /// (per thread) so that mapping threads can share `&Parameters`.
+    pub bin_start: Vec<u64>,
+    /// coordBins log lines not yet written to Log.out (drained by mapChunk).
+    pub log: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,6 +97,8 @@ pub fn bamoutput_l9_bamoutput_bamoutput(
         bgzf_bam: Vec::new(),
         bam_dir,
         bin_files: false,
+        bin_start: p.out_bam_sorting_bin_start.clone(),
+        log: String::new(),
     }
 }
 
@@ -261,7 +270,7 @@ pub fn bamoutput_l70_bamoutput_unsortedflush(
 #[doc = "Original `BAMoutput::coordOneAlign` at STAR/source/BAMoutput.cpp:77. Args: bamIn: char, bamSize: uint, iRead: uint"]
 pub fn bamoutput_l77_bamoutput_coordonealign(
     bam_output: &mut crate::bam_output::BAMoutput,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     bam_in: &[u8],
     bam_size: u64,
     i_read: u64,
@@ -291,7 +300,7 @@ pub fn bamoutput_l77_bamoutput_coordonealign(
         } else if bam_output.n_bins > 1 {
             let i_bin_i = servicefuns_l239_binarysearch1a(
                 align_g,
-                &p.out_bam_sorting_bin_start,
+                &bam_output.bin_start,
                 bam_output.n_bins as i32 - 1,
             );
             if i_bin_i < 0 {
@@ -362,7 +371,7 @@ pub fn bamoutput_l77_bamoutput_coordonealign(
 #[doc = "Original `BAMoutput::coordBins` at STAR/source/BAMoutput.cpp:118. Args: "]
 pub fn bamoutput_l118_bamoutput_coordbins(
     bam_output: &mut crate::bam_output::BAMoutput,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
 ) -> Result<(), String> {
     bam_output.n_bins = p.out_bam_coord_nbins;
 
@@ -372,8 +381,9 @@ pub fn bamoutput_l118_bamoutput_coordbins(
     let n_bins = bam_output.n_bins as usize;
     let bin_total_n0 = bam_output.bin_total_n[0];
     let bin_buffer0 = &bam_output.bin_buffers[0];
+    let bin_start_in = &bam_output.bin_start;
     let mut log = String::new();
-    crate::read_align_chunk_map_chunk::shared_bam_sorting_bins_determine(p, |p| {
+    let bins = crate::read_align_chunk_map_chunk::shared_bam_sorting_bins_determine(p, bin_total_n0 > 0, |_p| {
         if bin_total_n0 == 0 {
             // STAR-DEVIATION: upstream reads the uninitialized startPos[0] here
             // and sets every bin start to garbage. With no mapped reads there
@@ -412,7 +422,7 @@ pub fn bamoutput_l118_bamoutput_coordbins(
         log.push_str(&format!("BAM sorting: {} mapped reads\n", bin_total_n0));
         log.push_str("BAM sorting bins genomic start loci:\n");
 
-        let mut bins = p.out_bam_sorting_bin_start.clone();
+        let mut bins = bin_start_in.clone();
         if bins.len() < n_bins {
             bins.resize(n_bins, 0);
         }
@@ -428,7 +438,10 @@ pub fn bamoutput_l118_bamoutput_coordbins(
         }
         Ok(Some(bins))
     })?;
-    p.bam_sorting_log.push_str(&log);
+    if let Some(bins) = bins {
+        bam_output.bin_start = bins;
+    }
+    bam_output.log.push_str(&log);
 
     let bin_total_n_old = bam_output.bin_total_n[0];
     let bin_start_old = bam_output.bin_buffers[0].clone();
@@ -475,7 +488,7 @@ pub fn bamoutput_l118_bamoutput_coordbins(
 #[doc = "Original `BAMoutput::coordFlush` at STAR/source/BAMoutput.cpp:168. Args: "]
 pub fn bamoutput_l168_bamoutput_coordflush(
     bam_output: &mut crate::bam_output::BAMoutput,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
 ) -> Result<(), String> {
     if bam_output.n_bins == 1 {
         bamoutput_l118_bamoutput_coordbins(bam_output, p)?;

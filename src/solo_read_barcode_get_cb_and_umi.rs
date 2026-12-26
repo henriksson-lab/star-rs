@@ -203,7 +203,7 @@ fn solo_sam_attr_value<'a>(read_name_extra_t: &'a str, pos_start: usize) -> Opti
 #[doc = "Original `SoloReadBarcode::getCBandUMI` at STAR/source/SoloReadBarcode_getCBandUMI.cpp:147. Args: readSeq: char, readQual: char, readLen: uint64, readNameExtraIn: string, readFilesIndex: uint32, readName: char"]
 pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
     solo_read_barcode: &mut crate::solo_read_barcode::SoloReadBarcode,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     read_seq: &[String],
     read_qual: &[String],
     read_len: &[u64],
@@ -378,7 +378,23 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
             solo_read_barcode.cb_seq = solo_read_barcode.b_strings[0].clone();
             solo_read_barcode.umi_seq = solo_read_barcode.b_strings[1].clone();
             // shared between all mapping chunks (C++ strMap under strMtx)
-            let cb1 = p.p_solo.shared.cb_string_index(&solo_read_barcode.cb_seq);
+            let known = p
+                .p_solo
+                .shared
+                .lock()
+                .cb_type_str_map
+                .get(&solo_read_barcode.cb_seq)
+                .copied();
+            let cb1 = match known {
+                Some(cb1) => cb1,
+                None => {
+                    // a new string gets the next index: with several mapping threads, wait
+                    // until every read before this one (input order) was processed, so the
+                    // indices are first-seen order as with one thread (deterministic)
+                    crate::map_threads_spawn::chunk_turn_wait();
+                    p.p_solo.shared.cb_string_index(&solo_read_barcode.cb_seq)
+                }
+            };
             solo_read_barcode.cb_match_ind.push(cb1 as u64);
             solo_read_barcode.cb_match_string = cb1.to_string();
             solo_read_barcode.cb_match = 0;
@@ -450,8 +466,18 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
         solo_read_barcode.umi_seq = umi_seq;
         solo_read_barcode.umi_qual = umi_qual;
 
-        if p.p_solo.umi_l == 0 {
-            // C++ sets the global pSolo.umiL from the first processed read; all chunks share it.
+        // C++ sets the global pSolo.umiL from the first processed read; all chunks and threads
+        // share it (SoloSharedState). The per-thread value is cached in the barcode object.
+        let mut umi_l_run = p.p_solo.umi_l;
+        if umi_l_run == 0 {
+            umi_l_run = solo_read_barcode.umi_l;
+        }
+        if umi_l_run == 0 {
+            umi_l_run = p.p_solo.shared.lock().umi_l;
+        }
+        if umi_l_run == 0 {
+            // multi-threaded mapping: the first read in input order defines it (deterministic)
+            crate::map_threads_spawn::chunk_turn_wait();
             let umi_l = p
                 .p_solo
                 .shared
@@ -463,13 +489,12 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
                     umi_l
                 ));
             }
-            p.p_solo.umi_l = umi_l;
-            p.p_solo.umi_mask_low = parameterssolo_umi_mask_low(umi_l);
+            umi_l_run = umi_l;
         }
-        if solo_read_barcode.umi_l != p.p_solo.umi_l {
+        if solo_read_barcode.umi_l != umi_l_run {
             // C++ builds the homopolymer UMIs from umiL=0 for complex barcodes (only poly-A is
             // filtered); build them with the actual UMI length.
-            soloreadbarcode_set_umi_l(solo_read_barcode, p.p_solo.umi_l);
+            soloreadbarcode_set_umi_l(solo_read_barcode, umi_l_run);
         }
 
         let mut cb_match_good = true;
@@ -618,7 +643,7 @@ fn soloreadbarcode_extract_simple_cb_umi(
 #[allow(clippy::too_many_arguments)]
 pub fn soloreadbarcode_current_for_chimeric_output(
     real: Option<&crate::solo_read_barcode::SoloReadBarcode>,
-    p: &mut crate::parameters_chimeric::Parameters,
+    p: &crate::parameters_chimeric::Parameters,
     read_seq: &[String],
     read_qual: &[String],
     read_len: &[u64],

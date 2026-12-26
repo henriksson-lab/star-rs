@@ -6385,7 +6385,9 @@ fn solo_read_barcode_get_cb_and_umi_handles_simple_sam_and_complex_modes() {
     )
     .unwrap();
     assert_eq!(complex_bar.umi_seq, "TA");
-    assert_eq!(complex_p.p_solo.umi_l, 2);
+    // the run-wide umiL is kept in the barcode (and the solo shared state):
+    // Parameters is shared read-only by the mapping threads
+    assert_eq!(complex_bar.umi_l, 2);
     assert_eq!(complex_bar.cb_seq, "ACGT");
     assert_eq!(complex_bar.cb_qual, "HHHH");
     assert_eq!(complex_bar.cb_match, 0);
