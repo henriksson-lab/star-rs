@@ -187,6 +187,9 @@ pub fn genome_genomegenerate_l98_genome_genomegenerate(
         == Some("-")
         && genome.p_ge.sjdb_gtf_file == "-"
     {
+        if genome.p_ge.sjdb_overhang_input_level > 0 && genome.sjdb_overhang > 0 {
+            return Err("EXITING because of FATAL INPUT PARAMETER ERROR: when generating genome without annotations (--sjdbFileChrStartEnd or --sjdbGTFfile options)\ndo not specify >0 --sjdbOverhang\nSOLUTION: re-run genome generation without --sjdbOverhang option\n".to_string());
+        }
         genome.sjdb_overhang = 0;
         genome.sjdb_length = 0;
     }

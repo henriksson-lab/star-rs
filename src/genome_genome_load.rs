@@ -211,8 +211,9 @@ pub fn genome_genomeload_l18_genome_genomeload(
         genome.p_ge.g_file_sizes = p1.p_ge.g_file_sizes.clone();
         p.p_ge.g_file_sizes = p1.p_ge.g_file_sizes.clone();
     }
-    let sjdb_overhang_is_default = sjdb_info_contents.is_some() && genome.p_ge.sjdb_overhang == 100;
-    if (genome.p_ge.sjdb_overhang == 0 || sjdb_overhang_is_default) && p1.p_ge.sjdb_overhang > 0 {
+    // Genome_genomeLoad.cpp:113: "not defined by the user" is inputLevel==0.
+    let sjdb_overhang_user = p.p_ge.sjdb_overhang_input_level > 0;
+    if !sjdb_overhang_user && p1.p_ge.sjdb_overhang > 0 {
         genome.p_ge.sjdb_overhang = p1.p_ge.sjdb_overhang;
         p.p_ge.sjdb_overhang = p1.p_ge.sjdb_overhang;
         result.log_main.push_str(&format!(
@@ -220,7 +221,7 @@ pub fn genome_genomeload_l18_genome_genomeload(
             genome.p_ge.sjdb_overhang
         ));
     } else if sjdb_info_contents.is_some()
-        && genome.p_ge.sjdb_overhang > 0
+        && sjdb_overhang_user
         && genome.p_ge.sjdb_overhang != p1.p_ge.sjdb_overhang
     {
         return Err(format!(

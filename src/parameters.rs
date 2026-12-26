@@ -1355,6 +1355,12 @@ pub fn parameters_l310_parameters_inputparameters(
         .log_main
         .push_str("Finished loading and checking parameters\n");
 
+    p.p_ge.sjdb_overhang_input_level = state
+        .par_array
+        .iter()
+        .find(|par| par.name_string == "sjdbOverhang")
+        .map_or(0, |par| par.input_level);
+
     Ok(state)
 }
 
