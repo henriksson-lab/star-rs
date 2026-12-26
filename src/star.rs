@@ -702,6 +702,17 @@ pub fn star_l58_main(
     } else {
         crate::cli::load_genome_from_parameters(&mut p)?
     };
+    if p.var_yes {
+        // genomeMain.Var = new Variation(P, chrStart, chrNameIndex, P.var.yes)
+        let (var, log_main, log_stdout) = crate::variation::variation_load_from_parameters(
+            &p,
+            &genome_main.chr_start,
+            &genome_main.chr_name_index,
+        )?;
+        genome_main.var = var;
+        result.log_main.push_str(&log_main);
+        result.log_stdout.push_str(&log_stdout);
+    }
 
     let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_main, "", "", "", ".")?;
     result.log_stdout.push_str(&solo_cell_filter.log_stdout);

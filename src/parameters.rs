@@ -730,6 +730,7 @@ fn parameters_inputparameters_body(
             "chimNonchimScoreDropMin" => p.p_ch.nonchim_score_drop_min = parse_u64(value)?,
             "varVCFfile" => {
                 p.var_yes = value != "-";
+                p.var_vcf_file = value.to_string();
             }
             "quantMode" => quant_mode = words(value),
             "quantTranscriptomeBAMcompression" => {
@@ -1065,6 +1066,9 @@ fn parameters_inputparameters_body(
             p.out_sam_mapq_unique
         ));
     }
+
+    // variation and WASP (Parameters.cpp:854-887)
+    crate::variation::variation_wasp_parameters(p)?;
 
     p.out_sam_filter_keep_only_added_references = false;
     p.out_sam_filter_keep_all_added_references = false;

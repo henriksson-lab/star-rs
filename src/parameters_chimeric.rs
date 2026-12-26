@@ -137,6 +137,10 @@ pub struct Parameters {
     pub read_name_separator_char: Vec<char>,
     pub out_qs_conversion_add: i32,
     pub var_yes: bool,
+    /// --varVCFfile (P.var.vcfFile)
+    pub var_vcf_file: String,
+    /// P.var.heteroOnly (set by --waspOutputMode SAMtag)
+    pub var_hetero_only: bool,
     pub wasp_yes: bool,
     pub quant_ge_count_yes: bool,
     pub quant_gene_yes: bool,
