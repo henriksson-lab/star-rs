@@ -87,7 +87,7 @@ where
         let output_sj_ran = p.run_restart_type != 1 && p.out_sj;
         if !output_sj_ran && sj_start_gap_rows.is_empty() {
             return Err(format!(
-                "ERROR_OUT: exiting because of *INPUT FILE* error: could not open input file {}SJ.start_gap.tsv\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: re-run STAR\n",
+                "SoloFeature_processRecords.cpp:30:processRecords: exiting because of *INPUT FILE* error: could not open input file {}SJ.start_gap.tsv\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: re-run STAR\n",
                 p.out_file_tmp
             ));
         }
@@ -224,6 +224,7 @@ where
     crate::solo_common::solo_write_file(
         &format!("{}Features.stats", solo_feature.output_prefix),
         soloreadfeature_l56_soloreadfeature_statsout(read_feat_sum).as_bytes(),
+        "SoloFeature_processRecords.cpp:64:processRecords",
     )?;
 
     result.log_main.push_str(&format!(
@@ -271,7 +272,11 @@ where
         ra_chunks,
     );
     for (path, contents) in &stats_output.files {
-        crate::solo_common::solo_write_file(path, contents.as_bytes())?;
+        crate::solo_common::solo_write_file(
+            path,
+            contents.as_bytes(),
+            crate::solo_common::solo_output_error_id(path),
+        )?;
     }
 
     solofeature_l29_solofeature_clearlarge(solo_feature);

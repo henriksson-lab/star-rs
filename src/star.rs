@@ -1005,7 +1005,11 @@ pub fn star_l58_main(
                 // a5-1: C++ writes transcriptEndDistanceDistribution.txt, matrix.mtx and
                 // features.tsv, and prints the EM iterations to cout
                 for (path, contents) in &quant.files {
-                    crate::solo_common::solo_write_file(path, contents.as_bytes())?;
+                    crate::solo_common::solo_write_file(
+                        path,
+                        contents.as_bytes(),
+                        crate::solo_common::solo_output_error_id(path),
+                    )?;
                 }
                 if !quant.stdout.is_empty() {
                     use std::io::Write as _;

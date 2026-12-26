@@ -115,8 +115,14 @@ impl SoloRecordStream {
                     self.writer = Some(std::io::BufWriter::with_capacity(1 << 16, file));
                 }
                 Err(err) => {
+                    let _ = err;
                     self.error = Some(format!(
-                        "ERROR_OUT: exiting because of *OUTPUT FILE* error: could not create input/output file {path}\nSolution: check that the path exists and you have write permission for this file\n{err}\n"
+                        "{}: exiting because of *OUTPUT FILE* error: could not create input/output file {path}\nSolution: check that the path exists and you have write permission for this file\n",
+                        if path.contains("_redistr_") {
+                            "SoloFeature_redistributeReadsByCB.cpp:48:redistributeReadsByCB"
+                        } else {
+                            "SoloReadFeature.cpp:22:SoloReadFeature"
+                        }
                     ));
                     return;
                 }
@@ -173,7 +179,7 @@ impl SoloRecordStream {
             (Some(path), true) => {
                 let file = std::fs::File::open(path).map_err(|err| {
                     format!(
-                        "ERROR_OUT: exiting because of *INPUT FILE* error: could not open input file {path}\n{err}\n"
+                        "EXITING because of fatal INPUT FILE error: could not open STARsolo temporary file {path}: {err}\n"
                     )
                 })?;
                 Box::new(std::io::BufReader::with_capacity(1 << 16, file))
@@ -271,8 +277,9 @@ pub struct SoloOutFile {
 }
 
 impl SoloOutFile {
-    pub fn create(path: &str) -> Result<Self, String> {
-        let file = crate::stream_funs::streamfuns_l91_ofstropen(path, "ERROR_OUT")?;
+    /// `error_id`: the C++ ERROR_OUT location (file:line:function) of the ofstrOpen call.
+    pub fn create(path: &str, error_id: &str) -> Result<Self, String> {
+        let file = crate::stream_funs::streamfuns_l91_ofstropen(path, error_id)?;
         Ok(Self {
             writer: std::io::BufWriter::with_capacity(1 << 16, file),
             path: path.to_string(),
@@ -308,8 +315,8 @@ impl SoloOutFile {
 }
 
 /// Write a whole STARsolo output file.
-pub fn solo_write_file(path: &str, contents: &[u8]) -> Result<(), String> {
-    let mut out = SoloOutFile::create(path)?;
+pub fn solo_write_file(path: &str, contents: &[u8], error_id: &str) -> Result<(), String> {
+    let mut out = SoloOutFile::create(path, error_id)?;
     out.write_bytes(contents)?;
     out.close()
 }
@@ -367,5 +374,23 @@ impl PartialEq<&str> for SoloRecordStream {
 impl PartialEq<String> for SoloRecordStream {
     fn eq(&self, other: &String) -> bool {
         *self == *other.as_str()
+    }
+}
+
+/// C++ ERROR_OUT location of the ofstrOpen call that writes the STARsolo statistics / Transcript3p
+/// file `path` (for error messages).
+pub fn solo_output_error_id(path: &str) -> &'static str {
+    if path.ends_with("Summary.csv") {
+        "SoloFeature_statsOutput.cpp:8:statsOutput"
+    } else if path.ends_with("UMIperCellSorted.txt") {
+        "SoloFeature_statsOutput.cpp:75:statsOutput"
+    } else if path.ends_with("CellReads.stats") {
+        "SoloFeature_statsOutput.cpp:89:statsOutput"
+    } else if path.ends_with("transcriptEndDistanceDistribution.txt") {
+        "SoloFeature_quantTranscript.cpp:73:quantTranscript"
+    } else if path.ends_with("/features.tsv") && path.contains("Transcript3p") {
+        "SoloFeature_quantTranscript.cpp:320:quantTranscript"
+    } else {
+        "SoloFeature_quantTranscript.cpp:301:quantTranscript"
     }
 }

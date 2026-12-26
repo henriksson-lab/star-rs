@@ -38,10 +38,10 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
         | SOLO_FEATURE_GENE_FULL_EXON_OVER_INTRON
         | SOLO_FEATURE_VELOCYTO
         | SOLO_FEATURE_VELOCYTO_SIMPLE => {
-            let mut gene_str = crate::solo_common::SoloOutFile::create(&format!(
-                "{}{}",
-                output_prefix_mat, p_solo.out_file_names[1]
-            ))?;
+            let mut gene_str = crate::solo_common::SoloOutFile::create(
+                &format!("{}{}", output_prefix_mat, p_solo.out_file_names[1]),
+                "SoloFeature_outputResults.cpp:34:outputResults",
+            )?;
             for ii in 0..trans.n_ge as usize {
                 let ge_id = trans.ge_id.get(ii).map(String::as_str).unwrap_or("");
                 let ge_name = trans.ge_name.get(ii).map(String::as_str).unwrap_or("");
@@ -77,10 +77,10 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
         _ => {}
     }
 
-    let mut cb_str = crate::solo_common::SoloOutFile::create(&format!(
-        "{}{}",
-        output_prefix_mat, p_solo.out_file_names[2]
-    ))?;
+    let mut cb_str = crate::solo_common::SoloOutFile::create(
+        &format!("{}{}", output_prefix_mat, p_solo.out_file_names[2]),
+        "SoloFeature_outputResults.cpp:66:outputResults",
+    )?;
     let mut n_cell_gene_entries = 0u64;
     if cell_filter_yes {
         for icb in 0..solo_feature.n_cb as usize {
@@ -125,7 +125,10 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
             format!("{}{}", output_prefix_mat, p_solo.out_file_names[3])
         };
 
-        let mut count_matrix_stream = crate::solo_common::SoloOutFile::create(&matrix_file_name)?;
+        let mut count_matrix_stream = crate::solo_common::SoloOutFile::create(
+            &matrix_file_name,
+            "SoloFeature_outputResults.cpp:104:outputResults",
+        )?;
         count_matrix_stream.write_str("%%MatrixMarket matrix coordinate integer general\n%\n")?;
         count_matrix_stream.write_fmt_args(format_args!(
             "{} {} {}\n",
@@ -260,7 +263,10 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
 
                 // C++ assembles the entries in an ostringstream (the header needs their count)
                 let mut count_matrix_stream =
-                    crate::solo_common::SoloOutFile::create(&matrix_file_name)?;
+                    crate::solo_common::SoloOutFile::create(
+                        &matrix_file_name,
+                        "SoloFeature_outputResults.cpp:229:outputResults",
+                    )?;
                 count_matrix_stream.write_str("%%MatrixMarket matrix coordinate real general\n%\n")?;
                 count_matrix_stream.write_fmt_args(format_args!(
                     "{} {} {}\n",

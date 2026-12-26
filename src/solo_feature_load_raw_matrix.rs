@@ -107,7 +107,7 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
     let matrix_file_name = format!("{}{}", input_prefix, p_solo.out_file_names[3]);
     let matrix = streamfuns_l124_ifstropen(
         &matrix_file_name,
-        "ERROR_OUT",
+        "SoloFeature_loadRawMatrix.cpp:23:loadRawMatrix",
         &format!("SOLUTION: check path and permission for the matrix file{matrix_file_name}"),
     )?;
     let barcodes_file_name = format!("{}{}", input_prefix, p_solo.out_file_names[2]);
@@ -118,7 +118,7 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         let barcodes_open = || {
             streamfuns_l124_ifstropen(
                 &barcodes_file_name,
-                "ERROR_OUT",
+                "SoloFeature_loadRawMatrix.cpp:126:loadRawMatrix",
                 "SOLUTION: check the path and permissions of the barcodes file",
             )
             .map(std::io::BufReader::new)
@@ -137,7 +137,7 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
     let features_in_name = format!("{}{}", input_prefix, p_solo.out_file_names[1]);
     let mut infeat = streamfuns_l124_ifstropen(
         &features_in_name,
-        "ERROR_OUT",
+        "SoloFeature_loadRawMatrix.cpp:133:loadRawMatrix",
         "SOLUTION: check the path and permissions of the features file",
     )?;
     let run_dir_perm = if p.run_dir_perm == 0 { 0o700 } else { p.run_dir_perm };
@@ -150,7 +150,10 @@ pub fn solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         "{}{}",
         solo_feature.output_prefix_filtered, p_solo.out_file_names[1]
     );
-    let mut outfeat = crate::solo_common::SoloOutFile::create(&features_out_name)?;
+    let mut outfeat = crate::solo_common::SoloOutFile::create(
+        &features_out_name,
+        "SoloFeature_loadRawMatrix.cpp:135:loadRawMatrix",
+    )?;
     std::io::copy(&mut infeat, outfeat.writer()).map_err(|err| {
         format!(
             "EXITING because of fatal OUTPUT FILE error: could not copy {features_in_name} to {features_out_name}: {err}\n"

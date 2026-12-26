@@ -172,6 +172,7 @@ where
                     .unwrap_or_default()
             ),
             soloreadbarcode_l44_soloreadbarcode_statsout(read_bar_sum).as_bytes(),
+            "Solo.cpp:62:processAndOutput",
         )?;
 
         if solo.p_solo.cb_match_wl.mm1_multi_pc {
