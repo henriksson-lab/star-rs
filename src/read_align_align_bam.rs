@@ -666,6 +666,13 @@ pub fn readalign_alignbam_l47_readalign_alignbam(
                 .get(mate as usize)
                 .map(String::as_str)
                 .unwrap_or("");
+            // each SAM attribute "XX:T:v" encodes to at most len+1 BAM bytes;
+            // grow the buffer so that arbitrarily long input attributes fit
+            // (STAR's fixed 10000-byte stack buffer overflows here).
+            let need = attr_n + 2 * extra.len() + 16;
+            if attr_out_array.len() < need {
+                attr_out_array.resize(need, 0);
+            }
             attr_n += bamfunctions_l147_bamattrarraywritesamtags(
                 extra,
                 &mut attr_out_array[attr_n..],

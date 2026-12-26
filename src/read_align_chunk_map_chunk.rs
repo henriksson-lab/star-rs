@@ -35,27 +35,18 @@ where
         )?;
     }
 
-    let chunk_inputs: Vec<&[u8]> = chunk
-        .chunk_in
-        .iter()
-        .map(|input| {
-            let ptr = input.as_ptr();
-            let len = input.len();
-            // SAFETY: the cursors below only read from chunk_in while mapChunk
-            // mutates disjoint output/alignment fields. The existing STAR chunk
-            // input buffers are not resized or written after this point.
-            unsafe { std::slice::from_raw_parts(ptr, len) }
-        })
-        .collect();
+    // Move the input buffers out of `chunk` while it is mutably borrowed by the
+    // mapping code (no aliasing, no unsafe), and put them back afterwards.
+    let chunk_inputs = std::mem::take(&mut chunk.chunk_in);
     let mut real_read_inputs: Vec<std::io::Cursor<&[u8]>> = chunk_inputs
         .iter()
-        .map(|input| std::io::Cursor::new(*input))
+        .map(|input| std::io::Cursor::new(input.as_slice()))
         .collect();
     let mut read_streams: Vec<&mut dyn std::io::BufRead> = real_read_inputs
         .iter_mut()
         .map(|input| input as &mut dyn std::io::BufRead)
         .collect();
-    readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams(
+    let result = readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams(
         chunk,
         p,
         stats_all,
@@ -63,7 +54,11 @@ where
         one_read,
         real_context,
         &mut read_streams,
-    )
+    );
+    drop(read_streams);
+    drop(real_read_inputs);
+    chunk.chunk_in = chunk_inputs;
+    result
 }
 
 #[doc = "STAR direct API helper: map a chunk using caller-supplied FASTQ-like read streams instead of chunk_in buffers."]
@@ -571,18 +566,23 @@ where
         }
 
         if p.out_filter_by_sjout_stage == 1 {
-            if chunk.chunk_out_sj1.n > chunk.chunk_out_sj.n_store {
+            // STAR tests chunkOutSJ1->N against chunkOutSJ->Nstore and grows
+            // chunkOutSJ, so chunkOutSJ1 (fixed at limitOutSJcollapsed) can
+            // overflow its array (upstream bug). Here sj1 is tested against and
+            // grown by its own capacity; the collapsed result is the same.
+            if chunk.chunk_out_sj1.n > chunk.chunk_out_sj1.n_store {
                 return Err("EXITING because of fatal error: buffer size for SJ output is too small\nSolution: increase input parameter --limitOutSJoneRead\n".to_string());
-            } else if chunk.chunk_out_sj1.n + p.limit_out_sj_one_read > chunk.chunk_out_sj.n_store
+            } else if chunk.chunk_out_sj1.n + p.limit_out_sj_one_read > chunk.chunk_out_sj1.n_store
                 || (read_status == -1 && chunk.no_reads_left)
             {
                 outsj_l36_outsj_collapsesj(&mut chunk.chunk_out_sj1)?;
-                if chunk.chunk_out_sj1.n + 2 * p.limit_out_sj_one_read > chunk.chunk_out_sj.n_store
+                if chunk.chunk_out_sj1.n + 2 * p.limit_out_sj_one_read
+                    > chunk.chunk_out_sj1.n_store
                 {
-                    outsj_l62_outsj_datasizeincrease(&mut chunk.chunk_out_sj);
+                    outsj_l62_outsj_datasizeincrease(&mut chunk.chunk_out_sj1);
                     result.log_main.push_str(&format!(
                         "Increased the size of chunkOutSJ to {}\n",
-                        chunk.chunk_out_sj.n_store
+                        chunk.chunk_out_sj1.n_store
                     ));
                 }
             }
