@@ -92,7 +92,13 @@ pub fn soloreadfeature_record_l20_soloreadfeature_record(
     }
 
     let mut re_fe = crate::solo_read_feature_record::ReadSoloFeatures {
-        align_out: align_out.to_vec(),
+        // only SmartSeq reads alignOut (its "UMI" is the alignment start/end); avoid cloning
+        // every alignment of every read otherwise (S25)
+        align_out: if solo_bar.solo_type == SOLO_TYPE_SMART_SEQ {
+            align_out.to_vec()
+        } else {
+            Vec::new()
+        },
         ..Default::default()
     };
 
@@ -264,9 +270,11 @@ pub fn soloreadfeature_record_l206_outputreadcb(
     read_annot: &crate::read_annotations::ReadAnnotations,
     read_flag: &crate::solo_common::SoloReadFlagClass,
 ) -> u32 {
-    if solo_bar.solo_type == 4 && feature_type != -1 {
-        solo_bar.umi_b =
-            transcript_l53_transcript_chrstartlengthextended(&re_fe.align_out[re_fe.ind_annot_tr]);
+    if solo_bar.solo_type == SOLO_TYPE_SMART_SEQ
+        && feature_type != -1
+        && let Some(tr) = re_fe.align_out.get(re_fe.ind_annot_tr)
+    {
+        solo_bar.umi_b = transcript_l53_transcript_chrstartlengthextended(tr);
     }
 
     let mut nout = 1_u32;

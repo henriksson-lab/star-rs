@@ -718,3 +718,10 @@ fn multimapper_matrices_with_two_dedup_types() {
         format!("{MTX_HEADER}4 3 4\n1 1 3\n2 1 2\n1 2 1\n2 3 2\n")
     );
 }
+
+#[test]
+fn malformed_cell_filter_number_is_fatal() {
+    // S27: "TopCells abc" used to become 0 silently
+    let err = run_solo("badfilter", &["--soloCellFilter", "TopCells", "abc"]).unwrap_err();
+    assert!(err.contains("invalid numerical parameter \"abc\""), "{err}");
+}

@@ -93,7 +93,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     if norm1 != 0.0 {
         for ff in &mut tr_dist_fun {
             *ff /= norm1;
-            dist_file.push_str(&format!("{}\n", *ff));
+            dist_file.push_str(&format!("{}\n", solo_format_double(*ff)));
         }
     }
     result.files.insert(
@@ -334,7 +334,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     for (cluster, ctpm) in &cluster_expression {
         for (itr, value) in ctpm.iter().enumerate() {
             if *value > 0.0 {
-                matrix.push_str(&format!("{} {} {}\n", itr + 1, cluster, value));
+                matrix.push_str(&format!("{} {} {}\n", itr + 1, cluster, solo_format_double(*value)));
             }
         }
     }

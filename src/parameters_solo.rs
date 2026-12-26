@@ -896,9 +896,9 @@ pub fn parameterssolo_l533_parameterssolo_cellfiltering(
         log_main.push_str(&pars1);
         log_main.push('\n');
         let pars: Vec<&str> = pars1.split_whitespace().collect();
-        p_solo.cell_filter.knee.n_expected_cells = pars[0].parse().unwrap_or(0.0);
-        p_solo.cell_filter.knee.max_percentile = pars[1].parse().unwrap_or(0.0);
-        p_solo.cell_filter.knee.max_min_ratio = pars[2].parse().unwrap_or(0.0);
+        p_solo.cell_filter.knee.n_expected_cells = solo_cell_filter_number(pars[0], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.knee.max_percentile = solo_cell_filter_number(pars[1], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.knee.max_min_ratio = solo_cell_filter_number(pars[2], &p_solo.cell_filter.type_[0])?;
     } else if p_solo.cell_filter.type_[0] == "EmptyDrops_CR" {
         if p_solo.cell_filter.type_.len() == 1 {
             log_main
@@ -913,21 +913,21 @@ pub fn parameterssolo_l533_parameterssolo_cellfiltering(
         log_main.push_str(&pars1);
         log_main.push('\n');
         let pars: Vec<&str> = pars1.split_whitespace().collect();
-        p_solo.cell_filter.knee.n_expected_cells = pars[0].parse().unwrap_or(0.0);
-        p_solo.cell_filter.knee.max_percentile = pars[1].parse().unwrap_or(0.0);
-        p_solo.cell_filter.knee.max_min_ratio = pars[2].parse().unwrap_or(0.0);
-        p_solo.cell_filter.ed_cr.ind_min = pars[3].parse().unwrap_or(0);
-        p_solo.cell_filter.ed_cr.ind_max = pars[4].parse().unwrap_or(0);
-        p_solo.cell_filter.ed_cr.umi_min = pars[5].parse().unwrap_or(0);
-        p_solo.cell_filter.ed_cr.umi_min_frac_median = pars[6].parse().unwrap_or(0.0);
-        p_solo.cell_filter.ed_cr.cand_max_n = pars[7].parse().unwrap_or(0);
-        p_solo.cell_filter.ed_cr.fdr = pars[8].parse().unwrap_or(0.0);
-        p_solo.cell_filter.ed_cr.sim_n = pars[9].parse().unwrap_or(0);
+        p_solo.cell_filter.knee.n_expected_cells = solo_cell_filter_number(pars[0], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.knee.max_percentile = solo_cell_filter_number(pars[1], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.knee.max_min_ratio = solo_cell_filter_number(pars[2], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.ind_min = solo_cell_filter_number(pars[3], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.ind_max = solo_cell_filter_number(pars[4], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.umi_min = solo_cell_filter_number(pars[5], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.umi_min_frac_median = solo_cell_filter_number(pars[6], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.cand_max_n = solo_cell_filter_number(pars[7], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.fdr = solo_cell_filter_number(pars[8], &p_solo.cell_filter.type_[0])?;
+        p_solo.cell_filter.ed_cr.sim_n = solo_cell_filter_number(pars[9], &p_solo.cell_filter.type_[0])?;
     } else if p_solo.cell_filter.type_[0] == "TopCells" {
         if p_solo.cell_filter.type_.len() < 2 {
             return Err("EXITING because of fatal PARAMETERS error: number of cells not specified for --soloCellFilterType TopCells\nSOLUTION: --soloCellFilterType TopCells <NumberOfCells>\n".to_string());
         }
-        p_solo.cell_filter.top_cells = p_solo.cell_filter.type_[1].parse().unwrap_or(0);
+        p_solo.cell_filter.top_cells = solo_cell_filter_number(&p_solo.cell_filter.type_[1], "TopCells")?;
     } else if p_solo.cell_filter.type_[0] == "None" {
     } else {
         return Err(format!(
@@ -1123,4 +1123,14 @@ pub fn parameterssolo_l675_parameterssolo_init_cbmatchwl(
     }
 
     Ok(())
+}
+
+/// Numerical --soloCellFilter parameter; C++ (`stoi` / stream extraction) fails on malformed
+/// values, star-rs reports a fatal error instead of using 0 (S27).
+fn solo_cell_filter_number<T: std::str::FromStr>(value: &str, filter_type: &str) -> Result<T, String> {
+    value.parse().map_err(|_| {
+        format!(
+            "EXITING because of fatal PARAMETERS error: invalid numerical parameter \"{value}\" for --soloCellFilter {filter_type}\nSOLUTION: use numerical values for the --soloCellFilter parameters\n"
+        )
+    })
 }
