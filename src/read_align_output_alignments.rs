@@ -226,6 +226,7 @@ pub fn readalign_outputalignments_l5_readalign_outputalignments(
     }
 
     result.unmap_type = read_align.unmap_type;
+    result.read_annot = read_annot;
     Ok(result)
 }
 

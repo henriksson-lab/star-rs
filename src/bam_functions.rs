@@ -285,3 +285,107 @@ pub fn bamfunctions_l147_bamattrarraywritesamtags(
 
     Ok(nattr as i32)
 }
+
+// ---------------------------------------------------------------------------
+// Growable attribute writers. Same byte layout as the fixed-buffer writers
+// above (and as STAR's bamAttrArrayWrite*), but append to a Vec so that large
+// attribute sets (e.g. tags kept from SAM input) cannot overflow a buffer.
+
+#[doc = "Original `bamAttrArrayWriteInt` template at STAR/source/BAMfunctions.h:44. Picks the smallest BAM integer type (c/C/s/S/i/I) for the value, like samtools."]
+pub fn bam_attr_push_int(out: &mut Vec<u8>, x: i64, tag_name: &[u8]) -> Result<(), String> {
+    out.push(tag_name[0]);
+    out.push(tag_name[1]);
+    if x < 0 {
+        if x >= -127 {
+            out.push(b'c');
+            out.push(x as i8 as u8);
+        } else if x >= -32767 {
+            out.push(b's');
+            out.extend_from_slice(&(x as i16).to_le_bytes());
+        } else if x >= -2147483647 {
+            out.push(b'i');
+            out.extend_from_slice(&(x as i32).to_le_bytes());
+        } else {
+            // STAR-DEVIATION: upstream's range check sits after an early
+            // `return` in the macro (dead code) and truncates silently; we
+            // raise the error upstream evidently intended.
+            return Err(format!(
+                "EXITING because of FATAL BUG: integer out of range for BAM conversion: {}\nSOLUTION: contact Alex Dobin at dobin@cshl.edu\n",
+                x
+            ));
+        }
+    } else if x <= 255 {
+        out.push(b'C');
+        out.push(x as u8);
+    } else if x <= 65535 {
+        out.push(b'S');
+        out.extend_from_slice(&(x as u16).to_le_bytes());
+    } else if x <= 4294967295 {
+        out.push(b'I');
+        out.extend_from_slice(&(x as u32).to_le_bytes());
+    } else {
+        return Err(format!(
+            "EXITING because of FATAL BUG: integer out of range for BAM conversion: {}\nSOLUTION: contact Alex Dobin at dobin@cshl.edu\n",
+            x
+        ));
+    }
+    Ok(())
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(int32)` (BAMfunctions.cpp:106): always type 'i'."]
+pub fn bam_attr_push_i32(out: &mut Vec<u8>, x: i32, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'i']);
+    out.extend_from_slice(&x.to_le_bytes());
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(float)` (BAMfunctions.cpp:112)."]
+pub fn bam_attr_push_f32(out: &mut Vec<u8>, x: f32, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'f']);
+    out.extend_from_slice(&x.to_le_bytes());
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(char)` (BAMfunctions.cpp:118)."]
+pub fn bam_attr_push_char(out: &mut Vec<u8>, x: u8, tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'A', x]);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(string)` (BAMfunctions.cpp:124)."]
+pub fn bam_attr_push_str(out: &mut Vec<u8>, x: &[u8], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'Z']);
+    out.extend_from_slice(x);
+    out.push(0);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(vector<char>)` (BAMfunctions.cpp:130)."]
+pub fn bam_attr_push_bc(out: &mut Vec<u8>, x: &[u8], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'B', b'c']);
+    out.extend_from_slice(&(x.len() as i32).to_le_bytes());
+    out.extend_from_slice(x);
+}
+
+#[doc = "Growable version of `bamAttrArrayWrite(vector<int32>)` (BAMfunctions.cpp:138)."]
+pub fn bam_attr_push_bi(out: &mut Vec<u8>, x: &[i32], tag_name: &[u8]) {
+    out.extend_from_slice(&[tag_name[0], tag_name[1], b'B', b'i']);
+    out.extend_from_slice(&(x.len() as i32).to_le_bytes());
+    for v in x {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+#[doc = "Growable version of `bamAttrArrayWriteSAMtags` (BAMfunctions.cpp:147)."]
+pub fn bam_attr_push_sam_tags(
+    out: &mut Vec<u8>,
+    attr_str: &str,
+    sam_attr_keep_all: bool,
+    sam_attr_keep: &[u16],
+) -> Result<(), String> {
+    let mut tmp = vec![0u8; attr_str.len() * 2 + 16];
+    let n = bamfunctions_l147_bamattrarraywritesamtags(
+        attr_str,
+        &mut tmp,
+        sam_attr_keep_all,
+        sam_attr_keep,
+    )?;
+    out.extend_from_slice(&tmp[..n as usize]);
+    Ok(())
+}

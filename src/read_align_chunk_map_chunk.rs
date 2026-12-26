@@ -430,7 +430,7 @@ where
                 }
                 if let Some(output_alignments) = &one_read_result.output_alignments {
                     for request in &output_alignments.write_sam.bam_requests {
-                        let bam = readalign_alignbam_l47_readalign_alignbam(
+                        let bam = crate::read_align_align_bam::readalign_alignbam_with_annot(
                             &mut chunk.ra,
                             &p_one_read,
                             map_gen,
@@ -444,6 +444,7 @@ where
                             request.align_type,
                             request.mate_map,
                             &p_one_read.out_sam_attr_order,
+                            Some((&output_alignments.read_annot, &**transcriptome)),
                         )?;
                         for iline in 0..bam.n_lines as usize {
                             let bam_size = bam.record_sizes[iline] as u64;

@@ -145,6 +145,8 @@ pub struct OutputAlignmentsResult {
     pub sam: String,
     pub write_sam: WriteSamResult,
     pub quant_transcriptome: Option<QuantTranscriptomeResult>,
+    /// ReadAlign::readAnnot after alignedAnnotation(); alignBAM needs it for GX/GN/gx/gn/sF.
+    pub read_annot: crate::read_annotations::ReadAnnotations,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
