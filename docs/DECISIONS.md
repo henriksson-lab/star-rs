@@ -486,3 +486,67 @@ whether to fix these (possibly behind an option) at the cost of SAM parity.
 - a1-2: the "not enough space allocated for transcript" warning is written via a new `ReadAlign::log_main` buffer drained by mapChunk (read_align.rs and read_align_chunk_map_chunk.rs not owned, one line each). a1-3: the per-window transcript Vec is kept when a window yields no transcript.
 - genomeGenerate: the limitGenomeGenerateRAM error no longer prints the exitWithError trailer twice.
 - genome_genome_generate.rs suffix comparison: unsafe `read_unaligned`/`ptr.add` replaced by checked slice reads.
+
+## Round 3 — multithreaded mapping
+
+### R3THR-D1. Static round-robin schedule (a2-2; replaces IO-D3)
+- Context: `--runThreadN N` only built N ReadAlignChunks; one thread mapped everything. Upstream threads take chunks under mutexInRead, so which thread maps which chunk depends on timing.
+- Choice: the calling thread is the reader (`ChunkReader`, read_align_chunk_process_chunks.rs). It reads chunk `seq` and sends it to thread `(seq - base) % N` over a `sync_channel(1)`. Input buffers are recycled through an mpsc channel, so each thread holds at most 2 chunks (bounded queue). Thread t owns ReadAlignChunk t, which has its own RNG seeded `runRNGseed*(t+1)` (CORE-D1), its own transcriptome copy (chunkTr) and its own BAM sort bin directory `_STARtmp/BAMsort/<t>/`. Each thread gets exactly one empty final chunk, as upstream does. Workers use `std::thread::scope` with no `unsafe`. Mapping functions now take `&Parameters`, so all threads share one Parameters (see D7).
+- N=1: reading and mapping run in a loop on one thread, so the output is byte-identical to the previous release (checked by cmp.py against a build of main on SE SAM, PE BAM unsorted+sorted+quant+unmapped, chimeric, BySJout, 2-pass, PairedKeepInputOrder, Random, solo x4, wiggle).
+- Worker stack: 256 MiB reserved (`MAP_THREAD_STACK_BYTES`). stitchWindowAligns recurses deeply, and debug builds overflow the 2 MiB default. N=1 also runs on such a thread, because library callers (tests) may have small stacks.
+- How to revisit: `map_threads_run` in map_threads_spawn.rs. Dynamic scheduling would only need a work queue in place of `% N`. Determinism would still hold for everything except Random multimapper order, but the RNG stream per thread would then depend on timing.
+
+### R3THR-D2. Ordered committer: outputs in input chunk order
+- Context: upstream writes each thread's chunk buffers in mutex-acquisition order, so output record order is nondeterministic with N>1.
+- Choice: `MapOutputCommitter` holds a reorder window (BTreeMap seq -> staged buffers). When a chunk is the next expected seq and nothing is staged, it writes straight to the sinks with no copy. Otherwise its SAM, unsorted BAM and quant BAM are staged until the earlier chunks commit. The window is bounded because a thread blocks on its own channel and the reader stalls, so at most about 2N chunks are in flight. Per-chunk stats are added and `Log.progress.out` lines are written in chunk order at commit time. Per-chunk Log.out lines are appended in chunk order too.
+- Chunking is the same as upstream (chunk size from --limitIObufferSize), so a small input that fits in one chunk is mapped by one thread, as upstream does.
+- Effect: for every N, Aligned.out.sam/bam, toTranscriptome, SJ.out.tab, Log.final.out counts, ReadsPerGene, sorted BAM, Solo outputs and signal files are byte-identical to N=1. Random multimapper order is not, because it uses the per-thread RNG. This is stricter than upstream.
+- Every chunk now flushes its SAM buffer at chunk end when the committer is active, so a chunk's records are never carried into the thread's next chunk.
+- PairedKeepInputOrder: upstream writes per-chunk files and concatenates them in chunk order (N>1). The committer already gives chunk order, so the per-chunk files and chunkFilesCat are gone, for N=1 too, and the output is identical.
+- How to revisit: `MapOutputCommitter::{write_or_stage, commit}`.
+
+### R3THR-D3. Chimeric and Unmapped outputs: per-thread files, joined in thread order (upstream-like)
+- Thread 0 writes Chimeric.out.junction / Chimeric.out.sam / Unmapped.out.mate* straight to the outputs. Threads t>=1 append to `_STARtmp/*.thread<t>` (chunkFstreamOpen names). After mapping, those files are appended in thread order and then removed (upstream: chunkFstreamCat as each thread completes, in completion order). So the record multiset matches N=1 and the file content is deterministic for a given N, but the line order differs from N=1. Tests compare these as sorted records.
+- Why: this avoids staging large chimeric/unmapped buffers in the committer and matches the upstream file layout. Changing it would only need extra `OrderedStream` kinds.
+
+### R3THR-D4. BySJout stage 2 per thread
+- Stage 1 runs on all threads. Thread t holds its own reads in `_STARtmp/FilterBySJoutFiles.mate<i>.thread<t>`. Stage 2 runs on all threads at once, with thread t's held reads as chunk `next_seq + t`, committed in thread order (upstream: each thread re-maps its own file and writes in mutex order). SAM/BAM record order therefore differs from N=1 for the stage-2 reads only. It is deterministic for a given N, and the multiset, SJ.out.tab and stats are identical. The sorted BAM is identical.
+
+### R3THR-D5. Run-wide decisions made by the first chunk in input order (`chunk_turn_wait`)
+- Context: three things upstream decides in "whichever thread gets there first" order:
+  - the BAM sorting bin boundaries (the first thread whose chunk fills its coord buffer, ReadAlignChunk_processChunks / BAMoutput::coordBins);
+  - the solo UMI length for CB_UMI_Complex with undefined umiL;
+  - the index of a new CB string with --soloCBtype String.
+- Choice: `ChunkClock` is a logical clock. A thread-local `CHUNK_TURN` holds (clock, thread, seq). `chunk_turn_wait()` blocks until every chunk with a smaller seq has finished or reached its own wait point (threads advance when they move to their next chunk, and set MAX when done, including on error, via `ClockDoneGuard`). The decision is then rechecked under the lock. For umiL and CB strings the result is the one the N=1 run makes, so they do not depend on N. The sort bins are decided by the first chunk, in input order, whose thread's coordinate buffer is full. Because each thread's buffer holds only that thread's chunks, the bin loci (Log.out "BAM sorting: X mapped reads") are deterministic for a given N but differ between N values. The sorted BAM itself is identical for every N, since bins only partition the sort.
+- Cost: with --soloCBtype String, a chunk that meets a new CB string waits for the earlier chunks. When new strings keep appearing this serializes mapping. Each bin decision happens once.
+- Per-run mutable state moved off Parameters: the bins live in `BAMoutput.bin_start` (shared value in SharedMapState), the bin log is in `BAMoutput.log`, the solo umiL is cached in SoloReadBarcode / SoloSharedState, and `i_read_all` / `read_files_index` are owned by the reader and written back to `p` after mapping.
+
+### R3THR-D6. Quantification merge
+- Each thread counts into its own transcriptome copy. After mapping, `quants` are summed into the main transcriptome (STAR.cpp:258-263, sum into RAchunk[0]). This is now always done when GeneCounts is on (it used to be skipped for N=1). ReadsPerGene is identical for any N.
+
+### R3THR-D7. `&Parameters` during mapping
+- `readalignchunk_mapchunk*`, `read_align_one_read`, `output_alignments`, `getCBandUMI` and the BAM coord functions take `&Parameters`. The per-chunk `shared_map_state_apply(p)` copy into `p` is gone (the state is read from SharedMapState where it is needed). The old `mapthreadsspawn_l6` entry and the legacy process-chunks entry stay for the existing tests.
+
+### R3THR-D8. 2-pass first pass is multi-threaded
+- `twopass_run_pass1` maps with the same committer and threads (default sinks, no per-thread files). Pass-1 SJ.out.tab and stats are identical to N=1, and so is the final output.
+
+### R3THR-D9. Wiggle output computed from the sorted BAM, streamed (a2 deferred item)
+- Context: signal records were collected in memory during mapping, in mapping order, and fed to signalFromBAM. signalFromBAM starts a new chromosome block whenever the chromosome changes, so on unsorted input the bedGraph got repeated chromosome blocks and overlapping intervals. The base binary produced 203 overlapping intervals on the PE test. The memory also grew with the read count.
+- Choice: as upstream (STAR.cpp:275-282), after sorting, signalFromBAM reads Aligned.sortedByCoord.out.bam back, twice with --outWigNorm RPM (once for the norm counts), and streams. Memory is one chromosome's signal array, and the signal files are written as they are produced. inputAlignmentsFromBAM wiggle mode streams the input BAM the same way and no longer holds its records. Library memory mode reads the in-memory sorted BAM. bedGraph output now matches the upstream binary byte for byte on the PE test, where before it did not.
+- `--outStd BAM_SortedByCoordinate` together with `--outWigType`: upstream would read "-" (stdin). star-rs exits 102 before mapping with a PARAMETERS error.
+
+### R3THR-D10. a4-5: CB whitelist open errors
+- cli.rs pre-reads whitelist files without failing (and reads non-UTF-8 files lossily). A whitelist that cannot be opened is reported by ParametersSolo initialize with the ifstrOpen text: "ParametersSolo.cpp:310:initialize: exiting because of *INPUT FILE* error: could not open input file X\nSolution: ...\n          SOLUTION: check the path and permissions of the CB whitelist file: X", exit 109, or :375 for CB_UMI_Complex. Earlier solo checks run first. stderr matches upstream. Remaining difference: upstream's Log.out has the "ParametersSolo: --soloCellFilterType ..." line before the error, and star-rs drops the solo init log on error.
+- The dead STARsolo / soloCellFiltering write loops in cli.rs are removed (solo writes to disk itself). The `files`/`symlinks`/`created_directories` fields are kept in the solo result structs (solo-owned files).
+
+### R3THR-D11. Existing tests changed
+- tests/cli.rs:
+  - `star_main_align_reads_concatenates_paired_keep_input_order_chunks` was removed. It tested concatenating pre-existing `_STARtmp/Aligned.out.sam.chunk<i>` files, a mechanism replaced by the ordered committer (D2).
+  - The PairedKeepInputOrder CLI test now expects one result per thread and no chunk files.
+  - The BySJout CLI test expects stage-2 results merged into the thread's result.
+- tests/misc_leaf.rs: the complex-barcode test checks `SoloReadBarcode.umi_l`, not `p.p_solo.umi_l`, because Parameters is read-only during mapping.
+- tests/bam_functions.rs: the sort bins and the bin log are checked on `BAMoutput.bin_start` / `BAMoutput.log`.
+
+### Timing (debug build, 100k PE 2x100 reads, 400 kb genome, --limitIObufferSize 4000000 50000000, BAM Unsorted+Sorted, GeneCounts; machine load avg 10-38 from other jobs)
+- main (base): 355.9 s wall, 318 s user. N=1: 333.4 s wall, 332.6 s user (output identical to base). N=2: 174.3 s wall (1.9x). N=4: 101.9 s wall, 393 s user (3.3x).
+- With the default --limitIObufferSize, an input of only one or two chunks gets no speedup, the same as upstream: it is one chunk per thread.
