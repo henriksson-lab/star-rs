@@ -467,8 +467,9 @@ fn bamsortbycoordinate_orchestrates_bins_and_concatenates_existing_bin_outputs()
     let mut bin2 = header.clone();
     bin2.extend_from_slice(&bam_record(u32::MAX, 0, 9));
     bin2.extend_from_slice(&bam_record(u32::MAX, 0, 8));
+    // bam_cat keeps only the first bin's header (one header in the sorted BAM)
     let mut expected = bin0.clone();
-    expected.extend_from_slice(&bin2);
+    expected.extend_from_slice(&bin2[header.len()..]);
 
     assert_eq!(result.max_mem, c1.len() as u64 + c2.len() as u64 + 48);
     assert_eq!(result.unmapped_reads_n, 2);

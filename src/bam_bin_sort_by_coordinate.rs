@@ -81,11 +81,13 @@ pub fn bambinsortbycoordinate_l7_bambinsortbycoordinate(
 
     start_pos.sort_unstable();
 
-    // Upstream writes a BAM header into every temporary bin file, and bam_cat
-    // keeps only the first one when concatenating. Here bins hold records
-    // only; bamSortByCoordinate writes the single header.
-    let _ = (p, genome);
-    let mut bgzf_bin = Vec::with_capacity(bam_in_bytes);
+    // Upstream writes a BAM header into every temporary bin file; bam_cat
+    // keeps only the first one when concatenating (bamSortByCoordinate).
+    let mut bgzf_bin = bamfunctions_l77_outbamwriteheader(
+        &p.sam_header_sorted_coord,
+        &genome.chr_name_all,
+        &genome.chr_length_all,
+    );
 
     for ia in 0..bin_n as usize {
         let offset = start_pos[ia][2] as usize;

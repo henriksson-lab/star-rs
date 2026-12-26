@@ -125,9 +125,10 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
         let bam_bin_name = format!("{}/b{}", p.out_bam_sort_tmp_dir, ibin);
         if !result.bin_outputs[ibin].is_empty() {
             result.bin_names.push(bam_bin_name);
-            result
-                .output_bam
-                .extend_from_slice(&result.bin_outputs[ibin]);
+            // bam_cat: skip the header of every bin file
+            let bin = &result.bin_outputs[ibin];
+            let header_len = bam_header_len(bin);
+            result.output_bam.extend_from_slice(&bin[header_len..]);
         }
     }
 

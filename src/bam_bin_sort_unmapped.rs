@@ -66,11 +66,13 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
         }
     }
 
-    // Upstream writes a BAM header into every temporary bin file, and bam_cat
-    // keeps only the first one when concatenating. Here bins hold records
-    // only; bamSortByCoordinate writes the single header.
-    let _ = (p, genome);
-    let mut bgzf_bin = Vec::new();
+    // Upstream writes a BAM header into every temporary bin file; bam_cat
+    // keeps only the first one when concatenating (bamSortByCoordinate).
+    let mut bgzf_bin = bamfunctions_l77_outbamwriteheader(
+        &p.sam_header_sorted_coord,
+        &genome.chr_name_all,
+        &genome.chr_length_all,
+    );
 
     while !start_pos.is_empty() {
         let (start_key, it) = {
