@@ -1060,6 +1060,28 @@ fn parameters_inputparameters_body(
         return Err("EXITING: fatal input ERROR: --outSAMorder=PairedKeepInputOrder is presently only compatible with SAM output, i.e. default --outSMAtype SAM\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or with --outSAMorder=PairedKeepInputOrder --outSMAtype SAM .\n".to_string());
     }
 
+    // SJ filtering (Parameters.cpp:722-728): negative minimums mean "no
+    // output for this motif". Upstream aborts on .at(ii) with fewer than 4
+    // values; here it is a parameter error.
+    for (name, v) in [
+        ("outSJfilterOverhangMin", &mut p.out_sjfilter_overhang_min),
+        ("outSJfilterCountUniqueMin", &mut p.out_sjfilter_count_unique_min),
+        ("outSJfilterCountTotalMin", &mut p.out_sjfilter_count_total_min),
+        ("outSJfilterDistToOtherSJmin", &mut p.out_sjfilter_dist_to_other_sj_min),
+    ] {
+        if v.len() < 4 {
+            return Err(format!(
+                "EXITING because of fatal PARAMETER error: --{name} requires 4 values (one per motif type), found {}\nSOLUTION: re-run STAR with 4 values for --{name}\n",
+                v.len()
+            ));
+        }
+        for x in v.iter_mut().take(4) {
+            if *x < 0 {
+                *x = i32::MAX;
+            }
+        }
+    }
+
     if p.out_sam_mapq_unique < 0 || p.out_sam_mapq_unique > 255 {
         return Err(format!(
             "EXITING because of FATAL input ERROR: out of range value for outSAMmapqUnique={}\nSOLUTION: specify outSAMmapqUnique within the range of 0 to 255\n",

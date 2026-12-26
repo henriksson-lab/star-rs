@@ -223,7 +223,7 @@ fn dedup_validate_record(record: &[u32]) -> Result<(), String> {
     let op = |i: usize| u32_at(record, cig + i * 4).unwrap_or(0);
     let first_s = (op(0) & 15) == 4;
     let last_s = (op(n_cigar - 1) & 15) == 4;
-    if n_cigar - first_s as usize - last_s as usize == 0 || (n_cigar == 1 && first_s) {
+    if n_cigar <= first_s as usize + last_s as usize {
         // STAR-DEVIATION: upstream underflows the CIGAR length and writes
         // cout[0xFFFFFFFE] (memory corruption) for a CIGAR made only of S.
         return Err("EXITING because of fatal ERROR: malformed BAM CIGAR for deduplication: CIGAR contains only soft-clipping\n".to_string());
