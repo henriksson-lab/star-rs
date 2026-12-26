@@ -420,11 +420,27 @@ fn run_cli_impl(
 /// (Parameters_openReadsFiles.cpp:14-18, 52-62).
 fn check_read_files_exist(parameters: &Parameters, log_main: &mut String) -> Result<(), String> {
     if parameters.read_files_command_string.is_empty() {
-        for ii in 0..parameters.read_files_in.len() {
-            let rf_name = format!(
-                "{}{}",
-                parameters.read_files_prefix_final, parameters.read_files_in[ii]
-            );
+        // same file names as the stream opener (parameters_open_read_input_streams);
+        // a one-line --readFilesManifest uses its file, not readFilesIn
+        // (upstream opens the default readFilesIn "Read1" there, see UPSTREAM_BUGS)
+        let n_streams = if parameters.read_files_names.is_empty() {
+            parameters.read_files_in.len()
+        } else {
+            parameters.read_files_names.len()
+        };
+        for ii in 0..n_streams {
+            let rf_name = parameters
+                .read_files_names
+                .get(ii)
+                .and_then(|v| v.first())
+                .cloned()
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}{}",
+                        parameters.read_files_prefix_final,
+                        parameters.read_files_in.get(ii).cloned().unwrap_or_default()
+                    )
+                });
             if std::fs::metadata(&rf_name).is_err() {
                 return Err(crate::error_warning::fatal_error(
                     crate::error_warning::EXIT_CODE_PARAMETER,

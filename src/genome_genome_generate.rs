@@ -78,7 +78,6 @@ pub fn compare_suffix_positions_star_wordwise(
         return std::cmp::Ordering::Equal;
     }
 
-    let ptr = g.as_ptr();
     for jj in 0..global_l {
         let offset = jj * std::mem::size_of::<u64>();
         let Some(start_a) = a.checked_sub(7 + offset) else {
@@ -94,8 +93,8 @@ pub fn compare_suffix_positions_star_wordwise(
         // STAR casts `(globalG - 7) + suffix_index - 8*jj` to an
         // unsigned-long-long pointer. Suffix positions are byte offsets, so
         // unaligned reads are expected.
-        let va = unsafe { std::ptr::read_unaligned(ptr.add(start_a) as *const u64) };
-        let vb = unsafe { std::ptr::read_unaligned(ptr.add(start_b) as *const u64) };
+        let va = u64::from_ne_bytes(g[start_a..start_a + 8].try_into().unwrap_or([0; 8]));
+        let vb = u64::from_ne_bytes(g[start_b..start_b + 8].try_into().unwrap_or([0; 8]));
         if has_genome_spacing_byte(va) && has_genome_spacing_byte(vb) {
             let va_bytes = va.to_ne_bytes();
             let vb_bytes = vb.to_ne_bytes();
@@ -121,12 +120,11 @@ pub fn compare_suffix_positions_star_bytewise(
     b: usize,
     start_offset: usize,
 ) -> std::cmp::Ordering {
-    let ptr = g.as_ptr();
     let mut offset = start_offset;
     loop {
         let ba = if let Some(pos) = a.checked_sub(offset) {
             if pos < g.len() {
-                unsafe { *ptr.add(pos) }
+                g[pos]
             } else {
                 GENOME_SPACING_CHAR
             }
@@ -135,7 +133,7 @@ pub fn compare_suffix_positions_star_bytewise(
         };
         let bb = if let Some(pos) = b.checked_sub(offset) {
             if pos < g.len() {
-                unsafe { *ptr.add(pos) }
+                g[pos]
             } else {
                 GENOME_SPACING_CHAR
             }
