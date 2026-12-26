@@ -20,6 +20,9 @@ pub fn extendalign_l6_extendalign(
     extend_to_end: bool,
     tr_a: &mut crate::transcript::Transcript,
 ) -> bool {
+    // C++ loops are `for (i=0; i<(int) L; ...)`: a "negative" L (an unsigned
+    // wrap, e.g. a protruding mate with --alignEndsProtrude) means no extension.
+    let l = ((l as u32) as i32).max(0) as u64;
     let mut score = 0i32;
     let mut n_match = 0u64;
     let mut n_mm = 0u64;
@@ -155,7 +158,7 @@ pub fn extendalign_l6_extendalign(
             score += 1;
             if score > tr_a.max_score
                 && (n_mm + n_mm_prev) as f64
-                    <= (p_mm_max * (l_prev + i + 1) as f64).min(n_mm_max as f64)
+                    <= (p_mm_max * l_prev.wrapping_add(i + 1) as f64).min(n_mm_max as f64)
             {
                 tr_a.extend_l = i + 1;
                 tr_a.max_score = score;
@@ -163,7 +166,7 @@ pub fn extendalign_l6_extendalign(
                 tr_a.n_mm = n_mm;
             }
         } else {
-            if (n_mm + n_mm_prev) as f64 >= (p_mm_max * (l_prev + l) as f64).min(n_mm_max as f64) {
+            if (n_mm + n_mm_prev) as f64 >= (p_mm_max * l_prev.wrapping_add(l) as f64).min(n_mm_max as f64) {
                 break;
             }
             n_mm += 1;
@@ -199,6 +202,9 @@ fn extendalign_indexed_fallback(
     extend_to_end: bool,
     tr_a: &mut crate::transcript::Transcript,
 ) -> bool {
+    // C++ loops are `for (i=0; i<(int) L; ...)`: a "negative" L (an unsigned
+    // wrap, e.g. a protruding mate with --alignEndsProtrude) means no extension.
+    let l = ((l as u32) as i32).max(0) as u64;
     let mut score = 0i32;
     let mut n_match = 0u64;
     let mut n_mm = 0u64;
@@ -274,7 +280,7 @@ fn extendalign_indexed_fallback(
             score += 1;
             if score > tr_a.max_score
                 && (n_mm + n_mm_prev) as f64
-                    <= (p_mm_max * (l_prev + i + 1) as f64).min(n_mm_max as f64)
+                    <= (p_mm_max * l_prev.wrapping_add(i + 1) as f64).min(n_mm_max as f64)
             {
                 tr_a.extend_l = i + 1;
                 tr_a.max_score = score;
@@ -282,7 +288,7 @@ fn extendalign_indexed_fallback(
                 tr_a.n_mm = n_mm;
             }
         } else {
-            if (n_mm + n_mm_prev) as f64 >= (p_mm_max * (l_prev + l) as f64).min(n_mm_max as f64) {
+            if (n_mm + n_mm_prev) as f64 >= (p_mm_max * l_prev.wrapping_add(l) as f64).min(n_mm_max as f64) {
                 break;
             }
             n_mm += 1;

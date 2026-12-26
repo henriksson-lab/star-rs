@@ -357,3 +357,22 @@ fn sjdb_overhang_user_detection_uses_input_level() {
     assert!(err.contains("do not specify >0 --sjdbOverhang"), "{err}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Round 2 a1-1: --alignEndsProtrude makes the extension length "negative"
+// (an unsigned wrap). C++ casts it to int and extends nothing; star-rs used to
+// overflow (debug panic) or over-extend (release).
+#[test]
+fn extend_align_negative_length_extends_nothing() {
+    use star_rs::extend_align::extendalign_l6_extendalign;
+    let read = [0u8, 1, 2, 3, 0, 1, 2, 3];
+    let genome = [0u8, 1, 2, 3, 0, 1, 2, 3];
+    let neg_len = (-5i64) as u64;
+    let mut tr = star_rs::transcript::Transcript::default();
+    let extended =
+        extendalign_l6_extendalign(&read, &genome, 0, 0, 1, 1, neg_len, 10, 0, 10, 0.3, false, &mut tr);
+    assert!(!extended);
+    assert_eq!(tr.max_score, 0);
+    let mut e2e = star_rs::transcript::Transcript::default();
+    let _ = extendalign_l6_extendalign(&read, &genome, 0, 0, 1, 1, neg_len, 10, 0, 10, 0.3, true, &mut e2e);
+    assert_eq!(e2e.extend_l, 0);
+}

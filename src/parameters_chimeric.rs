@@ -92,7 +92,6 @@ pub struct Parameters {
     pub out_multimapper_order_random: bool,
     pub out_sam_mult_nmax_is_limited: bool,
     pub out_sam_primary_flag: String,
-    pub align_ends_protrude_concordant_pair: bool,
     pub align_ends_type: AlignEndsType,
     pub align_ends_protrude: AlignEndsProtrude,
     pub align_insertion_flush: AlignInsertionFlush,

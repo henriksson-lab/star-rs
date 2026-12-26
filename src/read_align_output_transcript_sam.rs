@@ -129,7 +129,7 @@ pub fn readalign_outputtranscriptsam_l5_readalign_outputtranscriptsam(
             if mate_chr > gen_out.n_chr_real as u64 {
                 sam_flag_common += 0x0008;
             }
-        } else if p.align_ends_protrude_concordant_pair
+        } else if p.align_ends_protrude.concordant_pair
             || (tr_out.exons[0][EX_G]
                 <= tr_out.exons[i_ex_mate as usize + 1][EX_G] + tr_out.exons[0][EX_R]
                 && tr_out.exons[i_ex_mate as usize][EX_G] + tr_out.exons[i_ex_mate as usize][EX_L]
