@@ -527,9 +527,9 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
     }
 
     let distance = if read_align.tr_chim[0].str_ == 0 {
-        read_align.chim_j1.wrapping_sub(read_align.chim_j0) as u64 + 1
+        (read_align.chim_j1.wrapping_sub(read_align.chim_j0) as u64).wrapping_add(1)
     } else {
-        read_align.chim_j0.wrapping_sub(read_align.chim_j1) as u64 + 1
+        (read_align.chim_j0.wrapping_sub(read_align.chim_j1) as u64).wrapping_add(1)
     };
     if read_align.tr_chim[0].str_ != read_align.tr_chim[1].str_
         || read_align.tr_chim[0].chr != read_align.tr_chim[1].chr

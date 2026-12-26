@@ -450,10 +450,13 @@ pub fn signalfrombam_stream(
                                             prev_sig * norm_factor[is]
                                         ))?;
                                     } else {
+                                        // C++ default ostream format (6 significant digits)
                                         out.push(&format!(
                                             "{}\t{}\n",
                                             ig,
-                                            prev_sig * norm_factor[is]
+                                            crate::parameter_info::format_cpp_double(
+                                                prev_sig * norm_factor[is]
+                                            )
                                         ))?;
                                     }
                                 }
@@ -473,7 +476,9 @@ pub fn signalfrombam_stream(
                                 out.push(&format!(
                                     "{}\t{}\n",
                                     ig + 1,
-                                    new_sig * norm_factor[is]
+                                    crate::parameter_info::format_cpp_double(
+                                        new_sig * norm_factor[is]
+                                    )
                                 ))?;
                             }
                         }

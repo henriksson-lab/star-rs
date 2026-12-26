@@ -779,9 +779,13 @@ pub fn map_threads_cat_thread_files(
 }
 
 /// Stack of the mapping threads. The alignment stitching recursion
-/// (stitchWindowAligns) is deep; debug builds need more than the 2 MiB
-/// default of spawned threads (only touched pages are committed).
-pub const MAP_THREAD_STACK_BYTES: usize = 256 << 20;
+/// (stitchWindowAligns) is at most `--seedPerWindowNmax`+1 levels deep (51 by
+/// default), ~32 KB/level in debug and ~12 KB/level in release builds, so the
+/// 2 MiB default of spawned threads is too small for debug builds. 64 MiB
+/// covers seedPerWindowNmax up to ~2000 (debug) / ~5000 (release) while
+/// keeping reserved address space modest under `ulimit -v` / h_vmem limits.
+/// Only touched pages are committed.
+pub const MAP_THREAD_STACK_BYTES: usize = 64 << 20;
 
 type MappingHandle<'scope> =
     Result<std::thread::ScopedJoinHandle<'scope, Result<(), (u64, String)>>, (u64, String)>;
