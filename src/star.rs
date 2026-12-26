@@ -851,11 +851,18 @@ pub fn star_l58_main(
                     Ok(log_main)
                 },
             )?);
-        if let Some(process) = process_chunks_result {
+        if let Some(mut process) = process_chunks_result {
             if p.out_sam_bool {
-                for map_chunk in &process.map_chunks {
-                    p.out_sam_contents
-                        .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                // move (not copy) the SAM text: keeps one copy in memory
+                for map_chunk in &mut process.map_chunks {
+                    let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                    match String::from_utf8(sam) {
+                        Ok(text) if p.out_sam_contents.is_empty() => p.out_sam_contents = text,
+                        Ok(text) => p.out_sam_contents.push_str(&text),
+                        Err(e) => p
+                            .out_sam_contents
+                            .push_str(&String::from_utf8_lossy(e.as_bytes())),
+                    }
                 }
             }
             for map_chunk in &process.map_chunks {
@@ -910,11 +917,12 @@ pub fn star_l58_main(
                         |_ra| -1,
                         Some((&genome_main, &mut transcriptome_main)),
                     )?;
+                    let mut process = process;
                     let log_main = process.log_main.clone();
                     if p.out_sam_bool {
-                        for map_chunk in &process.map_chunks {
-                            p.out_sam_contents
-                                .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                        for map_chunk in &mut process.map_chunks {
+                            let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                            p.out_sam_contents.push_str(&String::from_utf8_lossy(&sam));
                         }
                     }
                     for map_chunk in &process.map_chunks {

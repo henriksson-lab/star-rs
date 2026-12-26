@@ -190,7 +190,8 @@ pub fn chimericdetection_chimericdetectionmult_l23_chimericdetection_chimericdet
                             pe_unmerged_ra.is_some(),
                             chim_score_best,
                             max_possible_align_score,
-                            None,
+                            // STAR: RA->soloRead->readBar (CB/UMI columns under STARsolo)
+                            ra.solo_read.read_bar.as_ref(),
                         ),
                     );
                 }

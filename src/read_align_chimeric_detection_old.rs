@@ -288,26 +288,39 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
             let mut b0;
             let mut b1;
             if read_align.tr_chim[0].str_ == 0 {
-                b0 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G] + j_r) as usize];
+                b0 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64 + j_r as i64,
+                );
             } else {
-                b0 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G]
-                    + read_align.tr_chim[0].exons[e0][EX_L]
-                    - 1
-                    - j_r) as usize];
+                b0 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64
+                        + read_align.tr_chim[0].exons[e0][EX_L] as i64
+                        - 1
+                        - j_r as i64,
+                );
                 if b0 < 4 {
                     b0 = 3 - b0;
                 }
             }
             if read_align.tr_chim[1].str_ == 0 {
-                b1 = map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G] - ro_start1 + ro_start0 + j_r)
-                    as usize];
+                b1 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64,
+                );
             } else {
-                b1 = map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G]
-                    + read_align.tr_chim[1].exons[e1][EX_L]
-                    - 1
-                    + ro_start1
-                    - ro_start0
-                    - j_r) as usize];
+                b1 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64
+                        + read_align.tr_chim[1].exons[e1][EX_L] as i64
+                        - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64,
+                );
                 if b1 < 4 {
                     b1 = 3 - b1;
                 }
@@ -322,50 +335,75 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
             let mut b11;
             let mut b12;
             if read_align.tr_chim[0].str_ == 0 {
-                b01 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G] + j_r + 1) as usize];
-                b02 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G] + j_r + 2) as usize];
+                b01 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64 + j_r as i64 + 1,
+                );
+                b02 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64 + j_r as i64 + 2,
+                );
             } else {
-                b01 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G]
-                    + read_align.tr_chim[0].exons[e0][EX_L]
-                    - 1
-                    - j_r
-                    - 1) as usize];
+                b01 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64
+                        + read_align.tr_chim[0].exons[e0][EX_L] as i64
+                        - 1
+                        - j_r as i64
+                        - 1,
+                );
                 if b01 < 4 {
                     b01 = 3 - b01;
                 }
-                b02 = map_gen.g[(read_align.tr_chim[0].exons[e0][EX_G]
-                    + read_align.tr_chim[0].exons[e0][EX_L]
-                    - 1
-                    - j_r
-                    - 2) as usize];
+                b02 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[0].exons[e0][EX_G] as i64
+                        + read_align.tr_chim[0].exons[e0][EX_L] as i64
+                        - 1
+                        - j_r as i64
+                        - 2,
+                );
                 if b02 < 4 {
                     b02 = 3 - b02;
                 }
             }
             if read_align.tr_chim[1].str_ == 0 {
-                b11 =
-                    map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G] - ro_start1 + ro_start0 + j_r
-                        - 1) as usize];
-                b12 = map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G] - ro_start1
-                    + ro_start0
-                    + j_r) as usize];
+                b11 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64
+                        - 1,
+                );
+                b12 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64,
+                );
             } else {
-                b11 = map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G]
-                    + read_align.tr_chim[1].exons[e1][EX_L]
-                    - 1
-                    + ro_start1
-                    - ro_start0
-                    - j_r
-                    + 1) as usize];
+                b11 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64
+                        + read_align.tr_chim[1].exons[e1][EX_L] as i64
+                        - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64
+                        + 1,
+                );
                 if b11 < 4 {
                     b11 = 3 - b11;
                 }
-                b12 = map_gen.g[(read_align.tr_chim[1].exons[e1][EX_G]
-                    + read_align.tr_chim[1].exons[e1][EX_L]
-                    - 1
-                    + ro_start1
-                    - ro_start0
-                    - j_r) as usize];
+                b12 = genome_base_padded(
+                    &map_gen.g,
+                    read_align.tr_chim[1].exons[e1][EX_G] as i64
+                        + read_align.tr_chim[1].exons[e1][EX_L] as i64
+                        - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64,
+                );
                 if b12 < 4 {
                     b12 = 3 - b12;
                 }
@@ -409,46 +447,48 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
             }
         }
 
-        if read_align.tr_chim[0].str_ == 1 {
-            read_align.tr_chim[0].exons[e0][EX_R] +=
-                read_align.tr_chim[0].exons[e0][EX_L] - j_rbest - 1;
-            read_align.tr_chim[0].exons[e0][EX_G] +=
-                read_align.tr_chim[0].exons[e0][EX_L] - j_rbest - 1;
-            read_align.tr_chim[0].exons[e0][EX_L] = j_rbest + 1;
-            read_align.chim_j0 = read_align.tr_chim[0].exons[e0][EX_G] - 1;
+        // STAR uses modular uint arithmetic: the junction may move left/right of
+        // the original segment boundary (negative shifts wrap and cancel out)
+        let str0 = read_align.tr_chim[0].str_;
+        let t0 = &mut read_align.tr_chim[0].exons[e0];
+        if str0 == 1 {
+            let shift = t0[EX_L].wrapping_sub(j_rbest + 1);
+            t0[EX_R] = t0[EX_R].wrapping_add(shift);
+            t0[EX_G] = t0[EX_G].wrapping_add(shift);
+            t0[EX_L] = j_rbest + 1;
+            read_align.chim_j0 = t0[EX_G].wrapping_sub(1);
         } else {
-            read_align.tr_chim[0].exons[e0][EX_L] = j_rbest + 1;
-            read_align.chim_j0 =
-                read_align.tr_chim[0].exons[e0][EX_G] + read_align.tr_chim[0].exons[e0][EX_L];
+            t0[EX_L] = j_rbest + 1;
+            read_align.chim_j0 = t0[EX_G].wrapping_add(t0[EX_L]);
         }
 
-        if read_align.tr_chim[1].str_ == 0 {
-            read_align.tr_chim[1].exons[e1][EX_R] += ro_start0 + j_rbest + 1 - ro_start1;
-            read_align.tr_chim[1].exons[e1][EX_G] += ro_start0 + j_rbest + 1 - ro_start1;
-            read_align.tr_chim[1].exons[e1][EX_L] =
-                ro_start1 + read_align.tr_chim[1].exons[e1][EX_L] - ro_start0 - j_rbest - 1;
-            read_align.chim_j1 = read_align.tr_chim[1].exons[e1][EX_G] - 1;
+        let str1 = read_align.tr_chim[1].str_;
+        let t1 = &mut read_align.tr_chim[1].exons[e1];
+        if str1 == 0 {
+            let shift = (ro_start0 + j_rbest + 1).wrapping_sub(ro_start1);
+            t1[EX_R] = t1[EX_R].wrapping_add(shift);
+            t1[EX_G] = t1[EX_G].wrapping_add(shift);
+            t1[EX_L] = (ro_start1 + t1[EX_L]).wrapping_sub(ro_start0 + j_rbest + 1);
+            read_align.chim_j1 = t1[EX_G].wrapping_sub(1);
         } else {
-            read_align.tr_chim[1].exons[e1][EX_L] =
-                ro_start1 + read_align.tr_chim[1].exons[e1][EX_L] - ro_start0 - j_rbest - 1;
-            read_align.chim_j1 =
-                read_align.tr_chim[1].exons[e1][EX_G] + read_align.tr_chim[1].exons[e1][EX_L];
+            t1[EX_L] = (ro_start1 + t1[EX_L]).wrapping_sub(ro_start0 + j_rbest + 1);
+            read_align.chim_j1 = t1[EX_G].wrapping_add(t1[EX_L]);
         }
 
         let mut repeat = 0_u64;
         while repeat < 100 {
             let mut b0 = if read_align.tr_chim[0].str_ == 0 {
-                map_gen.g[(read_align.chim_j0 + repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j0 as i64 + repeat as i64)
             } else {
-                map_gen.g[(read_align.chim_j0 - repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j0 as i64 - repeat as i64)
             };
             if read_align.tr_chim[0].str_ != 0 && b0 < 4 {
                 b0 = 3 - b0;
             }
             let mut b1 = if read_align.tr_chim[1].str_ == 0 {
-                map_gen.g[(read_align.chim_j1 + 1 + repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j1 as i64 + 1 + repeat as i64)
             } else {
-                map_gen.g[(read_align.chim_j1 - 1 - repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j1 as i64 - 1 - repeat as i64)
             };
             if read_align.tr_chim[1].str_ != 0 && b1 < 4 {
                 b1 = 3 - b1;
@@ -463,17 +503,17 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
         repeat = 0;
         while repeat < 100 {
             let mut b0 = if read_align.tr_chim[0].str_ == 0 {
-                map_gen.g[(read_align.chim_j0 - 1 - repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j0 as i64 - 1 - repeat as i64)
             } else {
-                map_gen.g[(read_align.chim_j0 + 1 + repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j0 as i64 + 1 + repeat as i64)
             };
             if read_align.tr_chim[0].str_ != 0 && b0 < 4 {
                 b0 = 3 - b0;
             }
             let mut b1 = if read_align.tr_chim[1].str_ == 0 {
-                map_gen.g[(read_align.chim_j1 - repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j1 as i64 - repeat as i64)
             } else {
-                map_gen.g[(read_align.chim_j1 + repeat) as usize]
+                genome_base_padded(&map_gen.g, read_align.chim_j1 as i64 + repeat as i64)
             };
             if read_align.tr_chim[1].str_ != 0 && b1 < 4 {
                 b1 = 3 - b1;
