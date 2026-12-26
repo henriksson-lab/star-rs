@@ -389,3 +389,114 @@ pub fn bam_attr_push_sam_tags(
     out.extend_from_slice(&tmp[..n as usize]);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// BGZF output (htslib bgzf_write/bgzf_flush/bgzf_close semantics).
+
+/// htslib BGZF_BLOCK_SIZE: uncompressed bytes per BGZF block.
+pub const BGZF_BLOCK_SIZE: usize = 0xff00;
+
+/// zlib level used by htslib for STAR's `bgzf_open(..., "w"+to_string(outBAMcompression))`.
+///
+/// htslib `mode2level` takes the first decimal digit in the mode string, so
+/// "w-1" (the default) gives level 1, "w10" gives level 1, "w0" level 0, and
+/// "w-5" level 5. (`bgzf_write_init` maps negative levels to
+/// Z_DEFAULT_COMPRESSION, which cannot happen here since a digit always exists.)
+pub fn bgzf_level_from_out_bam_compression(out_bam_compression: i32) -> u32 {
+    out_bam_compression
+        .to_string()
+        .bytes()
+        .find(u8::is_ascii_digit)
+        .map(|d| (d - b'0') as u32)
+        .unwrap_or(6)
+}
+
+/// Length of the BAM header (magic, text, references) at the start of `bam`,
+/// or 0 if `bam` does not start with a complete BAM header.
+pub fn bam_header_len(bam: &[u8]) -> usize {
+    let rd = |p: usize| -> Option<i32> {
+        bam.get(p..p + 4)
+            .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+    };
+    if bam.len() < 12 || &bam[0..4] != b"BAM\x01" {
+        return 0;
+    }
+    let Some(l_text) = rd(4).filter(|v| *v >= 0) else {
+        return 0;
+    };
+    let mut p = 8usize + l_text as usize;
+    let Some(n_ref) = rd(p).filter(|v| *v >= 0) else {
+        return 0;
+    };
+    p += 4;
+    for _ in 0..n_ref {
+        let Some(l_name) = rd(p).filter(|v| *v >= 0) else {
+            return 0;
+        };
+        p += 4 + l_name as usize + 4;
+        if p > bam.len() {
+            return 0;
+        }
+    }
+    p
+}
+
+fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(), String> {
+    use std::io::Write;
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+    encoder.write_all(payload).map_err(|e| e.to_string())?;
+    let compressed = encoder.finish().map_err(|e| e.to_string())?;
+    let block_size = 18 + compressed.len() + 8;
+    if block_size > 65_536 {
+        return Err("BGZF block exceeds 64KB".to_string());
+    }
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 255]);
+    out.extend_from_slice(&6u16.to_le_bytes());
+    out.extend_from_slice(b"BC");
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&((block_size - 1) as u16).to_le_bytes());
+    out.extend_from_slice(&compressed);
+    out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    Ok(())
+}
+
+/// Write `data` as BGZF blocks of at most BGZF_BLOCK_SIZE bytes (a final
+/// partial block = bgzf_flush).
+fn bgzf_write_segment(out: &mut Vec<u8>, data: &[u8], level: u32) -> Result<(), String> {
+    let mut start = 0usize;
+    while start < data.len() {
+        let mut end = (start + BGZF_BLOCK_SIZE).min(data.len());
+        loop {
+            let before = out.len();
+            match bgzf_write_block(out, &data[start..end], level) {
+                Ok(()) => break,
+                Err(_) if end > start + 1 => {
+                    // cannot happen with zlib-compatible deflate (htslib
+                    // asserts compressBound(BGZF_BLOCK_SIZE) fits), keep safe
+                    out.truncate(before);
+                    end = start + (end - start) / 2;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+/// BGZF-compress a complete BAM byte stream the way STAR writes it with
+/// htslib: the header (outBAMwriteHeader ends with bgzf_flush) goes into its
+/// own block(s), records follow in full BGZF_BLOCK_SIZE blocks, and
+/// bgzf_close appends the empty EOF block. The compression level follows
+/// `--outBAMcompression` via htslib's mode2level.
+pub fn bgzf_compress_bam(bam: &[u8], out_bam_compression: i32) -> Result<Vec<u8>, String> {
+    let level = bgzf_level_from_out_bam_compression(out_bam_compression);
+    let header_len = bam_header_len(bam);
+    let mut out = Vec::with_capacity(bam.len() / 3 + 64);
+    bgzf_write_segment(&mut out, &bam[..header_len], level)?;
+    bgzf_write_segment(&mut out, &bam[header_len..], level)?;
+    bgzf_write_block(&mut out, &[], level)?;
+    Ok(out)
+}

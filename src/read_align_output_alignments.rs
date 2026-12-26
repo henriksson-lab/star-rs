@@ -456,6 +456,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
             }
 
             if p.out_bam_unsorted || p.out_bam_coord {
+                result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::Mapped);
                 result
                     .bam_requests
                     .push(crate::quantifications::AlignBamRequest {
@@ -473,6 +474,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
                     && p.read_nmates > 1
                     && (!mate_mapped1[0] || !mate_mapped1[1])
                 {
+                    result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::KeepPairsMate);
                     result
                         .bam_requests
                         .push(crate::quantifications::AlignBamRequest {
@@ -529,6 +531,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
             }
 
             if p.out_bam_coord || (p.out_bam_unsorted && !p.out_sam_unmapped_keep_pairs) {
+                result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::UnmappedMate);
                 result
                     .bam_requests
                     .push(crate::quantifications::AlignBamRequest {
@@ -546,6 +549,7 @@ pub fn readalign_outputalignments_l132_readalign_writesam(
         }
     } else if result.unmap_type >= 0 && p.out_sam_unmapped_within {
         if p.out_bam_coord || p.out_bam_unsorted || p.quant_tr_sam_bam_yes {
+            result.bam_request_kinds.push(crate::read_align_chunk_map_chunk::BamRequestKind::UnmappedRead);
             result
                 .bam_requests
                 .push(crate::quantifications::AlignBamRequest {

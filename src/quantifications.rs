@@ -134,6 +134,9 @@ pub struct WriteSamResult {
     pub mate_mapped: [bool; 2],
     pub sam: String,
     pub bam_requests: Vec<AlignBamRequest>,
+    /// Which writeSAM branch produced each entry of `bam_requests` (decides
+    /// which BAM outputs it goes to); same length as `bam_requests`.
+    pub bam_request_kinds: Vec<crate::read_align_chunk_map_chunk::BamRequestKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

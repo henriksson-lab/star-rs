@@ -995,6 +995,7 @@ fn parameters_inputparameters_body(
         if !p.out_bam_sorting_bin_start.is_empty() {
             p.out_bam_sorting_bin_start[0] = 1;
         }
+        p.shared_map_state.reset(); // bins not determined yet for this run
         p.out_bam_sort_tmp_dir = format!("{}/BAMsort/", p.out_file_tmp);
         if p.limit_bam_sort_ram == 0 && p.p_ge.g_load != "NoSharedMemory" {
             return Err(format!(

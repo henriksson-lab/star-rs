@@ -11,54 +11,8 @@ use crate::{Parameters, StarMainResult, Transcriptome};
 
 pub const PARAMETERS_DEFAULT: &str = include_str!("parametersDefault");
 
-fn write_bgzf_block(
-    out: &mut Vec<u8>,
-    payload: &[u8],
-    compression: flate2::Compression,
-) -> Result<(), String> {
-    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), compression);
-    encoder.write_all(payload).map_err(|e| e.to_string())?;
-    let compressed = encoder.finish().map_err(|e| e.to_string())?;
-    let block_size = 18 + compressed.len() + 8;
-    if block_size > 65_536 {
-        return Err("BGZF block exceeds 64KB".to_string());
-    }
-    out.extend_from_slice(&[0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 255]);
-    out.extend_from_slice(&6u16.to_le_bytes());
-    out.extend_from_slice(b"BC");
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&((block_size - 1) as u16).to_le_bytes());
-    out.extend_from_slice(&compressed);
-    out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    Ok(())
-}
-
 fn bgzf_compress_bam_bytes(bam: &[u8], compression_level: i32) -> Result<Vec<u8>, String> {
-    let compression = if (0..=9).contains(&compression_level) {
-        flate2::Compression::new(compression_level as u32)
-    } else {
-        flate2::Compression::default()
-    };
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    while start < bam.len() {
-        let mut end = (start + 60_000).min(bam.len());
-        loop {
-            let before = out.len();
-            match write_bgzf_block(&mut out, &bam[start..end], compression) {
-                Ok(()) => break,
-                Err(_) if end > start + 1 => {
-                    out.truncate(before);
-                    end = start + (end - start) / 2;
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        start = end;
-    }
-    write_bgzf_block(&mut out, &[], compression)?;
-    Ok(out)
+    crate::bam_functions::bgzf_compress_bam(bam, compression_level)
 }
 
 /// Command-line arguments (lossy UTF-8 conversion; kept for library users).

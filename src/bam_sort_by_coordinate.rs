@@ -115,6 +115,12 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
         }
     }
 
+    // bam_cat: one header (from the first bin file), then all bin records.
+    result.output_bam = bamfunctions_l77_outbamwriteheader(
+        &p.sam_header_sorted_coord,
+        &genome.chr_name_all,
+        &genome.chr_length_all,
+    );
     for ibin in 0..n_bins {
         let bam_bin_name = format!("{}/b{}", p.out_bam_sort_tmp_dir, ibin);
         if !result.bin_outputs[ibin].is_empty() {
@@ -126,4 +132,26 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
     }
 
     Ok(result)
+}
+
+/// Collect the per-thread temporary bin "files" (in-memory streams) in the
+/// order bamSortByCoordinate/BAMbinSort* expect: for each bin, one stream per
+/// thread; for the last (unmapped) bin, each thread's stream followed by its
+/// `<bin>.BySJout` stream.
+pub fn bamsortbycoordinate_collect_temp_files(
+    p: &crate::parameters_chimeric::Parameters,
+    ra_chunks: &[crate::read_align_chunk::ReadAlignChunk],
+) -> Vec<Vec<Vec<u8>>> {
+    let n_bins = p.out_bam_coord_nbins as usize;
+    let mut files = vec![Vec::new(); n_bins];
+    for (ibin, bin_files) in files.iter_mut().enumerate() {
+        for chunk in ra_chunks.iter().take(p.run_thread_n.max(0) as usize) {
+            let bam = &chunk.chunk_out_bam_coord;
+            bin_files.push(bam.bin_streams.get(ibin).cloned().unwrap_or_default());
+            if ibin + 1 == n_bins {
+                bin_files.push(bam.by_sjout_stream.clone());
+            }
+        }
+    }
+    files
 }

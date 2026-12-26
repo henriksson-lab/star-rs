@@ -170,6 +170,10 @@ pub struct Parameters {
     pub limit_sjdb_insert_nsj: u32,
     pub out_bam_sorting_bin_start: Vec<u64>,
     pub bam_sorting_log: String,
+    /// Run-time state that upstream writes into the shared `P` during mapping
+    /// and that all chunks/threads must see. Clones of `Parameters` share it.
+    /// See `read_align_chunk_map_chunk::SharedMapState`.
+    pub shared_map_state: crate::read_align_chunk_map_chunk::SharedMapStateHandle,
     pub limit_bam_sort_ram: u64,
     pub limit_genome_generate_ram: u64,
     pub limit_nreads_soft: u64,

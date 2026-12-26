@@ -19,6 +19,9 @@ pub struct BAMoutput {
     pub bin_buffers: Vec<Vec<u8>>,
     pub bin_streams: Vec<Vec<u8>>,
     pub bin_stream_by_sjout: Vec<bool>,
+    /// Contents of the `<bin>.BySJout` temp file of the unmapped bin
+    /// (written after coordUnmappedPrepareBySJout).
+    pub by_sjout_stream: Vec<u8>,
     pub bgzf_bam: Vec<u8>,
     pub bam_dir: String,
 }
@@ -79,6 +82,7 @@ pub fn bamoutput_l9_bamoutput_bamoutput(
         bin_buffers,
         bin_streams,
         bin_stream_by_sjout,
+        by_sjout_stream: Vec::new(),
         bgzf_bam: Vec::new(),
         bam_dir,
     }
@@ -103,6 +107,21 @@ pub fn bamoutput_l36_bamoutput_bamoutput(
         n_bins: 0,
         ..Default::default()
     }
+}
+
+/// `binStream[iBin]->write(binStart[iBin],binBytes[iBin]); binBytes[iBin]=0;`
+/// After coordUnmappedPrepareBySJout the stream of that bin is the
+/// `<bin>.BySJout` file.
+fn bin_stream_write(bam_output: &mut crate::bam_output::BAMoutput, i_bin: usize) {
+    let buf = std::mem::take(&mut bam_output.bin_buffers[i_bin]);
+    if bam_output.bin_stream_by_sjout.get(i_bin).copied().unwrap_or(false) {
+        bam_output.by_sjout_stream.extend_from_slice(&buf);
+    } else {
+        bam_output.bin_streams[i_bin].extend_from_slice(&buf);
+    }
+    bam_output.bin_buffers[i_bin] = buf;
+    bam_output.bin_buffers[i_bin].clear();
+    bam_output.bin_bytes[i_bin] = 0;
 }
 
 #[doc = "Original `BAMoutput::unsortedOneAlign` at STAR/source/BAMoutput.cpp:52. Args: bamIn: char, bamSize: uint, bamSize2: uint"]
@@ -237,9 +256,7 @@ pub fn bamoutput_l77_bamoutput_coordonealign(
         })?;
     if needed > limit {
         if bam_output.n_bins > 1 || i_bin == (p.out_bam_coord_nbins - 1) as usize {
-            bam_output.bin_streams[i_bin].extend_from_slice(&bam_output.bin_buffers[i_bin]);
-            bam_output.bin_buffers[i_bin].clear();
-            bam_output.bin_bytes[i_bin] = 0;
+            bin_stream_write(bam_output, i_bin);
         } else {
             bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
             bamoutput_l77_bamoutput_coordonealign(bam_output, p, bam_in, bam_size, i_read)?;
@@ -281,27 +298,33 @@ pub fn bamoutput_l118_bamoutput_coordbins(
 ) -> Result<(), String> {
     bam_output.n_bins = p.out_bam_coord_nbins;
 
-    if p.out_bam_sorting_bin_start[0] != 0 {
-        let mut start_pos = Vec::with_capacity(bam_output.bin_total_n[0] as usize + 1);
+    // Bin starts are computed once per run, by the first coordBins call (on
+    // any thread/chunk) that has mapped reads, and shared through
+    // Parameters::shared_map_state (upstream: shared P under mutexBAMsortBins).
+    let n_bins = bam_output.n_bins as usize;
+    let bin_total_n0 = bam_output.bin_total_n[0];
+    let bin_buffer0 = &bam_output.bin_buffers[0];
+    let mut log = String::new();
+    crate::read_align_chunk_map_chunk::shared_bam_sorting_bins_determine(p, |p| {
+        if bin_total_n0 == 0 {
+            // STAR-DEVIATION: upstream reads the uninitialized startPos[0] here
+            // and sets every bin start to garbage. With no mapped reads there
+            // is nothing to base the bins on; leave them undetermined so a
+            // later coordBins call with data determines them.
+            return Ok(None);
+        }
+        let mut start_pos = Vec::with_capacity(bin_total_n0 as usize + 1);
         let mut ib = 0usize;
-        for _ in 0..bam_output.bin_total_n[0] {
-            if ib + 12 > bam_output.bin_buffers[0].len() {
+        for _ in 0..bin_total_n0 {
+            if ib + 12 > bin_buffer0.len() {
                 return Err(
                     "malformed BAM coordinate bin buffer: truncated record header".to_string(),
                 );
             }
-            let bam_in32_0 =
-                u32::from_le_bytes(bam_output.bin_buffers[0][ib..ib + 4].try_into().unwrap());
-            let bam_in32_1 = u32::from_le_bytes(
-                bam_output.bin_buffers[0][ib + 4..ib + 8]
-                    .try_into()
-                    .unwrap(),
-            );
-            let bam_in32_2 = u32::from_le_bytes(
-                bam_output.bin_buffers[0][ib + 8..ib + 12]
-                    .try_into()
-                    .unwrap(),
-            );
+            let bam_in32_0 = u32::from_le_bytes(bin_buffer0[ib..ib + 4].try_into().unwrap());
+            let bam_in32_1 = u32::from_le_bytes(bin_buffer0[ib + 4..ib + 8].try_into().unwrap());
+            let bam_in32_2 =
+                u32::from_le_bytes(bin_buffer0[ib + 8..ib + 12].try_into().unwrap());
             start_pos.push(((bam_in32_1 as u64) << 32) | bam_in32_2 as u64);
             let next = ib
                 .checked_add(bam_in32_0 as usize)
@@ -309,7 +332,7 @@ pub fn bamoutput_l118_bamoutput_coordbins(
                 .ok_or_else(|| {
                     "malformed BAM coordinate bin buffer: record size overflow".to_string()
                 })?;
-            if next > bam_output.bin_buffers[0].len() {
+            if next > bin_buffer0.len() {
                 return Err(
                     "malformed BAM coordinate bin buffer: truncated record body".to_string()
                 );
@@ -318,25 +341,26 @@ pub fn bamoutput_l118_bamoutput_coordbins(
         }
         start_pos.sort_unstable();
 
-        p.bam_sorting_log.push_str(&format!(
-            "BAM sorting: {} mapped reads\n",
-            bam_output.bin_total_n[0]
-        ));
-        p.bam_sorting_log
-            .push_str("BAM sorting bins genomic start loci:\n");
+        log.push_str(&format!("BAM sorting: {} mapped reads\n", bin_total_n0));
+        log.push_str("BAM sorting bins genomic start loci:\n");
 
-        p.out_bam_sorting_bin_start[0] = 0;
-        for ib in 1..(bam_output.n_bins - 1) as usize {
-            p.out_bam_sorting_bin_start[ib] = start_pos
-                [bam_output.bin_total_n[0] as usize / (bam_output.n_bins as usize - 1) * ib];
-            p.bam_sorting_log.push_str(&format!(
+        let mut bins = p.out_bam_sorting_bin_start.clone();
+        if bins.len() < n_bins {
+            bins.resize(n_bins, 0);
+        }
+        bins[0] = 0;
+        for ib in 1..n_bins.saturating_sub(1) {
+            bins[ib] = start_pos[bin_total_n0 as usize / (n_bins - 1) * ib];
+            log.push_str(&format!(
                 "{}\t{}\t{}\n",
                 ib,
-                p.out_bam_sorting_bin_start[ib] >> 32,
-                (p.out_bam_sorting_bin_start[ib] << 32) >> 32
+                bins[ib] >> 32,
+                (bins[ib] << 32) >> 32
             ));
         }
-    }
+        Ok(Some(bins))
+    })?;
+    p.bam_sorting_log.push_str(&log);
 
     let bin_total_n_old = bam_output.bin_total_n[0];
     let bin_start_old = bam_output.bin_buffers[0].clone();
@@ -389,9 +413,7 @@ pub fn bamoutput_l168_bamoutput_coordflush(
         bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
     }
     for i_bin in 0..bam_output.n_bins as usize {
-        bam_output.bin_streams[i_bin].extend_from_slice(&bam_output.bin_buffers[i_bin]);
-        bam_output.bin_buffers[i_bin].clear();
-        bam_output.bin_bytes[i_bin] = 0;
+        bin_stream_write(bam_output, i_bin);
     }
     Ok(())
 }
@@ -402,8 +424,10 @@ pub fn bamoutput_l179_bamoutput_coordunmappedpreparebysjout(
     p: &crate::parameters_chimeric::Parameters,
 ) {
     let i_bin = (p.out_bam_coord_nbins - 1) as usize;
-    bam_output.bin_streams[i_bin].extend_from_slice(&bam_output.bin_buffers[i_bin]);
-    bam_output.bin_buffers[i_bin].clear();
-    bam_output.bin_bytes[i_bin] = 0;
+    if i_bin >= bam_output.bin_buffers.len() {
+        return;
+    }
+    bin_stream_write(bam_output, i_bin);
+    // binStream[iBin] now refers to "<bin>.BySJout"
     bam_output.bin_stream_by_sjout[i_bin] = true;
 }

@@ -66,11 +66,11 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
         }
     }
 
-    let mut bgzf_bin = bamfunctions_l77_outbamwriteheader(
-        &p.sam_header_sorted_coord,
-        &genome.chr_name_all,
-        &genome.chr_length_all,
-    );
+    // Upstream writes a BAM header into every temporary bin file, and bam_cat
+    // keeps only the first one when concatenating. Here bins hold records
+    // only; bamSortByCoordinate writes the single header.
+    let _ = (p, genome);
+    let mut bgzf_bin = Vec::new();
 
     while !start_pos.is_empty() {
         let (start_key, it) = {
@@ -87,9 +87,12 @@ pub fn bambinsortunmapped_l5_bambinsortunmapped(
             .unwrap_or(u64::MAX);
 
         loop {
-            let (record, bam_size) = current_records[it]
-                .take()
-                .expect("BAMbinSortUnmapped current record missing");
+            let Some((record, bam_size)) = current_records[it].take() else {
+                return Err(format!(
+                    "EXITING because of FATAL ERROR: malformed temporary bam file: {}",
+                    bam_in_file[it]
+                ));
+            };
             bgzf_bin.extend_from_slice(&record[..bam_size as usize]);
 
             let file_bytes = temp_files.get(it).map(|v| v.as_slice()).unwrap_or(&[]);

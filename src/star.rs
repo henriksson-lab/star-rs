@@ -1074,24 +1074,12 @@ pub fn star_l58_main(
             .push_str(&String::from_utf8_lossy(&chunk_cat));
     }
 
-    let mut chunk_bam_bin_files = Vec::<Vec<Vec<u8>>>::new();
+    let chunk_bam_bin_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
+        crate::bam_sort_by_coordinate::bamsortbycoordinate_collect_temp_files(&p, &ra_chunks)
+    } else {
+        Vec::new()
+    };
     let bam_temp_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
-        let n_bins = p.out_bam_coord_nbins as usize;
-        chunk_bam_bin_files.resize_with(n_bins, Vec::new);
-        for ibin in 0..n_bins {
-            for chunk in ra_chunks.iter().take(p.run_thread_n as usize) {
-                let stream = chunk
-                    .chunk_out_bam_coord
-                    .bin_streams
-                    .get(ibin)
-                    .cloned()
-                    .unwrap_or_default();
-                chunk_bam_bin_files[ibin].push(stream);
-                if ibin == n_bins - 1 {
-                    chunk_bam_bin_files[ibin].push(Vec::new());
-                }
-            }
-        }
         chunk_bam_bin_files.as_slice()
     } else {
         temp_files_by_bam_bin
