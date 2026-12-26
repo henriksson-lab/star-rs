@@ -361,9 +361,10 @@ fn parameters_input_parameters_scans_defaults_files_and_command_line() {
         p.command_line_full
             .contains("--outFileNamePrefix \"with space/\"")
     );
+    // C++ printValues: each vector value followed by three spaces
     assert!(
         p.command_line_full
-            .contains("--readFilesIn file_1.fq file_2.fq")
+            .contains("--readFilesIn file_1.fq   file_2.fq   ")
     );
     assert!(
         state
