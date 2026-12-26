@@ -397,7 +397,7 @@ fn sorted_bam_multi_chunk_single_header_and_sorted_records() {
     let f = fixture("multichunk", "");
     let mut r1 = Vec::new();
     let mut r2 = Vec::new();
-    for i in 0..400usize {
+    for i in 0..4000usize {
         let s = (i * 13) % 5500;
         r1.push((format!("p{i}"), f.chr1[s..s + 50].to_string()));
         r2.push((format!("p{i}"), rc(&f.chr1[s + 250..s + 300])));
@@ -418,15 +418,15 @@ fn sorted_bam_multi_chunk_single_header_and_sorted_records() {
             "--outBAMsortingBinsN",
             "4",
             "--limitIObufferSize",
-            "30000",
-            "30000",
+            "220000",
+            "220000",
         ],
     )
     .unwrap();
     let raw = inflate(&out.join("Aligned.sortedByCoord.out.bam"));
     assert_eq!(raw.windows(4).filter(|w| w == b"BAM\x01").count(), 1);
     let recs = bam_records(&raw);
-    assert_eq!(recs.len(), 800);
+    assert_eq!(recs.len(), 8000);
     let key = |r: &Vec<u8>| {
         (
             i32::from_le_bytes(r[4..8].try_into().unwrap()) as u32,
@@ -437,7 +437,7 @@ fn sorted_bam_multi_chunk_single_header_and_sorted_records() {
     // NH is written with the smallest integer type, as upstream
     assert!(recs.iter().all(|r| r.windows(4).any(|w| w == b"NHC\x01")));
     let unsorted = bam_records(&inflate(&out.join("Aligned.out.bam")));
-    assert_eq!(unsorted.len(), 800);
+    assert_eq!(unsorted.len(), 8000);
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
 
