@@ -600,12 +600,7 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 .iter()
                 .find(|(name, _)| name == wl_name)
                 .map(|(_, contents)| contents.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "EXITING because of FATAL ERROR: could not open CB whitelist file {}",
-                        wl_name
-                    )
-                })?;
+                .ok_or_else(|| whitelist_open_error(wl_name, 310))?;
             p_solo.cb_wl.clear();
             for seq1 in wl_contents.split_whitespace() {
                 if seq1.len() != p_solo.cb_l as usize {
@@ -699,12 +694,7 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 .iter()
                 .find(|(name, _)| name == wl_name)
                 .map(|(_, contents)| contents.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "EXITING because of FATAL ERROR: could not open CB whitelist file {}",
-                        wl_name
-                    )
-                })?;
+                .ok_or_else(|| whitelist_open_error(wl_name, 375))?;
             for seq1 in wl_contents.split_whitespace() {
                 let mut cb1 = 0_u64;
                 if sequencefuns_l249_convertnuclstrtoint64(seq1, &mut cb1) != -1 {
@@ -1167,4 +1157,15 @@ fn solo_cell_filter_number<T: std::str::FromStr>(value: &str, filter_type: &str)
             "EXITING because of fatal PARAMETERS error: invalid numerical parameter \"{value}\" for --soloCellFilter {filter_type}\nSOLUTION: use numerical values for the --soloCellFilter parameters\n"
         )
     })
+}
+
+/// ifstrOpen (streamFuns.cpp:124) failure for a CB whitelist file
+/// (ParametersSolo.cpp:310 / :375).
+fn whitelist_open_error(wl_name: &str, line: u32) -> String {
+    crate::error_warning::fatal_error(
+        crate::error_warning::EXIT_CODE_FILE_OPEN,
+        format!(
+            "ParametersSolo.cpp:{line}:initialize: exiting because of *INPUT FILE* error: could not open input file {wl_name}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: check the path and permissions of the CB whitelist file: {wl_name}\n"
+        ),
+    )
 }

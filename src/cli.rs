@@ -276,13 +276,12 @@ fn run_cli_impl(
     let mut whitelist_contents = Vec::new();
     for file_name in whitelist_names {
         if file_name != "-" && file_name != "None" {
-            let contents = std::fs::read_to_string(&file_name).map_err(|_| {
-                format!(
-                    "EXITING because of FATAL ERROR: could not open CB whitelist file {}",
-                    file_name
-                )
-            })?;
-            whitelist_contents.push((file_name, contents));
+            // a file that cannot be read is reported by ParametersSolo
+            // initialize (ifstrOpen, after the other solo parameter checks)
+            if let Ok(bytes) = std::fs::read(&file_name) {
+                let contents = String::from_utf8_lossy(&bytes).into_owned();
+                whitelist_contents.push((file_name, contents));
+            }
         }
     }
 
@@ -637,64 +636,8 @@ fn write_result_files(
         }
         std::fs::write(path, &result.log_final_out).map_err(|e| e.to_string())?;
     }
-    if let Some(solo_result) = &result.solo_cell_filtering
-        && let Some(cell_filtering) = &solo_result.cell_filtering
-        && let Some(output_results) = &cell_filtering.output_results
-    {
-        for (path, contents) in &output_results.files {
-            if let Some(parent) = Path::new(path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, contents).map_err(|e| e.to_string())?;
-        }
-    }
-    if let Some(solo_result) = &result.solo_process_and_output {
-        for dir in &solo_result.created_directories {
-            if !dir.is_empty() {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| format!("could not create STARsolo directory {dir}: {e}"))?;
-            }
-        }
-        for (path, contents) in &solo_result.files {
-            if let Some(parent) = Path::new(path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    format!("could not create parent directory for STARsolo output {path}: {e}")
-                })?;
-            }
-            std::fs::write(path, contents)
-                .map_err(|e| format!("could not write STARsolo output {path}: {e}"))?;
-        }
-        #[cfg(unix)]
-        {
-            for (target, link) in &solo_result.symlinks {
-                if target.is_empty() || link.is_empty() {
-                    continue;
-                }
-                if let Some(parent) = Path::new(link).parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        format!(
-                            "could not create parent directory for STARsolo symlink {link}: {e}"
-                        )
-                    })?;
-                }
-                match std::os::unix::fs::symlink(target, link) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(err) => {
-                        return Err(format!(
-                            "could not create STARsolo symlink {link} -> {target}: {err}"
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    // STARsolo outputs (and soloCellFiltering outputs) are written to disk
+    // while they are computed, as upstream does: nothing to write here.
     if !streamed
         && result.parameters.out_sam_bool
         && result.parameters.out_std != "SAM"
