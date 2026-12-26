@@ -129,6 +129,7 @@ where
     let check_mates = p.read_files_type_n != 10 && n_real_streams >= p.read_nends as usize;
 
     let mut line = Vec::<u8>::new();
+    let mut eof_logged = false;
     let retain_chunk_inputs = real_context.is_none();
     while !chunk.no_reads_left {
         if p.out_filter_by_sjout_stage < 2 {
@@ -140,6 +141,15 @@ where
             loop {
                 let next_char = match peek_byte(&mut *read_in[0])? {
                     None => {
+                        // STAR: peek() at EOF returns -1 and logs once; afterwards
+                        // the stream is !good() and the read loop is skipped.
+                        if !eof_logged {
+                            eof_logged = true;
+                            result.log_main.push_str(&format!(
+                                "Thread #{} end of input stream, nextChar=-1\n",
+                                chunk.i_thread
+                            ));
+                        }
                         if check_mates && p.out_filter_by_sjout_stage != 2 {
                             for imate in 1..p.read_nends as usize {
                                 if matches!(peek_byte(&mut *read_in[imate])?, Some(b'@' | b'>')) {
