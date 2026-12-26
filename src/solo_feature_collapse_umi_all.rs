@@ -4,6 +4,31 @@
 
 use crate::*;
 
+/// Stable sort of the `stride`-word records in `arr` (C++ qsort on the strided array): one index
+/// vector and one copy instead of one heap Vec per record. A trailing partial record is left as is.
+pub(crate) fn solo_sort_strided_records<F>(arr: &mut [u32], stride: usize, mut cmp: F)
+where
+    F: FnMut(&[u32], &[u32]) -> std::cmp::Ordering,
+{
+    if stride == 0 {
+        return;
+    }
+    let n = arr.len() / stride;
+    if n < 2 {
+        return;
+    }
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    {
+        let rec = |i: u32| &arr[i as usize * stride..(i as usize + 1) * stride];
+        order.sort_by(|&a, &b| cmp(rec(a), rec(b)));
+    }
+    let mut sorted = Vec::with_capacity(n * stride);
+    for &i in &order {
+        sorted.extend_from_slice(&arr[i as usize * stride..(i as usize + 1) * stride]);
+    }
+    arr[..n * stride].copy_from_slice(&sorted);
+}
+
 #[doc = "Original `SoloFeature::collapseUMIall` at STAR/source/SoloFeature_collapseUMIall.cpp:11. Args: "]
 pub fn solofeature_collapseumiall_l11_solofeature_collapseumiall(
     solo_feature: &mut crate::solo_feature::SoloFeature,
@@ -98,22 +123,18 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
     }
 
     let icb = i_cb as usize;
-    let mut r_gu = solo_feature.r_cbp.get(icb).cloned().unwrap_or_default();
+    let mut r_gu = match solo_feature.r_cbp.get_mut(icb) {
+        Some(v) => std::mem::take(v),
+        None => Vec::new(),
+    };
     let r_n = solo_feature.n_read_per_cb.get(icb).copied().unwrap_or(0);
 
-    let mut records = Vec::<Vec<u32>>::with_capacity(r_n as usize);
-    for rec in r_gu.chunks(stride).take(r_n as usize) {
-        records.push(rec.to_vec());
-    }
-    records.sort_by(|a, b| {
+    r_gu.truncate((r_n as usize).saturating_mul(stride).min(r_gu.len()) / stride * stride);
+    solo_sort_strided_records(&mut r_gu, stride, |a, b| {
         a[RGU_G]
             .cmp(&b[RGU_G])
             .then_with(|| a[RGU_U].cmp(&b[RGU_U]))
     });
-    r_gu.clear();
-    for rec in records {
-        r_gu.extend_from_slice(&rec);
-    }
 
     let mut gid1 = u32::MAX;
     let mut n_genes = 0_usize;
@@ -211,15 +232,7 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
             continue;
         }
 
-        let mut gene_records = Vec::<Vec<u32>>::with_capacity(n_r0);
-        for rec in r_gu[start..end].chunks(stride) {
-            gene_records.push(rec.to_vec());
-        }
-        gene_records.sort_by(|a, b| a[RGU_U].cmp(&b[RGU_U]));
-        for (irec, rec) in gene_records.iter().enumerate() {
-            let pos = start + irec * stride;
-            r_gu[pos..pos + stride].copy_from_slice(rec);
-        }
+        solo_sort_strided_records(&mut r_gu[start..end], stride, |a, b| a[RGU_U].cmp(&b[RGU_U]));
 
         let mut i_r1 = 0_usize;
         let mut u1 = u32::MAX;
@@ -508,11 +521,7 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
         let m_start = g_read_s[n_genes] as usize;
         let m_end = g_read_s[n_genes + n_genes_mult] as usize;
         let n_rm = (m_end - m_start) / stride;
-        let mut multi_records = Vec::<Vec<u32>>::with_capacity(n_rm);
-        for rec in r_gu[m_start..m_end].chunks(stride) {
-            multi_records.push(rec.to_vec());
-        }
-        multi_records.sort_by(|a, b| {
+        solo_sort_strided_records(&mut r_gu[m_start..m_end], stride, |a, b| {
             a[RGU_U]
                 .cmp(&b[RGU_U])
                 .then_with(|| {
@@ -523,10 +532,6 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                 })
                 .then_with(|| a[RGU_G].cmp(&b[RGU_G]))
         });
-        for (irec, rec) in multi_records.iter().enumerate() {
-            let pos = m_start + irec * stride;
-            r_gu[pos..pos + stride].copy_from_slice(rec);
-        }
 
         let mut gene_read_count = std::collections::BTreeMap::<u32, u32>::new();
         let mut n_rumi = 0_u32;
@@ -816,20 +821,13 @@ pub fn solofeature_collapseumiall_l580_solofeature_umiarraycorrect_cr(
 ) -> u32 {
     let stride = umi_array_stride as usize;
     let n_records = n_u0 as usize;
-    let mut records = Vec::<Vec<u32>>::with_capacity(n_records);
-    for i in 0..n_records {
-        records.push(umi_arr[i * stride..(i + 1) * stride].to_vec());
-    }
-    records.sort_by(
-        |a, b| match solofeature_collapseumiall_l540_funcomparesolo1(a, b) {
+    solo_sort_strided_records(&mut umi_arr[..n_records * stride], stride, |a, b| {
+        match solofeature_collapseumiall_l540_funcomparesolo1(a, b) {
             x if x < 0 => std::cmp::Ordering::Less,
             x if x > 0 => std::cmp::Ordering::Greater,
             _ => std::cmp::Ordering::Equal,
-        },
-    );
-    for i in 0..n_records {
-        umi_arr[i * stride..(i + 1) * stride].copy_from_slice(&records[i]);
-    }
+        }
+    });
 
     for iu in (0..n_records * stride).step_by(stride) {
         umi_arr[iu + 2] = umi_arr[iu];
@@ -873,20 +871,13 @@ pub fn solofeature_collapseumiall_l617_solofeature_umiarraycorrect_directional(
 ) -> u32 {
     let stride = umi_array_stride as usize;
     let n_records = n_u0 as usize;
-    let mut records = Vec::<Vec<u32>>::with_capacity(n_records);
-    for i in 0..n_records {
-        records.push(umi_arr[i * stride..(i + 1) * stride].to_vec());
-    }
-    records.sort_by(
-        |a, b| match servicefuns_l39_funcomparenumbersreverseshift::<u32, 1>(a, b) {
+    solo_sort_strided_records(&mut umi_arr[..n_records * stride], stride, |a, b| {
+        match servicefuns_l39_funcomparenumbersreverseshift::<u32, 1>(a, b) {
             x if x < 0 => std::cmp::Ordering::Less,
             x if x > 0 => std::cmp::Ordering::Greater,
             _ => std::cmp::Ordering::Equal,
-        },
-    );
-    for i in 0..n_records {
-        umi_arr[i * stride..(i + 1) * stride].copy_from_slice(&records[i]);
-    }
+        }
+    });
 
     for iu in (0..n_records * stride).step_by(stride) {
         umi_arr[iu + 2] = umi_arr[iu];
