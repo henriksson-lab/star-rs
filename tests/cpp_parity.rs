@@ -1299,7 +1299,7 @@ fn rust_matches_original_star_bam_outputs() {
         state ^= state << 17;
         state
     };
-    let mut rand_seq = |n: usize, next: &mut dyn FnMut() -> u64| -> String {
+    let rand_seq = |n: usize, next: &mut dyn FnMut() -> u64| -> String {
         (0..n).map(|_| b"ACGT"[(next() % 4) as usize] as char).collect()
     };
     let chr1 = rand_seq(8000, &mut next);
