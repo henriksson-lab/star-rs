@@ -1,11 +1,10 @@
-use clap::{Arg, Command};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
 use crate::{
     genome_genomeload_l18_genome_genomeload, genome_l15_genome_genome,
-    parameters_l310_parameters_inputparameters, star_l58_main,
+    star_l58_main,
     transcriptome_l7_transcriptome_transcriptome, transcriptome_l156_transcriptome_quantsoutput,
 };
 use crate::{Parameters, StarMainResult, Transcriptome};
@@ -62,22 +61,164 @@ fn bgzf_compress_bam_bytes(bam: &[u8], compression_level: i32) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// Command-line arguments (lossy UTF-8 conversion; kept for library users).
 pub fn cli_args() -> Vec<String> {
-    let args: Vec<String> = std::env::args().collect();
-    let _ = Command::new("STAR")
-        .disable_help_flag(true)
-        .disable_version_flag(true)
-        .arg(
-            Arg::new("star_args")
-                .num_args(0..)
-                .allow_hyphen_values(true)
-                .trailing_var_arg(true),
-        )
-        .try_get_matches_from(args.clone());
-    args
+    std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
+/// Command-line arguments as UTF-8 strings. star-rs handles parameter values
+/// and paths as UTF-8, so a non-UTF-8 argument is a fatal parameter error
+/// (instead of the panic of `std::env::args`).
+pub fn cli_args_os() -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    for arg in std::env::args_os() {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(arg) => {
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING because of FATAL INPUT ERROR: command-line argument is not valid UTF-8: {}\nSOLUTION: star-rs requires UTF-8 parameter values and file names; rename the file or use a symbolic link with a UTF-8 name\n",
+                        arg.to_string_lossy()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// State shared between the CLI driver and its error handler.
+#[derive(Clone, Debug, Default)]
+pub struct CliContext {
+    /// Log.out path, once it has been created (C++ creates it right after
+    /// scanning the initial command-line parameters).
+    pub log_out_path: Option<String>,
+    /// Log.out text accumulated before the main run (parameters, genome).
+    pub log_main: String,
+}
+
+/// Library entry point. Runs STAR in-process and returns the result.
+///
+/// Library callers that use argv[0] == "STAR" and the default
+/// `--outFileNamePrefix ./` get an in-memory run without filesystem side
+/// effects (no Log.out, outputs or temporary directories in the current
+/// directory). The `star-rs` binary always uses [`run_cli_binary`], which
+/// behaves like upstream STAR regardless of argv[0].
 pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
+    run_cli_impl(args, false, &mut CliContext::default())
+}
+
+/// Entry point of the `star-rs` binary: runs STAR, writes stdout/stderr like
+/// upstream and returns the process exit code.
+pub fn run_cli_binary(args: &[String]) -> i32 {
+    let mut ctx = CliContext::default();
+    match run_cli_impl(args, true, &mut ctx) {
+        Ok(result) => match print_result_stdout(&result) {
+            Ok(()) => result.exit_code,
+            // C++ is killed by SIGPIPE when the reader of --outStd closes the
+            // pipe; report the conventional 128+SIGPIPE status quietly.
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => 141,
+            Err(err) => {
+                report_fatal_error(
+                    &ctx,
+                    &crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_FILE_WRITE,
+                        format!("EXITING because of fatal OUTPUT error: could not write to stdout: {}\n", err),
+                    ),
+                )
+            }
+        },
+        Err(err) => report_fatal_error(&ctx, &err),
+    }
+}
+
+/// Print a fatal error like C++ `exitWithError` (stderr and Log.out) and
+/// return its exit code.
+pub fn report_fatal_error(ctx: &CliContext, err: &str) -> i32 {
+    let (code, message, log_only) = crate::error_warning::fatal_error_parts(err);
+    let raw_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let text = if log_only {
+        message.clone()
+    } else {
+        crate::error_warning::exit_with_error_text(&message, raw_time)
+    };
+    if !log_only {
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(text.as_bytes());
+        let _ = stderr.flush();
+    }
+    if let Some(path) = &ctx.log_out_path {
+        let mut contents = ctx.log_main.clone();
+        contents.push_str(&text);
+        let _ = std::fs::write(path, contents);
+    }
+    code
+}
+
+fn now_raw_time() -> libc::time_t {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(0)
+}
+
+/// C++ `createDirectory(outFileNamePrefix, ...)` (streamFuns.cpp:10): create
+/// the directory part of the prefix and its parents.
+fn create_prefix_directory(prefix: &str) -> Result<(), String> {
+    let dir_path = match prefix.rfind('/') {
+        Some(pos) => &prefix[..=pos],
+        None => return Ok(()),
+    };
+    if Path::new(dir_path).is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir_path).map_err(|err| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
+            format!(
+                "EXITING because of fatal OUTPUT FILE error: could not create output directory: {} for --outFileNamePrefix {}\n ERROR: {}\nSOLUTION: check the path and permissions.\n",
+                dir_path.trim_end_matches('/'),
+                prefix,
+                err
+            ),
+        )
+    })
+}
+
+fn read_parameter_files(names: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut files = Vec::new();
+    if names.first().map(String::as_str).unwrap_or("-") == "-" {
+        return Ok(files);
+    }
+    for file_name in names {
+        let contents = std::fs::read(file_name).map_err(|_| {
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_PARAMETER,
+                format!(
+                    "EXITING because of fatal input ERROR: could not open user-defined parameters file {}\n",
+                    file_name
+                ),
+            )
+        })?;
+        files.push((
+            file_name.clone(),
+            String::from_utf8_lossy(&contents).into_owned(),
+        ));
+    }
+    Ok(files)
+}
+
+fn run_cli_impl(
+    args: &[String],
+    binary: bool,
+    ctx: &mut CliContext,
+) -> Result<StarMainResult, String> {
     if args.len() <= 1 || (args.len() == 2 && (args[1] == "-h" || args[1] == "--help")) {
         return star_l58_main(
             args,
@@ -92,68 +233,66 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
             &[],
         );
     }
+    // Parameters.cpp:339-342: --version anywhere prints the version, exit 0
+    if args.iter().skip(1).any(|arg| arg == "--version") {
+        return Ok(StarMainResult {
+            usage: "2.7.11b\n".to_string(),
+            exit_code: 0,
+            ..Default::default()
+        });
+    }
 
-    let mut parameters = Parameters::default();
-    let parameter_files = parameter_files_from_args(args)?;
-    let mut manifest_name = Option::<String>::None;
-    for (_, contents) in &parameter_files {
-        for line in contents.lines() {
-            let mut fields = line.split_whitespace();
-            if fields.next() == Some("readFilesManifest") {
-                manifest_name = fields.next().map(ToString::to_string);
-            }
-        }
+    let initial = crate::parameters_initial_scan(args, PARAMETERS_DEFAULT)?;
+    let initial_prefix = crate::parameters_scanned_values(&initial, "outFileNamePrefix")
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let write_files = binary
+        || !(args.first().map(String::as_str) == Some("STAR") && initial_prefix == "./");
+    if write_files {
+        create_prefix_directory(&initial_prefix)?;
+        let log_path = format!("{}Log.out", initial_prefix);
+        std::fs::write(&log_path, "").map_err(|_| {
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_PARAMETER,
+                format!(
+                    "EXITING because of FATAL ERROR: could not create output file: {}\nSOLUTION: check if the path {} exists and you have permissions to write there\n",
+                    log_path, initial_prefix
+                ),
+            )
+        })?;
+        ctx.log_out_path = Some(log_path);
     }
-    let mut ii_manifest = 1;
-    while ii_manifest < args.len() {
-        let arg = &args[ii_manifest];
-        if arg == "--readFilesManifest" {
-            ii_manifest += 1;
-            if ii_manifest < args.len() && !args[ii_manifest].starts_with("--") {
-                manifest_name = Some(args[ii_manifest].clone());
-            }
-            while ii_manifest < args.len() && !args[ii_manifest].starts_with("--") {
-                ii_manifest += 1;
-            }
-            continue;
-        } else if let Some(value) = arg.strip_prefix("--readFilesManifest=") {
-            manifest_name = Some(value.to_string());
-        }
-        ii_manifest += 1;
-    }
-    let manifest_contents = match manifest_name.as_deref() {
-        Some("-") | None => None,
-        Some(file_name) => Some(std::fs::read_to_string(file_name).map_err(|_| {
+
+    let parameter_files =
+        read_parameter_files(&crate::parameters_scanned_values(&initial, "parametersFiles"))?;
+    let all_sources =
+        crate::parameters_scan_all_sources(args, PARAMETERS_DEFAULT, &parameter_files)?;
+    let manifest_name = crate::parameters_scanned_values(&all_sources, "readFilesManifest")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "-".to_string());
+    let manifest_contents = if manifest_name == "-" {
+        None
+    } else {
+        Some(std::fs::read_to_string(&manifest_name).map_err(|_| {
             format!(
                 "EXITING because of FATAL INPUT FILE error: could not open readFileManifest file {}",
-                file_name
+                manifest_name
             )
-        })?),
+        })?)
     };
-    let mut whitelist_names = Vec::<String>::new();
-    let mut ii = 1;
-    while ii < args.len() {
-        let arg = &args[ii];
-        if arg == "--soloCBwhitelist" {
-            ii += 1;
-            while ii < args.len() && !args[ii].starts_with("--") {
-                whitelist_names.extend(args[ii].split_whitespace().map(ToString::to_string));
-                ii += 1;
-            }
-            continue;
-        } else if let Some(value) = arg.strip_prefix("--soloCBwhitelist=") {
-            whitelist_names.extend(value.split_whitespace().map(ToString::to_string));
-        }
-        ii += 1;
-    }
-    for (_, contents) in &parameter_files {
-        for line in contents.lines() {
-            let mut fields = line.split_whitespace();
-            if fields.next() == Some("soloCBwhitelist") {
-                whitelist_names.extend(fields.map(ToString::to_string));
-            }
-        }
-    }
+    // CB whitelists are only read when STARsolo is used (C++ ignores them
+    // otherwise).
+    let solo_type = crate::parameters_scanned_values(&all_sources, "soloType")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "None".to_string());
+    let mut whitelist_names = if solo_type == "None" {
+        Vec::new()
+    } else {
+        crate::parameters_scanned_values(&all_sources, "soloCBwhitelist")
+    };
     whitelist_names.sort();
     whitelist_names.dedup();
     let mut whitelist_contents = Vec::new();
@@ -168,56 +307,101 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
             whitelist_contents.push((file_name, contents));
         }
     }
-    let _scan_state = parameters_l310_parameters_inputparameters(
+
+    let mut parameters = Parameters::default();
+    let mut log_on_error = String::new();
+    let scan_state = match crate::parameters_inputparameters_logged(
         &mut parameters,
         args,
         PARAMETERS_DEFAULT,
         &parameter_files,
         manifest_contents.as_deref(),
         &whitelist_contents,
-    )?;
+        &mut log_on_error,
+    ) {
+        Ok(state) => state,
+        Err(err) => {
+            ctx.log_main = log_on_error;
+            return Err(err);
+        }
+    };
+    ctx.log_main = scan_state.log_main.clone();
 
-    let genome = if parameters
+    let run_mode = parameters
         .run_mode_in
         .first()
-        .map(|s| s == "alignReads")
-        .unwrap_or(true)
-    {
-        Some(load_genome_from_parameters(&mut parameters)?)
+        .cloned()
+        .unwrap_or_else(|| "alignReads".to_string());
+    let align_reads_mode = run_mode == "alignReads" || run_mode.is_empty();
+
+    if write_files {
+        prepare_run_directories(&mut parameters, &scan_state, align_reads_mode)?;
+    }
+
+    let mut genome_load_stdout = String::new();
+    let genome = if align_reads_mode {
+        let (genome, load) = load_genome_from_parameters_with_result(&mut parameters)?;
+        ctx.log_main.push_str(&load.log_main);
+        genome_load_stdout = load.log_stdout.clone();
+        if load.removed_shared_memory {
+            // star-rs never keeps genomes in shared memory, so there is never
+            // a genome to remove (Genome_genomeLoad.cpp:190-194).
+            return Err(crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_GENOME_FILES,
+                "EXITING: Did not find the genome in memory, did not remove any genomes from shared memory\n",
+            ));
+        }
+        if load.load_and_exit {
+            let raw_time = now_raw_time();
+            let mut result = StarMainResult {
+                exit_code: 0,
+                ..Default::default()
+            };
+            result.log_stdout = format!(
+                "\t{}\n\tSTAR version: {}   compiled: {}\n{} ..... started STAR run\n{}",
+                parameters.command_line,
+                "2.7.11b",
+                "COMPILATION_TIME_PLACE",
+                crate::timefunctions_l14_timemonthdaytime(raw_time),
+                genome_load_stdout
+            );
+            result.log_main = std::mem::take(&mut ctx.log_main);
+            result.log_main.push_str("WARNING: star-rs does not support shared memory: the genome was loaded and checked, but it is not kept in RAM\n");
+            result.parameters = parameters;
+            if write_files {
+                write_log_out(&result)?;
+            }
+            return Ok(result);
+        }
+        if parameters.p_ge.g_load == "LoadAndKeep" || parameters.p_ge.g_load == "LoadAndRemove" {
+            ctx.log_main.push_str(&format!(
+                "WARNING: star-rs does not support shared memory: --genomeLoad {} is treated as NoSharedMemory\n",
+                parameters.p_ge.g_load
+            ));
+        }
+        Some(genome)
     } else {
         None
     };
 
     let existing_read_files = existing_read_files_from_args(args, Some(&parameters));
-    if parameters.run_mode_in.first().map(String::as_str) == Some("alignReads")
-        || parameters
-            .run_mode_in
-            .first()
-            .map(|s| s.is_empty())
-            .unwrap_or(true)
-    {
-        if !parameters.out_file_tmp.is_empty() {
-            std::fs::create_dir_all(&parameters.out_file_tmp).map_err(|e| e.to_string())?;
-        }
-        if parameters.out_bam_coord && !parameters.out_bam_sort_tmp_dir.is_empty() {
-            std::fs::create_dir_all(&parameters.out_bam_sort_tmp_dir).map_err(|e| e.to_string())?;
-        }
-    }
 
-    let align_reads_mode = parameters.run_mode_in.first().map(String::as_str) == Some("alignReads")
-        || parameters
-            .run_mode_in
-            .first()
-            .map(|s| s.is_empty())
-            .unwrap_or(true);
     let transcriptome = if parameters.quant_yes && align_reads_mode {
         let tr_info_dir = if parameters.p_ge.sjdb_gtf_file == "-" {
             parameters.p_ge.g_dir.clone()
         } else {
             parameters.sjdb_insert_out_dir.clone()
         };
-        let gene_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("geneInfo.tab"))
-            .map_err(|e| e.to_string())?;
+        let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
+        let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_FILE_OPEN,
+                format!(
+                    "Transcriptome.cpp:18:Transcriptome: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: utilize --sjdbGTFfile /path/to/annotations.gtf option at the genome generation step or mapping step\n",
+                    gene_info_path
+                ),
+            )
+        })?;
         let transcript_info =
             std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
         let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
@@ -251,7 +435,7 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
         Some(Transcriptome::default())
     };
 
-    let result = star_l58_main(
+    let mut result = star_l58_main(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
@@ -264,352 +448,370 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
         &[],
     )?;
 
-    if result.exit_code == 0
-        && !result.parameters.out_file_name_prefix.is_empty()
-        && (args.first().map(|arg0| arg0.as_str()) != Some("STAR")
-            || result.parameters.out_file_name_prefix != "./")
-    {
-        let prefix = &result.parameters.out_file_name_prefix;
-        if !result.log_main.is_empty() {
-            let path = format!("{}Log.out", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.log_main).map_err(|e| e.to_string())?;
+    // Log.out: parameter and genome-loading log, then the run log
+    let mut log_main = ctx.log_main.clone();
+    log_main.push_str(&result.log_main);
+    result.log_main = log_main;
+    if !genome_load_stdout.is_empty() {
+        let marker = " ..... started STAR run\n";
+        if let Some(pos) = result.log_stdout.find(marker) {
+            result
+                .log_stdout
+                .insert_str(pos + marker.len(), &genome_load_stdout);
         }
-        if !result.log_progress.is_empty() {
-            let path = format!("{}Log.progress.out", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.log_progress).map_err(|e| e.to_string())?;
-        }
-        if result.parameters.out_std != "Log" && !result.log_stdout.is_empty() {
-            let path = format!("{}Log.std.out", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.log_stdout).map_err(|e| e.to_string())?;
-        }
-        if !result.log_final_out.is_empty() {
-            let path = format!("{}Log.final.out", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.log_final_out).map_err(|e| e.to_string())?;
-        }
-        if let Some(solo_result) = &result.solo_cell_filtering
-            && let Some(cell_filtering) = &solo_result.cell_filtering
-            && let Some(output_results) = &cell_filtering.output_results
-        {
-            for (path, contents) in &output_results.files {
-                if let Some(parent) = Path::new(path).parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(path, contents).map_err(|e| e.to_string())?;
-            }
-        }
-        if let Some(solo_result) = &result.solo_process_and_output {
-            for dir in &solo_result.created_directories {
-                if !dir.is_empty() {
-                    std::fs::create_dir_all(dir)
-                        .map_err(|e| format!("could not create STARsolo directory {dir}: {e}"))?;
-                }
-            }
-            for (path, contents) in &solo_result.files {
-                if let Some(parent) = Path::new(path).parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        format!("could not create parent directory for STARsolo output {path}: {e}")
-                    })?;
-                }
-                std::fs::write(path, contents)
-                    .map_err(|e| format!("could not write STARsolo output {path}: {e}"))?;
-            }
-            #[cfg(unix)]
-            {
-                for (target, link) in &solo_result.symlinks {
-                    if target.is_empty() || link.is_empty() {
-                        continue;
-                    }
-                    if let Some(parent) = Path::new(link).parent()
-                        && !parent.as_os_str().is_empty()
-                    {
-                        std::fs::create_dir_all(parent).map_err(|e| {
-                            format!(
-                                "could not create parent directory for STARsolo symlink {link}: {e}"
-                            )
-                        })?;
-                    }
-                    match std::os::unix::fs::symlink(target, link) {
-                        Ok(()) => {}
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                        Err(err) => {
-                            return Err(format!(
-                                "could not create STARsolo symlink {link} -> {target}: {err}"
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        if result.parameters.out_sam_bool
-            && result.parameters.out_std != "SAM"
-            && !result.parameters.out_sam_contents.is_empty()
-        {
-            let path = format!("{}Aligned.out.sam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.parameters.out_sam_contents).map_err(|e| e.to_string())?;
-        }
-        if result.parameters.out_bam_unsorted && result.parameters.out_std != "BAM_Unsorted" {
-            let path = format!("{}Aligned.out.bam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut bam = result.parameters.out_bam_unsorted_header.clone();
-            for chunk in &result.read_chunks {
-                if let Some(out_bam) = &chunk.chunk_out_bam_unsorted {
-                    bam.extend_from_slice(&out_bam.bgzf_bam);
-                }
-            }
-            std::fs::write(
-                path,
-                bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression)?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if result.parameters.out_bam_coord
-            && result.parameters.out_std != "BAM_SortedByCoordinate"
-            && let Some(bam_sort) = &result.bam_sort
-            && !bam_sort.output_bam.is_empty()
-        {
-            let path = format!("{}Aligned.sortedByCoord.out.bam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(
-                path,
-                bgzf_compress_bam_bytes(
-                    &bam_sort.output_bam,
-                    result.parameters.out_bam_compression,
-                )?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if result.parameters.quant_tr_sam_bam_yes && result.parameters.out_std != "BAM_Quant" {
-            let path = format!("{}Aligned.toTranscriptome.out.bam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut bam = result.parameters.out_quant_bam_header.clone();
-            for process_chunk in &result.process_chunks {
-                for map_chunk in &process_chunk.map_chunks {
-                    bam.extend_from_slice(&map_chunk.quant_bam_output);
-                }
-            }
-            std::fs::write(
-                path,
-                bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression)?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if result.parameters.p_ch.out_chim_sam_opened {
-            let path = format!("{}Chimeric.out.sam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.parameters.p_ch.out_chim_sam_contents)
-                .map_err(|e| e.to_string())?;
-        }
-        if result.parameters.p_ch.out_chim_junction_opened {
-            let path = format!("{}Chimeric.out.junction", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &result.parameters.p_ch.out_chim_junction_contents)
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(output_sj) = &result.output_sj {
-            let path = format!("{}SJ.out.tab", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, &output_sj.sj_out_tab).map_err(|e| e.to_string())?;
-        }
-        if result.parameters.out_reads_unmapped == "Fastx" {
-            for imate in 0..result.parameters.read_nends as usize {
-                let path = format!("{}Unmapped.out.mate{}", prefix, imate + 1);
-                if let Some(parent) = Path::new(&path).parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let mut contents = String::new();
-                for process_chunk in &result.process_chunks {
-                    for map_chunk in &process_chunk.map_chunks {
-                        if let Some(unmapped) = map_chunk.unmapped_fastx_outputs.get(imate) {
-                            contents.push_str(unmapped);
-                        }
-                    }
-                }
-                std::fs::write(path, contents).map_err(|e| e.to_string())?;
-            }
-        }
-        if let Some(signal) = &result.signal {
-            for (path, contents) in &signal.files {
-                if let Some(parent) = Path::new(path).parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(path, contents).map_err(|e| e.to_string())?;
-            }
-        }
-        if !result.processed_bam_output.is_empty() {
-            let path = format!("{}Processed.out.bam", prefix);
-            if let Some(parent) = Path::new(&path).parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(
-                path,
-                bgzf_compress_bam_bytes(
-                    &result.processed_bam_output,
-                    result.parameters.out_bam_compression,
-                )?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        if result.parameters.quant_ge_count_yes
-            && let Some(transcriptome) = &result.transcriptome
-        {
-            transcriptome_l156_transcriptome_quantsoutput(
-                transcriptome,
-                &format!("{}ReadsPerGene.out.tab", prefix),
-                &result.stats_all,
-            )?;
+    }
+
+    if write_files {
+        write_log_out(&result)?;
+        if result.exit_code == 0 {
+            write_result_files(&result)?;
         }
     }
 
     Ok(result)
 }
 
-pub fn print_result(result: &StarMainResult) {
-    if !result.usage.is_empty() {
-        print!("{}", result.usage);
+/// Temporary and run-time directories, created during parameter processing in
+/// C++ (Parameters.cpp:483-497, 638-639, 788-795, 1008-1016).
+fn prepare_run_directories(
+    p: &mut Parameters,
+    scan_state: &crate::parameter_info::ParametersScanState,
+    align_reads_mode: bool,
+) -> Result<(), String> {
+    let user_tmp_dir = crate::parameters_scanned_values(scan_state, "outTmpDir")
+        .first()
+        .is_some_and(|dir| dir != "-");
+    crate::sysremovedir_prepare_tmp_dir(p, user_tmp_dir)?;
+    if align_reads_mode && p.out_bam_coord && !p.out_bam_sort_tmp_dir.is_empty() {
+        let _ = crate::create_dir_with_perm(&p.out_bam_sort_tmp_dir, p.run_dir_perm);
     }
-    if result.parameters.out_std == "SAM" && !result.parameters.out_sam_contents.is_empty() {
-        print!("{}", result.parameters.out_sam_contents);
-    } else if result.parameters.out_std == "BAM_Unsorted" && result.parameters.out_bam_unsorted {
+    if p.two_pass_yes && !p.two_pass_dir.is_empty() {
+        crate::sysremovedir_recreate_star_dir(&p.two_pass_dir, p.run_dir_perm, "pass1 directory")?;
+    }
+    if align_reads_mode && p.sjdb_insert_yes && !p.sjdb_insert_out_dir.is_empty() {
+        crate::sysremovedir_recreate_star_dir(
+            &p.sjdb_insert_out_dir,
+            p.run_dir_perm,
+            "run-time genome directory directory",
+        )?;
+    }
+    Ok(())
+}
+
+fn write_log_out(result: &StarMainResult) -> Result<(), String> {
+    let prefix = &result.parameters.out_file_name_prefix;
+    if prefix.is_empty() || prefix == "-" {
+        return Ok(());
+    }
+    let path = format!("{}Log.out", prefix);
+    std::fs::write(&path, &result.log_main).map_err(|e| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_FILE_WRITE,
+            format!("EXITING because of fatal OUTPUT error: could not write {}: {}\n", path, e),
+        )
+    })
+}
+
+fn write_result_files(result: &StarMainResult) -> Result<(), String> {
+    if result.parameters.out_file_name_prefix.is_empty() {
+        return Ok(());
+    }
+    let prefix = &result.parameters.out_file_name_prefix;
+    if !result.log_progress.is_empty() {
+        let path = format!("{}Log.progress.out", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &result.log_progress).map_err(|e| e.to_string())?;
+    }
+    if result.parameters.out_std != "Log" && !result.log_stdout.is_empty() {
+        let path = format!("{}Log.std.out", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &result.log_stdout).map_err(|e| e.to_string())?;
+    }
+    if !result.log_final_out.is_empty() {
+        let path = format!("{}Log.final.out", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &result.log_final_out).map_err(|e| e.to_string())?;
+    }
+    if let Some(solo_result) = &result.solo_cell_filtering
+        && let Some(cell_filtering) = &solo_result.cell_filtering
+        && let Some(output_results) = &cell_filtering.output_results
+    {
+        for (path, contents) in &output_results.files {
+            if let Some(parent) = Path::new(path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, contents).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(solo_result) = &result.solo_process_and_output {
+        for dir in &solo_result.created_directories {
+            if !dir.is_empty() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("could not create STARsolo directory {dir}: {e}"))?;
+            }
+        }
+        for (path, contents) in &solo_result.files {
+            if let Some(parent) = Path::new(path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!("could not create parent directory for STARsolo output {path}: {e}")
+                })?;
+            }
+            std::fs::write(path, contents)
+                .map_err(|e| format!("could not write STARsolo output {path}: {e}"))?;
+        }
+        #[cfg(unix)]
+        {
+            for (target, link) in &solo_result.symlinks {
+                if target.is_empty() || link.is_empty() {
+                    continue;
+                }
+                if let Some(parent) = Path::new(link).parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        format!(
+                            "could not create parent directory for STARsolo symlink {link}: {e}"
+                        )
+                    })?;
+                }
+                match std::os::unix::fs::symlink(target, link) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        return Err(format!(
+                            "could not create STARsolo symlink {link} -> {target}: {err}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if result.parameters.out_sam_bool
+        && result.parameters.out_std != "SAM"
+        && !result.parameters.out_sam_contents.is_empty()
+    {
+        let path = format!("{}Aligned.out.sam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &result.parameters.out_sam_contents).map_err(|e| e.to_string())?;
+    }
+    if result.parameters.out_bam_unsorted && result.parameters.out_std != "BAM_Unsorted" {
+        let path = format!("{}Aligned.out.bam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let mut bam = result.parameters.out_bam_unsorted_header.clone();
         for chunk in &result.read_chunks {
             if let Some(out_bam) = &chunk.chunk_out_bam_unsorted {
                 bam.extend_from_slice(&out_bam.bgzf_bam);
             }
         }
-        if let Ok(bam) = bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression) {
-            let _ = std::io::stdout().write_all(&bam);
-        }
-    } else if result.parameters.out_std == "BAM_SortedByCoordinate"
+        std::fs::write(
+            path,
+            bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression)?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if result.parameters.out_bam_coord
+        && result.parameters.out_std != "BAM_SortedByCoordinate"
         && let Some(bam_sort) = &result.bam_sort
+        && !bam_sort.output_bam.is_empty()
     {
-        if let Ok(bam) =
-            bgzf_compress_bam_bytes(&bam_sort.output_bam, result.parameters.out_bam_compression)
+        let path = format!("{}Aligned.sortedByCoord.out.bam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
         {
-            let _ = std::io::stdout().write_all(&bam);
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-    } else if result.parameters.out_std == "BAM_Quant" && result.parameters.quant_tr_sam_bam_yes {
+        std::fs::write(
+            path,
+            bgzf_compress_bam_bytes(
+                &bam_sort.output_bam,
+                result.parameters.out_bam_compression,
+            )?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if result.parameters.quant_tr_sam_bam_yes && result.parameters.out_std != "BAM_Quant" {
+        let path = format!("{}Aligned.toTranscriptome.out.bam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let mut bam = result.parameters.out_quant_bam_header.clone();
         for process_chunk in &result.process_chunks {
             for map_chunk in &process_chunk.map_chunks {
                 bam.extend_from_slice(&map_chunk.quant_bam_output);
             }
         }
-        if let Ok(bam) = bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression) {
-            let _ = std::io::stdout().write_all(&bam);
+        std::fs::write(
+            path,
+            bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression)?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if result.parameters.p_ch.out_chim_sam_opened {
+        let path = format!("{}Chimeric.out.sam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-    } else if !result.log_stdout.is_empty() {
-        print!("{}", result.log_stdout);
+        std::fs::write(path, &result.parameters.p_ch.out_chim_sam_contents)
+            .map_err(|e| e.to_string())?;
     }
-    if !result.log_main.is_empty() {
-        eprint!("{}", result.log_main);
+    if result.parameters.p_ch.out_chim_junction_opened {
+        let path = format!("{}Chimeric.out.junction", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &result.parameters.p_ch.out_chim_junction_contents)
+            .map_err(|e| e.to_string())?;
     }
-    if !result.log_progress.is_empty() {
-        eprint!("{}", result.log_progress);
+    if let Some(output_sj) = &result.output_sj {
+        let path = format!("{}SJ.out.tab", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, &output_sj.sj_out_tab).map_err(|e| e.to_string())?;
     }
-    if !result.log_final_out.is_empty() {
-        eprint!("{}", result.log_final_out);
-    }
-}
-
-pub fn parameter_files_from_args(args: &[String]) -> Result<Vec<(String, String)>, String> {
-    let mut files = Vec::new();
-    let mut ii = 1;
-    while ii < args.len() {
-        let arg = &args[ii];
-        if arg == "--parametersFiles" {
-            ii += 1;
-            while ii < args.len() && !args[ii].starts_with("--") {
-                let value = &args[ii];
-                if value != "-" && !value.is_empty() {
-                    for file_name in value.split_whitespace() {
-                        let contents = std::fs::read_to_string(file_name).map_err(|_| {
-                            format!(
-                                "EXITING: FATAL INPUT ERROR: could not open parameters file {}\n",
-                                file_name
-                            )
-                        })?;
-                        files.push((file_name.to_string(), contents));
+    if result.parameters.out_reads_unmapped == "Fastx" {
+        for imate in 0..result.parameters.read_nends as usize {
+            let path = format!("{}Unmapped.out.mate{}", prefix, imate + 1);
+            if let Some(parent) = Path::new(&path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut contents = String::new();
+            for process_chunk in &result.process_chunks {
+                for map_chunk in &process_chunk.map_chunks {
+                    if let Some(unmapped) = map_chunk.unmapped_fastx_outputs.get(imate) {
+                        contents.push_str(unmapped);
                     }
                 }
-                ii += 1;
             }
-            continue;
-        } else if let Some(value) = arg.strip_prefix("--parametersFiles=")
-            && value != "-"
-            && !value.is_empty()
+            std::fs::write(path, contents).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(signal) = &result.signal {
+        for (path, contents) in &signal.files {
+            if let Some(parent) = Path::new(path).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, contents).map_err(|e| e.to_string())?;
+        }
+    }
+    if !result.processed_bam_output.is_empty() {
+        let path = format!("{}Processed.out.bam", prefix);
+        if let Some(parent) = Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
         {
-            for file_name in value.split_whitespace() {
-                let contents = std::fs::read_to_string(file_name).map_err(|_| {
-                    format!(
-                        "EXITING: FATAL INPUT ERROR: could not open parameters file {}\n",
-                        file_name
-                    )
-                })?;
-                files.push((file_name.to_string(), contents));
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(
+            path,
+            bgzf_compress_bam_bytes(
+                &result.processed_bam_output,
+                result.parameters.out_bam_compression,
+            )?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if result.parameters.quant_ge_count_yes
+        && let Some(transcriptome) = &result.transcriptome
+    {
+        transcriptome_l156_transcriptome_quantsoutput(
+            transcriptome,
+            &format!("{}ReadsPerGene.out.tab", prefix),
+            &result.stats_all,
+        )?;
+    }
+    Ok(())
+}
+
+/// Write the stdout part of a result (usage, --outStd stream or the stdout
+/// log) without panicking on a closed pipe.
+pub fn print_result_stdout(result: &StarMainResult) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    if !result.usage.is_empty() {
+        out.write_all(result.usage.as_bytes())?;
+    }
+    let p = &result.parameters;
+    if p.out_std == "SAM" && !p.out_sam_contents.is_empty() {
+        out.write_all(p.out_sam_contents.as_bytes())?;
+    } else if p.out_std == "BAM_Unsorted" && p.out_bam_unsorted {
+        let mut bam = p.out_bam_unsorted_header.clone();
+        for chunk in &result.read_chunks {
+            if let Some(out_bam) = &chunk.chunk_out_bam_unsorted {
+                bam.extend_from_slice(&out_bam.bgzf_bam);
             }
         }
-        ii += 1;
+        let bam = bgzf_compress_bam_bytes(&bam, p.out_bam_compression)
+            .map_err(std::io::Error::other)?;
+        out.write_all(&bam)?;
+    } else if p.out_std == "BAM_SortedByCoordinate"
+        && let Some(bam_sort) = &result.bam_sort
+    {
+        let bam = bgzf_compress_bam_bytes(&bam_sort.output_bam, p.out_bam_compression)
+            .map_err(std::io::Error::other)?;
+        out.write_all(&bam)?;
+    } else if p.out_std == "BAM_Quant" && p.quant_tr_sam_bam_yes {
+        let mut bam = p.out_quant_bam_header.clone();
+        for process_chunk in &result.process_chunks {
+            for map_chunk in &process_chunk.map_chunks {
+                bam.extend_from_slice(&map_chunk.quant_bam_output);
+            }
+        }
+        let bam = bgzf_compress_bam_bytes(&bam, p.out_bam_compression)
+            .map_err(std::io::Error::other)?;
+        out.write_all(&bam)?;
+    } else if !result.log_stdout.is_empty() {
+        out.write_all(result.log_stdout.as_bytes())?;
     }
-    Ok(files)
+    out.flush()
+}
+
+/// Print the stdout part of a result (kept for library users; errors such
+/// as a closed pipe are ignored). Logs are written to files, not stderr.
+pub fn print_result(result: &StarMainResult) {
+    let _ = print_result_stdout(result);
+}
+
+/// Read the user-defined parameter files named by --parametersFiles (an
+/// initial command-line parameter), parsed with C++ stream semantics.
+pub fn parameter_files_from_args(args: &[String]) -> Result<Vec<(String, String)>, String> {
+    let initial = crate::parameters_initial_scan(args, PARAMETERS_DEFAULT)?;
+    read_parameter_files(&crate::parameters_scanned_values(&initial, "parametersFiles"))
 }
 
 pub fn existing_read_files_from_args(
@@ -667,6 +869,14 @@ pub fn existing_read_files_from_args(
 pub fn load_genome_from_parameters(
     parameters: &mut Parameters,
 ) -> Result<crate::Genome, String> {
+    load_genome_from_parameters_with_result(parameters).map(|(genome, _)| genome)
+}
+
+/// Load the genome and return the genome-loading result (logs and the
+/// --genomeLoad Remove / LoadAndExit flags).
+pub fn load_genome_from_parameters_with_result(
+    parameters: &mut Parameters,
+) -> Result<(crate::Genome, crate::parameters_chimeric::GenomeLoadResult), String> {
     let mut genome = genome_l15_genome_genome(parameters.p_ge.clone());
     let genome_dir = Path::new(&parameters.p_ge.g_dir);
     let genome_parameters =
@@ -719,7 +929,7 @@ pub fn load_genome_from_parameters(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as libc::time_t)
         .unwrap_or(0);
-    let _ = genome_genomeload_l18_genome_genomeload(
+    let load = genome_genomeload_l18_genome_genomeload(
         &mut genome,
         parameters,
         genome_parameters.as_deref(),
@@ -732,5 +942,5 @@ pub fn load_genome_from_parameters(
         sjdb_info.as_deref(),
         raw_time,
     )?;
-    Ok(genome)
+    Ok((genome, load))
 }

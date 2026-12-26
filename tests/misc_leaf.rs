@@ -3802,6 +3802,7 @@ fn star_main_genome_generate_writes_index_and_removes_tmp() {
         version_genome: "test-version".to_string(),
         run_mode_in: vec!["genomeGenerate".to_string()],
         out_file_tmp: tmp.to_str().unwrap().to_string(),
+        out_file_tmp_created: true,
         limit_genome_generate_ram: 10_000,
         limit_sjdb_insert_nsj: 0,
         p_ge: ParametersGenome {
@@ -3879,6 +3880,7 @@ fn star_main_align_reads_with_injected_genome_finishes_and_closes_reads() {
         out_sam_type: vec!["None".to_string()],
         out_sam_mode: "None".to_string(),
         out_file_tmp: tmp.to_str().unwrap().to_string(),
+        out_file_tmp_created: true,
         out_tmp_keep: "None".to_string(),
         read_files_in: vec!["r1.fq".to_string()],
         read_in_open: vec![true],

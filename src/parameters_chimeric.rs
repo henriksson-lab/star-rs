@@ -11,6 +11,8 @@ pub struct Parameters {
     pub command_line: String,
     pub version_genome: String,
     pub out_file_tmp: String,
+    /// true only when this run created `out_file_tmp` (it may then be removed)
+    pub out_file_tmp_created: bool,
     pub run_thread_n: i32,
     pub run_rng_seed: i32,
     pub run_dir_perm: u32,

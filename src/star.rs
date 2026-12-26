@@ -124,10 +124,8 @@ pub fn star_l58_main(
             result.genome_generate.push(gen_orig);
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result
             .log_main
@@ -615,10 +613,8 @@ pub fn star_l58_main(
             return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
 
-        if !p.out_file_tmp.is_empty() {
-            if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-                result.removed_tmp = true;
-            }
+        if sysremovedir_remove_created_tmp(&p) {
+            result.removed_tmp = true;
         }
         result.exit_code = 0;
         result.parameters = p;
@@ -1249,10 +1245,8 @@ pub fn star_l58_main(
     ));
     result.log_main.push_str("ALL DONE!\n");
 
-    if p.out_tmp_keep == "None" && !p.out_file_tmp.is_empty() {
-        if sysremovedir_l25_sysremovedir(std::path::Path::new(&p.out_file_tmp)).is_ok() {
-            result.removed_tmp = true;
-        }
+    if p.out_tmp_keep == "None" && sysremovedir_remove_created_tmp(&p) {
+        result.removed_tmp = true;
     }
     result.killed_read_command_pids =
         parameters_closereadsfiles_l5_parameters_closereadsfiles(&mut p);
