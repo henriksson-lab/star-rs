@@ -10,6 +10,20 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("star_rs_{label}_{}_{}", std::process::id(), unique))
 }
 
+/// Locate the original STAR binary: `STAR_RS_ORIGINAL_STAR` if set, otherwise the
+/// vendored prebuilt binary matching the host OS.
+fn original_star_bin(manifest_dir: &Path) -> PathBuf {
+    if let Ok(p) = std::env::var("STAR_RS_ORIGINAL_STAR") {
+        return PathBuf::from(p);
+    }
+    let rel = if cfg!(target_os = "macos") {
+        "STAR/bin/MacOSX_x86_64/STAR"
+    } else {
+        "STAR/bin/Linux_x86_64_static/STAR"
+    };
+    manifest_dir.join(rel)
+}
+
 fn run_original_star(star_bin: &Path, args: &[String]) {
     let run_dir = unique_temp_dir("original_star_cwd");
     std::fs::create_dir_all(&run_dir).unwrap();
@@ -134,7 +148,7 @@ const TWENTY_READ_FASTQ: &str = concat!(
 #[test]
 fn rust_matches_original_star_on_twenty_read_window_stress_fixture() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -258,7 +272,7 @@ fn real_world_conformance_from_env_matches_original_star_core_sam_fields() {
         return;
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping real-world conformance: {} is absent",
@@ -427,7 +441,7 @@ fn real_world_conformance_from_env_matches_original_star_core_sam_fields() {
 #[test]
 fn rust_matches_original_star_on_cpp_generated_unique_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -580,7 +594,7 @@ fn rust_matches_original_star_on_cpp_generated_unique_read() {
 #[test]
 fn rust_matches_original_star_too_many_paired_repeated_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -678,7 +692,7 @@ fn rust_matches_original_star_too_many_paired_repeated_read() {
 #[test]
 fn rust_matches_original_star_high_nmax_paired_repeated_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -783,7 +797,7 @@ fn rust_matches_original_star_high_nmax_paired_repeated_read() {
 #[test]
 fn rust_matches_original_star_annotated_spliced_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -923,7 +937,7 @@ fn rust_matches_original_star_annotated_spliced_read() {
 #[test]
 fn rust_matches_original_star_novel_spliced_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
@@ -1057,7 +1071,7 @@ fn rust_matches_original_star_novel_spliced_read() {
 #[test]
 fn rust_matches_original_star_chimeric_split_read() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let star_bin = manifest_dir.join("STAR/bin/Linux_x86_64_static/STAR");
+    let star_bin = original_star_bin(&manifest_dir);
     if !star_bin.exists() {
         eprintln!(
             "skipping original STAR parity test: {} is absent",
