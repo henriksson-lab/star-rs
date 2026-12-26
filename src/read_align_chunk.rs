@@ -27,6 +27,10 @@ pub struct ReadAlignChunk {
     pub chunk_out_chim_junction_path: Option<String>,
     pub chunk_out_unmapped_reads_paths: Vec<String>,
     pub chunk_out_filter_by_sjout_files: Vec<String>,
+    /// Paths of the per-thread BySJout temp files (`_STARtmp/FilterBySJoutFiles.mate*.thread*`).
+    pub chunk_out_filter_by_sjout_paths: Vec<String>,
+    /// Output streams of the run (default: none, outputs stay in the results).
+    pub out_sinks: crate::in_out_streams::OutputSinksHandle,
     pub wasp_ra_present: bool,
     pub pe_merge_ra_present: bool,
     pub log_main: String,
@@ -65,8 +69,8 @@ pub struct ReadAlignChunkProcessChunksResult {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BamSortByCoordinateResult {
+    /// Uncompressed sorted BAM (only when it is not streamed to a file).
     pub output_bam: Vec<u8>,
-    pub bin_outputs: Vec<Vec<u8>>,
     pub bin_names: Vec<String>,
     pub removed_files: Vec<String>,
     pub max_mem: u64,
@@ -164,21 +168,23 @@ pub fn readalignchunk_l5_readalignchunk_readalignchunk(
     }
 
     let mut chunk_out_filter_by_sjout_files = Vec::new();
+    let mut chunk_out_filter_by_sjout_paths = Vec::new();
     if p.out_filter_type == "BySJout" {
         let prefix = format!("{}/FilterBySJoutFiles.mate1.thread", p.out_file_tmp);
         let (_file, file_name, log) =
             readalignchunk_l116_readalignchunk_chunkfstreamopen(&prefix, i_chunk)?;
         log_main.push_str(&log);
-        // The temp file is created as in STAR, but the held-back stage-1 records
-        // are kept in this in-memory buffer, which must start empty.
-        let _ = file_name;
+        // Held-back stage-1 records are collected per chunk in this buffer and
+        // appended to the temp file at the end of each chunk when the run
+        // streams its outputs (otherwise they stay in memory).
+        chunk_out_filter_by_sjout_paths.push(file_name);
         chunk_out_filter_by_sjout_files.push(String::new());
         if p.read_nends == 2 {
             let prefix = format!("{}/FilterBySJoutFiles.mate2.thread", p.out_file_tmp);
             let (_file, file_name, log) =
                 readalignchunk_l116_readalignchunk_chunkfstreamopen(&prefix, i_chunk)?;
             log_main.push_str(&log);
-            let _ = file_name;
+            chunk_out_filter_by_sjout_paths.push(file_name);
             chunk_out_filter_by_sjout_files.push(String::new());
         }
     }
@@ -204,6 +210,8 @@ pub fn readalignchunk_l5_readalignchunk_readalignchunk(
         chunk_out_chim_junction_path,
         chunk_out_unmapped_reads_paths,
         chunk_out_filter_by_sjout_files,
+        chunk_out_filter_by_sjout_paths,
+        out_sinks: Default::default(),
         wasp_ra_present: p.wasp_yes,
         pe_merge_ra_present: p.pe_overlap_nbases_min > 0,
         log_main,

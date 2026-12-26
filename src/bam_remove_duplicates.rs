@@ -237,170 +237,292 @@ pub fn bamremoveduplicates_l114_bamremoveduplicates(
     mate2_bases_n: u32,
     mark_multi: bool,
 ) -> Result<(), String> {
-    let malformed =
-        || "EXITING because of fatal ERROR: malformed BAM record for deduplication\n".to_string();
-    let aux_start = |record: &[u32]| -> Option<usize> {
-        let name_len = ((record[3] << 24) >> 24) as usize;
-        let n_cigar = ((record[4] << 16) >> 16) as usize;
-        let seq_len = record[5] as usize;
-        let end = 36usize
-            .checked_add(name_len)?
-            .checked_add(n_cigar.checked_mul(4)?)?
-            .checked_add(seq_len.div_ceil(2))?
-            .checked_add(seq_len)?;
-        // block_size+4 = record length in bytes
-        let rec_len = (record[0] as usize).checked_add(4)?;
-        if end > rec_len || rec_len > record.len() * 4 {
-            return None;
-        }
-        Some(end)
-    };
-
-    // bam_aux_get + bam_aux2i
-    let bam_aux_i = |record: &[u32], tag: &[u8; 2]| -> Result<Option<i32>, String> {
-        let mut pos = aux_start(record).ok_or_else(malformed)?;
-        let end = record[0] as usize + 4;
-        let b = |i: usize| byte_at(record, i).unwrap_or(0);
-        let rd = |i: usize, n: usize| -> Result<[u8; 4], String> {
-            if i + n > end {
-                return Err(malformed());
-            }
-            let mut v = [0u8; 4];
-            for k in 0..n {
-                v[k] = b(i + k);
-            }
-            Ok(v)
-        };
-        while pos + 3 <= end {
-            let matches = b(pos) == tag[0] && b(pos + 1) == tag[1];
-            let type_ = b(pos + 2);
-            pos += 3;
-            let (value, size): (Option<i32>, usize) = match type_ {
-                b'A' => (Some(0), 1),
-                b'c' => (Some(rd(pos, 1)?[0] as i8 as i32), 1),
-                b'C' => (Some(rd(pos, 1)?[0] as i32), 1),
-                b's' => {
-                    let v = rd(pos, 2)?;
-                    (Some(i16::from_le_bytes([v[0], v[1]]) as i32), 2)
-                }
-                b'S' => {
-                    let v = rd(pos, 2)?;
-                    (Some(u16::from_le_bytes([v[0], v[1]]) as i32), 2)
-                }
-                b'i' => (Some(i32::from_le_bytes(rd(pos, 4)?)), 4),
-                b'I' => (Some(u32::from_le_bytes(rd(pos, 4)?) as i32), 4),
-                b'f' => (Some(0), 4),
-                b'Z' | b'H' => {
-                    let mut q = pos;
-                    while q < end && b(q) != 0 {
-                        q += 1;
-                    }
-                    if q >= end {
-                        return Err(malformed());
-                    }
-                    (Some(0), q + 1 - pos)
-                }
-                b'B' => {
-                    let sub = rd(pos, 1)?[0];
-                    let cnt = u32::from_le_bytes(rd(pos + 1, 4)?) as usize;
-                    let es = match sub {
-                        b'c' | b'C' => 1,
-                        b's' | b'S' => 2,
-                        b'i' | b'I' | b'f' => 4,
-                        _ => return Err(malformed()),
-                    };
-                    (Some(0), 5 + cnt.checked_mul(es).ok_or_else(malformed)?)
-                }
-                _ => return Err(malformed()),
-            };
-            if matches {
-                // bam_aux2i returns 0 for non-integer types
-                return Ok(match type_ {
-                    b'c' | b'C' | b's' | b'S' | b'i' | b'I' => value,
-                    _ => Some(0),
-                });
-            }
-            pos += size;
-        }
-        Ok(None)
-    };
-
-    const DUP_FLAG_WORD: u32 = 0x400 << 16;
-    let as_ordering = |x: i32| x.cmp(&0);
-
-    let process_group = |bam_records: &mut [Vec<u32>], group: &mut Vec<usize>| -> Result<(), String> {
-        // qsort by name, then pairs by coordinate/flag/CIGAR/sequence. Rust's
-        // sorts are stable; upstream's qsort is not (only matters for exact
-        // ties, i.e. records with identical names and mate flag).
-        group.sort_by(|&a, &b| {
-            as_ordering(bamremoveduplicates_l13_funcomparenames(&bam_records[a], &bam_records[b]))
-        });
-        let pair_n = group.len() / 2;
-        let mut pairs: Vec<[usize; 2]> =
-            (0..pair_n).map(|ii| [group[ii * 2], group[ii * 2 + 1]]).collect();
-        let cmp = |a: &[usize; 2], b: &[usize; 2], recs: &[Vec<u32>]| {
-            bamremoveduplicates_l72_funcomparecoordflagcigarseq(
-                &recs[a[0]],
-                &recs[a[1]],
-                &recs[b[0]],
-                &recs[b[1]],
-                mate2_bases_n,
-            )
-        };
-        pairs.sort_by(|a, b| as_ordering(cmp(a, b, bam_records)));
-
-        let mut best_score = -999;
-        let mut best_pair = 0usize;
-        for pp in 0..pairs.len() {
-            let score = bam_aux_i(&bam_records[pairs[pp][0]], b"AS")?.ok_or_else(|| {
-                "EXITING because of fatal ERROR: SAM tag AS is missing from a read, but it's required for deduplication. \nSOLUTION: re-generate BAM file with NH and AS tags.".to_string()
-            })?;
-            if score > best_score {
-                best_score = score;
-                best_pair = pp;
-            }
-            if pp == pairs.len() - 1 || cmp(&pairs[pp], &pairs[pp + 1], bam_records) != 0 {
-                bam_records[pairs[best_pair][1]][4] ^= DUP_FLAG_WORD;
-                bam_records[pairs[best_pair][0]][4] ^= DUP_FLAG_WORD;
-                best_score = -999;
-            }
-        }
-        group.clear();
-        Ok(())
-    };
-
-    let mut group = Vec::<usize>::new();
-    let mut chr_s = 0u32;
-    let mut right_max = 0u32;
+    let mut dedup = BamDedupStream::new(mate2_bases_n, mark_multi, u64::MAX);
+    let mut out_idx = 0usize;
     for idx in 0..bam_records.len() {
-        if bam_records[idx].len() < 9 {
-            return Err(malformed());
+        let record = std::mem::take(&mut bam_records[idx]);
+        let len = record.len() * 4;
+        let push = dedup.push(record, len);
+        // records are emitted in input order, never ahead of the input
+        for (rec, _) in dedup.take_ready() {
+            bam_records[out_idx] = rec;
+            out_idx += 1;
         }
-        let n_mult = bam_aux_i(&bam_records[idx], b"NH")?.ok_or_else(|| {
-            "EXITING because of fatal ERROR: SAM tag NH is missing from a read, but it's required for deduplication. \nSOLUTION: re-generate BAM file with NH and AS tags.".to_string()
-        })?;
-        if n_mult == 1 || (n_mult > 1 && mark_multi) {
-            bam_records[idx][4] |= DUP_FLAG_WORD;
-        }
-        let chr_e = bam_records[idx][1];
-        let left_e = bam_records[idx][2];
-        let right_e = bam_records[idx][7];
-        if idx == 0 {
-            chr_s = chr_e;
-        }
-        if chr_e != chr_s || (right_max > 0 && left_e > right_max) {
-            process_group(bam_records, &mut group)?;
-            right_max = 0;
-            chr_s = chr_e;
-        }
-        if n_mult == 1 {
-            dedup_validate_record(&bam_records[idx])?;
-            group.push(idx);
-            if right_e > left_e {
-                right_max = right_max.max(right_e);
+        if let Err(err) = push {
+            // put back what is still pending so the slice stays complete
+            for (rec, _) in dedup.take_pending() {
+                bam_records[out_idx] = rec;
+                out_idx += 1;
             }
+            return Err(err);
         }
     }
-    process_group(bam_records, &mut group)?;
+    let finish = dedup.finish();
+    for (rec, _) in dedup.take_ready().into_iter().chain(dedup.take_pending()) {
+        bam_records[out_idx] = rec;
+        out_idx += 1;
+    }
+    finish
+}
+
+/// Streaming bamRemoveDuplicates: records (as native-endian u32 words, with
+/// their byte length) are pushed in file order; a group is processed as soon
+/// as it closes, and its records (plus the multimappers between them) become
+/// ready for output in input order. Memory is bounded by one group, like
+/// upstream's `bamLengthMax` (= limitBAMsortRAM, 16e9 when 0) buffer.
+pub struct BamDedupStream {
+    mate2_bases_n: u32,
+    mark_multi: bool,
+    bam_length_max: u64,
+    pending: Vec<Vec<u32>>,
+    pending_lens: Vec<usize>,
+    pending_bytes: u64,
+    group: Vec<usize>,
+    ready: Vec<(Vec<u32>, usize)>,
+    chr_s: u32,
+    right_max: u32,
+    first: bool,
+}
+
+impl BamDedupStream {
+    pub fn new(mate2_bases_n: u32, mark_multi: bool, bam_length_max: u64) -> BamDedupStream {
+        BamDedupStream {
+            mate2_bases_n,
+            mark_multi,
+            bam_length_max,
+            pending: Vec::new(),
+            pending_lens: Vec::new(),
+            pending_bytes: 0,
+            group: Vec::new(),
+            ready: Vec::new(),
+            chr_s: 0,
+            right_max: 0,
+            first: true,
+        }
+    }
+
+    /// Records ready for output (in input order).
+    pub fn take_ready(&mut self) -> Vec<(Vec<u32>, usize)> {
+        std::mem::take(&mut self.ready)
+    }
+
+    fn take_pending(&mut self) -> Vec<(Vec<u32>, usize)> {
+        self.group.clear();
+        self.pending_bytes = 0;
+        let lens = std::mem::take(&mut self.pending_lens);
+        std::mem::take(&mut self.pending).into_iter().zip(lens).collect()
+    }
+
+    fn close_group(&mut self) -> Result<(), String> {
+        let mut group = std::mem::take(&mut self.group);
+        dedup_process_group(&mut self.pending, &mut group, self.mate2_bases_n)?;
+        self.group = group;
+        let ready = self.take_pending();
+        self.ready.extend(ready);
+        Ok(())
+    }
+
+    pub fn push(&mut self, mut record: Vec<u32>, record_len: usize) -> Result<(), String> {
+        if record.len() < 9 {
+            self.pending.push(record);
+            self.pending_lens.push(record_len);
+            return Err(dedup_malformed());
+        }
+        let n_mult = match dedup_bam_aux_i(&record, b"NH") {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                self.pending.push(record);
+                self.pending_lens.push(record_len);
+                return Err("EXITING because of fatal ERROR: SAM tag NH is missing from a read, but it's required for deduplication. \nSOLUTION: re-generate BAM file with NH and AS tags.".to_string());
+            }
+            Err(err) => {
+                self.pending.push(record);
+                self.pending_lens.push(record_len);
+                return Err(err);
+            }
+        };
+        if n_mult == 1 || (n_mult > 1 && self.mark_multi) {
+            record[4] |= DUP_FLAG_WORD;
+        }
+        let chr_e = record[1];
+        let left_e = record[2];
+        let right_e = record[7];
+        if self.first {
+            self.chr_s = chr_e;
+            self.first = false;
+        }
+        if chr_e != self.chr_s || (self.right_max > 0 && left_e > self.right_max) {
+            self.close_group()?;
+            self.right_max = 0;
+            self.chr_s = chr_e;
+        }
+        if self.pending_bytes + record_len as u64 > self.bam_length_max {
+            self.pending.push(record);
+            self.pending_lens.push(record_len);
+            return Err(format!(
+                "EXITING because of fatal ERROR: not enough memory for marking duplicates \nSOLUTION: re-run STAR with at least --limitBAMsortRAM {}",
+                self.bam_length_max.saturating_mul(2)
+            ));
+        }
+        let idx = self.pending.len();
+        if n_mult == 1 {
+            if let Err(err) = dedup_validate_record(&record) {
+                self.pending.push(record);
+                self.pending_lens.push(record_len);
+                return Err(err);
+            }
+            self.group.push(idx);
+            if right_e > left_e {
+                self.right_max = self.right_max.max(right_e);
+            }
+        }
+        self.pending.push(record);
+        self.pending_lens.push(record_len);
+        self.pending_bytes += record_len as u64;
+        Ok(())
+    }
+
+    /// Process the last group; all records become ready.
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.close_group()
+    }
+}
+
+const DUP_FLAG_WORD: u32 = 0x400 << 16;
+
+fn dedup_malformed() -> String {
+    "EXITING because of fatal ERROR: malformed BAM record for deduplication\n".to_string()
+}
+
+fn dedup_aux_start(record: &[u32]) -> Option<usize> {
+    let name_len = ((record[3] << 24) >> 24) as usize;
+    let n_cigar = ((record[4] << 16) >> 16) as usize;
+    let seq_len = record[5] as usize;
+    let end = 36usize
+        .checked_add(name_len)?
+        .checked_add(n_cigar.checked_mul(4)?)?
+        .checked_add(seq_len.div_ceil(2))?
+        .checked_add(seq_len)?;
+    // block_size+4 = record length in bytes
+    let rec_len = (record[0] as usize).checked_add(4)?;
+    if end > rec_len || rec_len > record.len() * 4 {
+        return None;
+    }
+    Some(end)
+}
+
+/// bam_aux_get + bam_aux2i
+fn dedup_bam_aux_i(record: &[u32], tag: &[u8; 2]) -> Result<Option<i32>, String> {
+    let malformed = dedup_malformed;
+    let mut pos = dedup_aux_start(record).ok_or_else(malformed)?;
+    let end = record[0] as usize + 4;
+    let b = |i: usize| byte_at(record, i).unwrap_or(0);
+    let rd = |i: usize, n: usize| -> Result<[u8; 4], String> {
+        if i + n > end {
+            return Err(malformed());
+        }
+        let mut v = [0u8; 4];
+        for k in 0..n {
+            v[k] = b(i + k);
+        }
+        Ok(v)
+    };
+    while pos + 3 <= end {
+        let matches = b(pos) == tag[0] && b(pos + 1) == tag[1];
+        let type_ = b(pos + 2);
+        pos += 3;
+        let (value, size): (Option<i32>, usize) = match type_ {
+            b'A' => (Some(0), 1),
+            b'c' => (Some(rd(pos, 1)?[0] as i8 as i32), 1),
+            b'C' => (Some(rd(pos, 1)?[0] as i32), 1),
+            b's' => {
+                let v = rd(pos, 2)?;
+                (Some(i16::from_le_bytes([v[0], v[1]]) as i32), 2)
+            }
+            b'S' => {
+                let v = rd(pos, 2)?;
+                (Some(u16::from_le_bytes([v[0], v[1]]) as i32), 2)
+            }
+            b'i' => (Some(i32::from_le_bytes(rd(pos, 4)?)), 4),
+            b'I' => (Some(u32::from_le_bytes(rd(pos, 4)?) as i32), 4),
+            b'f' => (Some(0), 4),
+            b'Z' | b'H' => {
+                let mut q = pos;
+                while q < end && b(q) != 0 {
+                    q += 1;
+                }
+                if q >= end {
+                    return Err(malformed());
+                }
+                (Some(0), q + 1 - pos)
+            }
+            b'B' => {
+                let sub = rd(pos, 1)?[0];
+                let cnt = u32::from_le_bytes(rd(pos + 1, 4)?) as usize;
+                let es = match sub {
+                    b'c' | b'C' => 1,
+                    b's' | b'S' => 2,
+                    b'i' | b'I' | b'f' => 4,
+                    _ => return Err(malformed()),
+                };
+                (Some(0), 5 + cnt.checked_mul(es).ok_or_else(malformed)?)
+            }
+            _ => return Err(malformed()),
+        };
+        if matches {
+            // bam_aux2i returns 0 for non-integer types
+            return Ok(match type_ {
+                b'c' | b'C' | b's' | b'S' | b'i' | b'I' => value,
+                _ => Some(0),
+            });
+        }
+        pos += size;
+    }
+    Ok(None)
+}
+
+fn dedup_process_group(
+    bam_records: &mut [Vec<u32>],
+    group: &mut Vec<usize>,
+    mate2_bases_n: u32,
+) -> Result<(), String> {
+    let as_ordering = |x: i32| x.cmp(&0);
+    // qsort by name, then pairs by coordinate/flag/CIGAR/sequence. Rust's
+    // sorts are stable; upstream's qsort is not (only matters for exact
+    // ties, i.e. records with identical names and mate flag).
+    group.sort_by(|&a, &b| {
+        as_ordering(bamremoveduplicates_l13_funcomparenames(&bam_records[a], &bam_records[b]))
+    });
+    let pair_n = group.len() / 2;
+    let mut pairs: Vec<[usize; 2]> =
+        (0..pair_n).map(|ii| [group[ii * 2], group[ii * 2 + 1]]).collect();
+    let cmp = |a: &[usize; 2], b: &[usize; 2], recs: &[Vec<u32>]| {
+        bamremoveduplicates_l72_funcomparecoordflagcigarseq(
+            &recs[a[0]],
+            &recs[a[1]],
+            &recs[b[0]],
+            &recs[b[1]],
+            mate2_bases_n,
+        )
+    };
+    pairs.sort_by(|a, b| as_ordering(cmp(a, b, bam_records)));
+
+    let mut best_score = -999;
+    let mut best_pair = 0usize;
+    for pp in 0..pairs.len() {
+        let score = dedup_bam_aux_i(&bam_records[pairs[pp][0]], b"AS")?.ok_or_else(|| {
+            "EXITING because of fatal ERROR: SAM tag AS is missing from a read, but it's required for deduplication. \nSOLUTION: re-generate BAM file with NH and AS tags.".to_string()
+        })?;
+        if score > best_score {
+            best_score = score;
+            best_pair = pp;
+        }
+        if pp == pairs.len() - 1 || cmp(&pairs[pp], &pairs[pp + 1], bam_records) != 0 {
+            bam_records[pairs[best_pair][1]][4] ^= DUP_FLAG_WORD;
+            bam_records[pairs[best_pair][0]][4] ^= DUP_FLAG_WORD;
+            best_score = -999;
+        }
+    }
+    group.clear();
     Ok(())
 }

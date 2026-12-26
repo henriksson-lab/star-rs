@@ -1863,11 +1863,8 @@ fn cli_align_reads_writes_sorted_bam_output() {
     let bam = bam_payload(&bam);
     assert!(bam.starts_with(b"BAM\x01"));
     assert!(bam.len() > aligned.parameters.out_bam_unsorted_header.len());
-    assert!(aligned
-        .bam_sort
-        .as_ref()
-        .map(|sort| !sort.output_bam.is_empty())
-        .unwrap_or(false));
+    // the sorted BAM is streamed to its file, not kept in the result
+    assert!(aligned.bam_sort.is_some());
     assert!(aligned.log_final_out.contains("Number of input reads |\t1"));
 
     std::fs::remove_dir_all(dir).unwrap();
@@ -2177,7 +2174,7 @@ fn cli_input_alignments_from_bam_marks_duplicates_and_writes_processed_bam() {
     ])
     .unwrap();
     assert_eq!(result.exit_code, 0);
-    assert!(!result.processed_bam_output.is_empty());
+    // written to the file while reading (not kept in the result)
     let processed_path = dir.join("dedup/Processed.out.bam");
     assert!(processed_path.exists());
     let processed_file = std::fs::read(processed_path).unwrap();
@@ -2229,6 +2226,9 @@ fn cli_input_alignments_from_bam_malformed_header_returns_error_without_panic() 
             "inputAlignmentsFromBAM".to_string(),
             "--inputBAMfile".to_string(),
             bam_path.to_str().unwrap().to_string(),
+            // upstream checks the mode before reading the BAM (Parameters.cpp:585-604)
+            "--bamRemoveDuplicatesType".to_string(),
+            "UniqueIdentical".to_string(),
             "--outFileNamePrefix".to_string(),
             out_prefix.to_str().unwrap().to_string(),
         ])
@@ -2272,6 +2272,9 @@ fn cli_input_alignments_from_bam_malformed_record_layout_returns_error_without_p
             "inputAlignmentsFromBAM".to_string(),
             "--inputBAMfile".to_string(),
             bam_path.to_str().unwrap().to_string(),
+            // upstream checks the mode before reading the BAM (Parameters.cpp:585-604)
+            "--bamRemoveDuplicatesType".to_string(),
+            "UniqueIdentical".to_string(),
             "--outFileNamePrefix".to_string(),
             out_prefix.to_str().unwrap().to_string(),
         ])
@@ -2306,6 +2309,9 @@ fn cli_input_alignments_from_bam_malformed_bgzf_returns_error_without_panic() {
             "inputAlignmentsFromBAM".to_string(),
             "--inputBAMfile".to_string(),
             bam_path.to_str().unwrap().to_string(),
+            // upstream checks the mode before reading the BAM (Parameters.cpp:585-604)
+            "--bamRemoveDuplicatesType".to_string(),
+            "UniqueIdentical".to_string(),
             "--outFileNamePrefix".to_string(),
             out_prefix.to_str().unwrap().to_string(),
         ])

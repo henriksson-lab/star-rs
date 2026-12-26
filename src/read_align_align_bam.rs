@@ -111,6 +111,74 @@ pub fn readalign_alignbam_with_annot(
     n_tr_out: u64,
     i_tr_out: u64,
     tr_chr_start: u64,
+    mate_chr: u64,
+    mate_start: u64,
+    mate_strand: i8,
+    align_type: i32,
+    mate_map: Option<[bool; 2]>,
+    out_sam_attr_order: &[i32],
+    annot: Option<AlignBamAnnot<'_>>,
+) -> Result<crate::quantifications::AlignBamResult, String> {
+    readalign_alignbam_core(
+        read_align,
+        p,
+        gen_out,
+        tr_out,
+        n_tr_out,
+        i_tr_out,
+        tr_chr_start,
+        mate_chr,
+        mate_start,
+        mate_strand,
+        align_type,
+        mate_map,
+        out_sam_attr_order,
+        annot,
+        false,
+    )
+}
+
+/// alignBAM for Aligned.toTranscriptome.out.bam records (quantTranscriptome):
+/// `tr_out` is in transcript coordinates and `tr_out.chr` is the transcript
+/// index.
+pub fn readalign_alignbam_transcriptomic(
+    read_align: &mut crate::read_align::ReadAlign,
+    p: &crate::parameters_chimeric::Parameters,
+    gen_out: &crate::genome::Genome,
+    tr_out: &crate::transcript::Transcript,
+    n_tr_out: u64,
+    i_tr_out: u64,
+    out_sam_attr_order: &[i32],
+    annot: Option<AlignBamAnnot<'_>>,
+) -> Result<crate::quantifications::AlignBamResult, String> {
+    readalign_alignbam_core(
+        read_align,
+        p,
+        gen_out,
+        tr_out,
+        n_tr_out,
+        i_tr_out,
+        0,
+        u64::MAX,
+        u64::MAX,
+        0,
+        -1,
+        None,
+        out_sam_attr_order,
+        annot,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn readalign_alignbam_core(
+    read_align: &mut crate::read_align::ReadAlign,
+    p: &crate::parameters_chimeric::Parameters,
+    gen_out: &crate::genome::Genome,
+    tr_out: &crate::transcript::Transcript,
+    n_tr_out: u64,
+    i_tr_out: u64,
+    tr_chr_start: u64,
     mut mate_chr: u64,
     mut mate_start: u64,
     mut mate_strand: i8,
@@ -118,6 +186,7 @@ pub fn readalign_alignbam_with_annot(
     mate_map: Option<[bool; 2]>,
     out_sam_attr_order: &[i32],
     annot: Option<AlignBamAnnot<'_>>,
+    transcriptomic: bool,
 ) -> Result<crate::quantifications::AlignBamResult, String> {
     if p.out_sam_mode == "None" {
         return Ok(crate::quantifications::AlignBamResult::default());
@@ -523,18 +592,26 @@ pub fn readalign_alignbam_with_annot(
                         bam_attr_push_str(&mut attr_out, (&p.out_sam_attr_rg[read_align.read_files_index as usize]).as_bytes(), b"RG")
                     }
                     ATTR_RB => {
+                        // STAR-DEVIATION (upstream bug): for toTranscriptome records
+                        // C++ subtracts genOut.chrStart[trOut.Chr] with Chr = transcript
+                        // index (out of bounds when there are more transcripts than
+                        // chromosomes). The exon coordinates are already transcript
+                        // coordinates there, so the intended offset is 0.
+                        let chr_start = if transcriptomic {
+                            0
+                        } else {
+                            gen_out.chr_start.get(tr_out.chr as usize).copied().unwrap_or(0)
+                        };
                         let mut rb = Vec::new();
                         for ii in i_ex1..=i_ex2 {
                             let ex = tr_out.exons[ii as usize];
                             rb.push((ex[EX_R] + 1) as i32);
                             rb.push((ex[EX_R] + ex[EX_L]) as i32);
+                            rb.push((ex[EX_G] as u64).wrapping_sub(chr_start).wrapping_add(1) as i32);
                             rb.push(
-                                (ex[EX_G] as u64 - gen_out.chr_start[tr_out.chr as usize] + 1)
-                                    as i32,
-                            );
-                            rb.push(
-                                (ex[EX_G] as u64 - gen_out.chr_start[tr_out.chr as usize]
-                                    + ex[EX_L] as u64) as i32,
+                                (ex[EX_G] as u64)
+                                    .wrapping_sub(chr_start)
+                                    .wrapping_add(ex[EX_L] as u64) as i32,
                             );
                         }
                         bam_attr_push_bi(&mut attr_out, &rb, b"rB");

@@ -217,7 +217,7 @@ fn bamoutput_coordinate_unmapped_prepare_flushes_last_bin_to_sjout() {
         ..Default::default()
     };
 
-    bamoutput_l179_bamoutput_coordunmappedpreparebysjout(&mut out, &p);
+    bamoutput_l179_bamoutput_coordunmappedpreparebysjout(&mut out, &p).unwrap();
 
     assert_eq!(out.bin_streams[2], vec![1, 7, 8, 9]);
     assert!(out.bin_buffers[2].is_empty());
@@ -477,9 +477,8 @@ fn bamsortbycoordinate_orchestrates_bins_and_concatenates_existing_bin_outputs()
         result.bin_names,
         vec!["/tmp/star-sort/b0", "/tmp/star-sort/b2"]
     );
-    assert_eq!(result.bin_outputs[0], bin0);
-    assert_eq!(result.bin_outputs[1], Vec::<u8>::new());
-    assert_eq!(result.bin_outputs[2], bin2);
+    // per-bin copies are no longer kept (a7-1: memory); the concatenated
+    // output still contains both sorted bins
     assert_eq!(result.output_bam, expected);
     assert!(p.bam_sorting_log.contains("Max memory needed for sorting"));
 }

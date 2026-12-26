@@ -132,6 +132,7 @@ where
     let mut eof_logged = false;
     let retain_chunk_inputs = real_context.is_none();
     while !chunk.no_reads_left {
+        let mut stage2_stream_result = None;
         if p.out_filter_by_sjout_stage < 2 {
             for imate in 0..p.read_nends as usize {
                 chunk.chunk_in[imate].clear();
@@ -501,6 +502,45 @@ where
                 chunk.chunk_in[imate].push(b'\n');
                 chunk.chunk_in_size_bytes_total[imate] = chunk.chunk_in[imate].len() as u64 - 1;
             }
+        } else if chunk.out_sinks.by_sjout_tmp_files() {
+            // Stage 2 reads the held-back reads from the per-thread temp files
+            // (ReadAlignChunk_processChunks.cpp:245-251), streamed.
+            chunk.no_reads_left = true;
+            let mut files = Vec::with_capacity(p.read_nends as usize);
+            for imate in 0..p.read_nends as usize {
+                let path = chunk
+                    .chunk_out_filter_by_sjout_paths
+                    .get(imate)
+                    .cloned()
+                    .unwrap_or_default();
+                let file = std::fs::File::open(&path).map_err(|err| {
+                    crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_FILE_OPEN,
+                        format!(
+                            "EXITING because of FATAL ERROR: could not open temporary file {}: {}\n",
+                            path, err
+                        ),
+                    )
+                })?;
+                files.push(std::io::BufReader::with_capacity(1 << 16, file));
+            }
+            let mut read_streams: Vec<&mut dyn std::io::BufRead> = files
+                .iter_mut()
+                .map(|file| file as &mut dyn std::io::BufRead)
+                .collect();
+            let map_result = crate::read_align_chunk_map_chunk::readalignchunk_mapchunk_with_read_streams_mut(
+                chunk,
+                p,
+                stats_all,
+                time_current,
+                &mut one_read,
+                match real_context.as_mut() {
+                    Some((map_gen, transcriptome)) => Some((*map_gen, &mut **transcriptome)),
+                    None => None,
+                },
+                &mut read_streams,
+            )?;
+            stage2_stream_result = Some(map_result);
         } else {
             chunk.no_reads_left = true;
             for imate in 0..p.read_nends as usize {
@@ -514,20 +554,25 @@ where
             }
         }
 
-        if retain_chunk_inputs {
-            result.chunk_inputs.push(chunk.chunk_in.clone());
-        }
-        let map_result = readalignchunk_mapchunk_l7_readalignchunk_mapchunk(
-            chunk,
-            p,
-            stats_all,
-            time_current,
-            &mut one_read,
-            match real_context.as_mut() {
-                Some((map_gen, transcriptome)) => Some((*map_gen, &mut **transcriptome)),
-                None => None,
-            },
-        )?;
+        let map_result = match stage2_stream_result.take() {
+            Some(map_result) => map_result,
+            None => {
+                if retain_chunk_inputs {
+                    result.chunk_inputs.push(chunk.chunk_in.clone());
+                }
+                crate::read_align_chunk_map_chunk::readalignchunk_mapchunk_mut(
+                    chunk,
+                    p,
+                    stats_all,
+                    time_current,
+                    &mut one_read,
+                    match real_context.as_mut() {
+                        Some((map_gen, transcriptome)) => Some((*map_gen, &mut **transcriptome)),
+                        None => None,
+                    },
+                )?
+            }
+        };
         result.log_main.push_str(&map_result.log_main);
         result.map_chunks.push(map_result);
 

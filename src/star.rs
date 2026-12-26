@@ -36,6 +36,37 @@ pub fn star_l36_usage(
 #[doc = "Original `main` at STAR/source/STAR.cpp:58. Args: argInN: int, argIn: char"]
 pub fn star_l58_main(
     arg_in: &[String],
+    p: crate::parameters_chimeric::Parameters,
+    parameters_default: &[u8],
+    genome_main_in: Option<crate::genome::Genome>,
+    transcriptome_main_in: Option<crate::transcriptome::Transcriptome>,
+    pass1_chunks_in: Option<Vec<crate::read_align_chunk::ReadAlignChunk>>,
+    map_chunks_in: Option<Vec<crate::read_align_chunk::ReadAlignChunk>>,
+    existing_read_files: &std::collections::BTreeSet<String>,
+    temp_files_by_bam_bin: &[Vec<Vec<u8>>],
+    signal_records: &[crate::parameters_chimeric::SignalFromBamRecord],
+) -> Result<crate::parameters_chimeric::StarMainResult, String> {
+    star_l58_main_with_output(
+        arg_in,
+        p,
+        parameters_default,
+        genome_main_in,
+        transcriptome_main_in,
+        pass1_chunks_in,
+        map_chunks_in,
+        existing_read_files,
+        temp_files_by_bam_bin,
+        signal_records,
+        crate::in_out_streams::OutputMode::MEMORY,
+    )
+}
+
+/// `star_l58_main` with an explicit output mode: with `output.files` the
+/// alignment outputs are written to their files while mapping (upstream's
+/// InOutStreams) instead of being returned in the result.
+#[allow(clippy::too_many_arguments)]
+pub fn star_l58_main_with_output(
+    arg_in: &[String],
     mut p: crate::parameters_chimeric::Parameters,
     parameters_default: &[u8],
     genome_main_in: Option<crate::genome::Genome>,
@@ -45,6 +76,7 @@ pub fn star_l58_main(
     existing_read_files: &std::collections::BTreeSet<String>,
     temp_files_by_bam_bin: &[Vec<Vec<u8>>],
     signal_records: &[crate::parameters_chimeric::SignalFromBamRecord],
+    output: crate::in_out_streams::OutputMode,
 ) -> Result<crate::parameters_chimeric::StarMainResult, String> {
     let mut result = crate::parameters_chimeric::StarMainResult {
         parameters: p.clone(),
@@ -153,317 +185,197 @@ pub fn star_l58_main(
         return Ok(result);
     } else if run_mode == "inputAlignmentsFromBAM" {
         let bam_file_name = p.input_bam_file.clone();
-        let input_bam_bytes = std::fs::read(&bam_file_name).map_err(|_| {
-            format!(
-                "EXITING because of fatal ERROR: could not open --inputBAMfile {}\n",
-                bam_file_name
-            )
-        })?;
-        let bam_bytes = if input_bam_bytes.starts_with(b"BAM\x01") {
-            input_bam_bytes
-        } else if input_bam_bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut bam_bytes = Vec::<u8>::new();
-            let mut block_start = 0usize;
-            while block_start < input_bam_bytes.len() {
-                if block_start + 18 > input_bam_bytes.len()
-                    || input_bam_bytes[block_start] != 0x1f
-                    || input_bam_bytes[block_start + 1] != 0x8b
-                    || input_bam_bytes[block_start + 2] != 8
-                    || input_bam_bytes[block_start + 3] & 4 == 0
-                {
-                    return Err(format!(
-                        "EXITING because of fatal ERROR: could not read BAM header from --inputBAMfile {}\n",
-                        bam_file_name
-                    ));
-                }
-                let xlen = u16::from_le_bytes(
-                    input_bam_bytes[block_start + 10..block_start + 12]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let extra_start = block_start + 12;
-                let extra_end = extra_start.checked_add(xlen).ok_or_else(|| {
-                    format!(
-                        "EXITING because of fatal ERROR: malformed BAM header in --inputBAMfile {}\n",
-                        bam_file_name
-                    )
-                })?;
-                if extra_end > input_bam_bytes.len() {
-                    return Err(format!(
-                        "EXITING because of fatal ERROR: truncated BAM header in --inputBAMfile {}\n",
-                        bam_file_name
-                    ));
-                }
-                let mut bsize = None;
-                let mut extra_pos = extra_start;
-                while extra_pos + 4 <= extra_end {
-                    let slen = u16::from_le_bytes(
-                        input_bam_bytes[extra_pos + 2..extra_pos + 4]
-                            .try_into()
-                            .unwrap(),
-                    ) as usize;
-                    extra_pos += 4;
-                    if extra_pos + slen > extra_end {
-                        return Err(format!(
-                            "EXITING because of fatal ERROR: truncated BAM header in --inputBAMfile {}\n",
-                            bam_file_name
-                        ));
-                    }
-                    if input_bam_bytes[extra_pos - 4] == b'B'
-                        && input_bam_bytes[extra_pos - 3] == b'C'
-                        && slen == 2
-                    {
-                        bsize = Some(u16::from_le_bytes(
-                            input_bam_bytes[extra_pos..extra_pos + 2]
-                                .try_into()
-                                .unwrap(),
-                        ) as usize);
-                    }
-                    extra_pos += slen;
-                }
-                let block_size = bsize
-                    .ok_or_else(|| {
-                        format!(
-                            "EXITING because of fatal ERROR: could not read BAM header from --inputBAMfile {}\n",
-                            bam_file_name
-                        )
-                    })?
-                    .checked_add(1)
-                    .ok_or_else(|| {
-                        format!(
-                            "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                            bam_file_name
-                        )
-                    })?;
-                let block_end = block_start.checked_add(block_size).ok_or_else(|| {
-                    format!(
-                        "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                        bam_file_name
-                    )
-                })?;
-                if block_end > input_bam_bytes.len() || block_size < 26 {
-                    return Err(format!(
-                        "EXITING because of fatal ERROR: truncated BAM record in --inputBAMfile {}\n",
-                        bam_file_name
-                    ));
-                }
-                let mut compressed_start = extra_end;
-                if input_bam_bytes[block_start + 3] & 8 != 0 {
-                    while compressed_start < block_end && input_bam_bytes[compressed_start] != 0 {
-                        compressed_start += 1;
-                    }
-                    compressed_start = compressed_start
-                        .checked_add(usize::from(compressed_start < block_end))
-                        .ok_or_else(|| {
-                            format!(
-                                "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                                bam_file_name
-                            )
-                        })?;
-                }
-                if input_bam_bytes[block_start + 3] & 16 != 0 {
-                    while compressed_start < block_end && input_bam_bytes[compressed_start] != 0 {
-                        compressed_start += 1;
-                    }
-                    compressed_start = compressed_start
-                        .checked_add(usize::from(compressed_start < block_end))
-                        .ok_or_else(|| {
-                            format!(
-                                "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                                bam_file_name
-                            )
-                        })?;
-                }
-                if input_bam_bytes[block_start + 3] & 2 != 0 {
-                    compressed_start = compressed_start.checked_add(2).ok_or_else(|| {
-                        format!(
-                            "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                            bam_file_name
-                        )
-                    })?;
-                }
-                let compressed_end = block_end - 8;
-                if compressed_start > compressed_end {
-                    return Err(format!(
-                        "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                        bam_file_name
-                    ));
-                }
-                let mut decoder = flate2::read::DeflateDecoder::new(
-                    &input_bam_bytes[compressed_start..compressed_end],
-                );
-                std::io::Read::read_to_end(&mut decoder, &mut bam_bytes).map_err(|_| {
-                    format!(
-                        "EXITING because of fatal ERROR: could not read BAM header from --inputBAMfile {}\n",
-                        bam_file_name
-                    )
-                })?;
-                block_start = block_end;
-            }
-            bam_bytes
-        } else {
-            input_bam_bytes
-        };
-        if bam_bytes.len() < 12 || &bam_bytes[0..4] != b"BAM\x01" {
-            return Err(format!(
-                "EXITING because of fatal ERROR: could not read BAM header from --inputBAMfile {}\n",
-                bam_file_name
-            ));
+        // STAR.cpp: only wiggle output or duplicate removal are supported; the
+        // BAM is not read otherwise.
+        if !p.out_wig_flags.yes && p.bam_remove_duplicates_type == "-" {
+            return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
+        let bam_err = |what: &str| -> String {
+            format!(
+                "EXITING because of fatal ERROR: {} --inputBAMfile {}\n",
+                what, bam_file_name
+            )
+        };
+        // The BAM is streamed (decompressed block by block), never loaded
+        // whole: memory is bounded by one dedup group (upstream: bgzf_read into
+        // a limitBAMsortRAM buffer).
+        let mut bam_in = crate::bam_functions::open_input_bam_stream(&bam_file_name)?;
+        // Read exactly buf.len() bytes; Ok(false) on a clean EOF before the
+        // first byte, Err(what) on a short read.
+        let read_bytes = |reader: &mut dyn std::io::Read,
+                          buf: &mut [u8],
+                          short: &str|
+         -> Result<bool, String> {
+            let mut got = 0usize;
+            while got < buf.len() {
+                match reader.read(&mut buf[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        let msg = err.to_string();
+                        return Err(if msg.starts_with("EXITING") {
+                            msg
+                        } else {
+                            bam_err("could not read BAM header from")
+                        });
+                    }
+                }
+            }
+            if got == 0 && !buf.is_empty() {
+                return Ok(false);
+            }
+            if got < buf.len() {
+                return Err(bam_err(short));
+            }
+            Ok(true)
+        };
 
-        let mut bam_pos = 4usize;
-        let header_len_i32 =
-            i32::from_ne_bytes(bam_bytes[bam_pos..bam_pos + 4].try_into().unwrap());
+        let mut header_bytes = vec![0u8; 12];
+        if !read_bytes(&mut *bam_in, &mut header_bytes[..8], "could not read BAM header from")?
+            || &header_bytes[0..4] != b"BAM\x01"
+        {
+            return Err(bam_err("could not read BAM header from"));
+        }
+        let header_len_i32 = i32::from_ne_bytes(header_bytes[4..8].try_into().unwrap());
         if header_len_i32 < 0 {
-            return Err(format!(
-                "EXITING because of fatal ERROR: malformed BAM header in --inputBAMfile {}\n",
-                bam_file_name
-            ));
+            return Err(bam_err("malformed BAM header in"));
         }
         let header_len = header_len_i32 as usize;
-        bam_pos += 4;
-        if bam_pos
-            .checked_add(header_len)
-            .and_then(|pos| pos.checked_add(4))
-            .is_none_or(|end| end > bam_bytes.len())
-        {
-            return Err(format!(
-                "EXITING because of fatal ERROR: truncated BAM header in --inputBAMfile {}\n",
-                bam_file_name
-            ));
+        header_bytes.resize(8 + header_len + 4, 0);
+        if !read_bytes(&mut *bam_in, &mut header_bytes[8..], "truncated BAM header in")? {
+            return Err(bam_err("truncated BAM header in"));
         }
-        bam_pos += header_len;
-        let ref_n = i32::from_ne_bytes(bam_bytes[bam_pos..bam_pos + 4].try_into().unwrap());
+        let ref_n = i32::from_ne_bytes(header_bytes[8 + header_len..].try_into().unwrap());
         if ref_n < 0 {
-            return Err(format!(
-                "EXITING because of fatal ERROR: malformed BAM reference header in --inputBAMfile {}\n",
-                bam_file_name
-            ));
+            return Err(bam_err("malformed BAM reference header in"));
         }
-        bam_pos += 4;
         let mut target_names = Vec::<String>::new();
         let mut target_lens = Vec::<u32>::new();
         for _ in 0..ref_n {
-            if bam_pos + 4 > bam_bytes.len() {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: truncated BAM reference header in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+            let mut len4 = [0u8; 4];
+            if !read_bytes(&mut *bam_in, &mut len4, "truncated BAM reference header in")? {
+                return Err(bam_err("truncated BAM reference header in"));
             }
-            let name_len_i32 =
-                i32::from_ne_bytes(bam_bytes[bam_pos..bam_pos + 4].try_into().unwrap());
+            let name_len_i32 = i32::from_ne_bytes(len4);
             if name_len_i32 <= 0 {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: malformed BAM reference header in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+                return Err(bam_err("malformed BAM reference header in"));
             }
             let name_len = name_len_i32 as usize;
-            bam_pos += 4;
-            if bam_pos
-                .checked_add(name_len)
-                .and_then(|pos| pos.checked_add(4))
-                .is_none_or(|end| end > bam_bytes.len())
-            {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: truncated BAM reference header in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+            let mut name_and_len = vec![0u8; name_len + 4];
+            if !read_bytes(&mut *bam_in, &mut name_and_len, "truncated BAM reference header in")? {
+                return Err(bam_err("truncated BAM reference header in"));
             }
-            let name_bytes = &bam_bytes[bam_pos..bam_pos + name_len];
+            header_bytes.extend_from_slice(&len4);
+            header_bytes.extend_from_slice(&name_and_len);
+            let name_bytes = &name_and_len[..name_len];
             let name_end = name_bytes
                 .iter()
                 .position(|byte| *byte == 0)
                 .unwrap_or(name_bytes.len());
             target_names.push(String::from_utf8_lossy(&name_bytes[..name_end]).to_string());
-            bam_pos += name_len;
             target_lens.push(u32::from_ne_bytes(
-                bam_bytes[bam_pos..bam_pos + 4].try_into().unwrap(),
+                name_and_len[name_len..].try_into().unwrap(),
             ));
-            bam_pos += 4;
         }
-        let records_start = bam_pos;
+
+        let dedup_mode = !p.out_wig_flags.yes;
+        let processed_name = format!("{}Processed.out.bam", p.out_file_name_prefix);
+        let mut processed_out: Option<crate::in_out_streams::BgzfWriter> = None;
+        if dedup_mode {
+            result.log_stdout.push_str(&format!(
+                "{} ..... reading from BAM, remove duplicates, output BAM\n",
+                timefunctions_l4_timemonthdaytime()
+            ));
+            result.log_main.push_str(&format!(
+                "{} ..... reading from BAM, remove duplicates, output BAM\n",
+                timefunctions_l4_timemonthdaytime()
+            ));
+            if output.files {
+                processed_out = Some(crate::in_out_streams::BgzfWriter::create_with_header(
+                    &processed_name,
+                    p.out_bam_compression,
+                    &header_bytes,
+                )?);
+            } else {
+                result.processed_bam_output.extend_from_slice(&header_bytes);
+            }
+        }
+        let bam_length_max = if p.limit_bam_sort_ram == 0 {
+            16_000_000_000
+        } else {
+            p.limit_bam_sort_ram
+        };
+        let mut dedup = crate::bam_remove_duplicates::BamDedupStream::new(
+            p.bam_remove_duplicates_mate2bases_n,
+            p.bam_remove_duplicates_mark_multi,
+            bam_length_max,
+        );
+        let emit_ready = |dedup: &mut crate::bam_remove_duplicates::BamDedupStream,
+                              processed_out: &mut Option<crate::in_out_streams::BgzfWriter>,
+                              processed_mem: &mut Vec<u8>|
+         -> Result<(), String> {
+            for (record_words, record_len) in dedup.take_ready() {
+                let mut record_bytes = Vec::with_capacity(record_words.len() * 4);
+                for word in &record_words {
+                    record_bytes.extend_from_slice(&word.to_ne_bytes());
+                }
+                match processed_out.as_mut() {
+                    Some(out) => out.write(&record_bytes[..record_len])?,
+                    None => processed_mem.extend_from_slice(&record_bytes[..record_len]),
+                }
+            }
+            Ok(())
+        };
+
         let mut signal_records = Vec::<crate::parameters_chimeric::SignalFromBamRecord>::new();
-        let mut duplicate_records = Vec::<Vec<u32>>::new();
-        let mut duplicate_record_lens = Vec::<usize>::new();
-        while bam_pos < bam_bytes.len() {
-            if bam_pos + 4 > bam_bytes.len() {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: truncated BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+        let mut record = Vec::<u8>::new();
+        loop {
+            let mut len4 = [0u8; 4];
+            if !read_bytes(&mut *bam_in, &mut len4, "truncated BAM record in")? {
+                break;
             }
-            let block_len = i32::from_ne_bytes(bam_bytes[bam_pos..bam_pos + 4].try_into().unwrap());
+            let block_len = i32::from_ne_bytes(len4);
             if block_len < 32 {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+                return Err(bam_err("malformed BAM record in"));
             }
-            let record_len = 4usize.checked_add(block_len as usize).ok_or_else(|| {
-                format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                )
-            })?;
-            if bam_pos
-                .checked_add(record_len)
-                .is_none_or(|end| end > bam_bytes.len())
-            {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: truncated BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+            let record_len = 4usize
+                .checked_add(block_len as usize)
+                .ok_or_else(|| bam_err("malformed BAM record in"))?;
+            record.clear();
+            record.extend_from_slice(&len4);
+            record.resize(record_len, 0);
+            if !read_bytes(&mut *bam_in, &mut record[4..], "truncated BAM record in")? {
+                return Err(bam_err("truncated BAM record in"));
             }
-            let record = &bam_bytes[bam_pos..bam_pos + record_len];
+            let record = &record[..];
             let mut bam1 = crate::bam_output::Bam1::default();
             if bamfunctions_l30_bam_read1_fromarray(record, &mut bam1) < 0 {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+                return Err(bam_err("malformed BAM record in"));
             }
             let cigar_start = 4usize
                 .checked_add(32)
                 .and_then(|v| v.checked_add(bam1.core.l_qname as usize))
                 .ok_or_else(|| {
-                    format!(
-                        "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                        bam_file_name
-                    )
+                    bam_err("malformed BAM record in")
                 })?;
             let cigar_bytes = (bam1.core.n_cigar as usize).checked_mul(4).ok_or_else(|| {
-                format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                )
+                bam_err("malformed BAM record in")
             })?;
             let seq_start = cigar_start.checked_add(cigar_bytes).ok_or_else(|| {
-                format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                )
+                bam_err("malformed BAM record in")
             })?;
             let seq_bytes = (bam1.core.l_qseq as usize).div_ceil(2);
             let qual_start = seq_start.checked_add(seq_bytes).ok_or_else(|| {
-                format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                )
+                bam_err("malformed BAM record in")
             })?;
             let aux_start = qual_start
                 .checked_add(bam1.core.l_qseq.max(0) as usize)
                 .ok_or_else(|| {
-                    format!(
-                        "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                        bam_file_name
-                    )
+                    bam_err("malformed BAM record in")
                 })?;
             if aux_start > record.len() {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: malformed BAM record in --inputBAMfile {}\n",
-                    bam_file_name
-                ));
+                return Err(bam_err("malformed BAM record in"));
             }
             let mut cigar = Vec::<u32>::new();
             for ic in 0..bam1.core.n_cigar as usize {
@@ -530,13 +442,16 @@ pub fn star_l58_main(
                     _ => break,
                 }
             }
-            signal_records.push(crate::parameters_chimeric::SignalFromBamRecord {
-                tid: bam1.core.tid,
-                pos: bam1.core.pos.max(0) as u32,
-                flag: bam1.core.flag as u16,
-                cigar,
-                nh,
-            });
+            if !dedup_mode {
+                signal_records.push(crate::parameters_chimeric::SignalFromBamRecord {
+                    tid: bam1.core.tid,
+                    pos: bam1.core.pos.max(0) as u32,
+                    flag: bam1.core.flag as u16,
+                    cigar,
+                    nh,
+                });
+                continue;
+            }
             let words = record_len.div_ceil(4);
             let mut record_words = vec![0u32; words];
             for iw in 0..words {
@@ -546,9 +461,8 @@ pub fn star_l58_main(
                 word[..end - start].copy_from_slice(&record[start..end]);
                 record_words[iw] = u32::from_ne_bytes(word);
             }
-            duplicate_records.push(record_words);
-            duplicate_record_lens.push(record_len);
-            bam_pos += record_len;
+            dedup.push(record_words, record_len)?;
+            emit_ready(&mut dedup, &mut processed_out, &mut result.processed_bam_output)?;
         }
 
         if p.out_wig_flags.yes {
@@ -575,31 +489,11 @@ pub fn star_l58_main(
                 "{} ..... done\n",
                 timefunctions_l4_timemonthdaytime()
             ));
-        } else if p.bam_remove_duplicates_type != "-" {
-            result.log_stdout.push_str(&format!(
-                "{} ..... reading from BAM, remove duplicates, output BAM\n",
-                timefunctions_l4_timemonthdaytime()
-            ));
-            result.log_main.push_str(&format!(
-                "{} ..... reading from BAM, remove duplicates, output BAM\n",
-                timefunctions_l4_timemonthdaytime()
-            ));
-            bamremoveduplicates_l114_bamremoveduplicates(
-                &mut duplicate_records,
-                p.bam_remove_duplicates_mate2bases_n,
-                p.bam_remove_duplicates_mark_multi,
-            )?;
-            result
-                .processed_bam_output
-                .extend_from_slice(&bam_bytes[..records_start]);
-            for (record, record_len) in duplicate_records.iter().zip(duplicate_record_lens.iter()) {
-                let mut record_bytes = Vec::with_capacity(record.len() * 4);
-                for word in record {
-                    record_bytes.extend_from_slice(&word.to_ne_bytes());
-                }
-                result
-                    .processed_bam_output
-                    .extend_from_slice(&record_bytes[..*record_len]);
+        } else {
+            dedup.finish()?;
+            emit_ready(&mut dedup, &mut processed_out, &mut result.processed_bam_output)?;
+            if let Some(out) = processed_out.take() {
+                out.finish()?;
             }
             result.log_stdout.push_str(&format!(
                 "{} ..... done\n",
@@ -609,8 +503,6 @@ pub fn star_l58_main(
                 "{} ..... done\n",
                 timefunctions_l4_timemonthdaytime()
             ));
-        } else {
-            return Err("EXITING because of fatal INPUT ERROR: at the moment --runMode inputFromBAM only works with --outWigType bedGraph OR --bamRemoveDuplicatesType Identical\n".to_string());
         }
 
         if sysremovedir_remove_created_tmp(&p) {
@@ -823,6 +715,22 @@ pub fn star_l58_main(
         chunks
     };
 
+    // Output streams (InOutStreams): opened before mapping and written while
+    // mapping when the run writes files; otherwise outputs stay in memory.
+    let (out_sinks, mut coord_out_stream) = star_open_output_sinks(&mut p, output)?;
+    let bam_bins_on_disk = output.files && p.out_bam_coord && !map_chunks_injected;
+    if !map_chunks_injected {
+        for chunk in ra_chunks.iter_mut() {
+            chunk.out_sinks = out_sinks.clone();
+            if bam_bins_on_disk {
+                crate::bam_output::bamoutput_open_bin_files(
+                    &mut chunk.chunk_out_bam_coord,
+                    p.run_dir_perm,
+                )?;
+            }
+        }
+    }
+
     let mut collected_signal_records = Vec::<crate::parameters_chimeric::SignalFromBamRecord>::new();
     let mut thread_chunks = crate::thread_control::ThreadControl::default();
 
@@ -882,18 +790,10 @@ pub fn star_l58_main(
                     }
                 }
             }
-            for map_chunk in &process.map_chunks {
-                collected_signal_records.extend(map_chunk.signal_records.iter().cloned());
+            for map_chunk in &mut process.map_chunks {
+                collected_signal_records.append(&mut map_chunk.signal_records);
             }
-            if let Some(chunk) = ra_chunks.get(0) {
-                stats_all.read_n += chunk.ra.stats_ra.read_n;
-                stats_all.read_bases += chunk.ra.stats_ra.read_bases;
-                stats_all.mapped_reads_u += chunk.ra.stats_ra.mapped_reads_u;
-                stats_all.mapped_reads_m += chunk.ra.stats_ra.mapped_reads_m;
-                stats_all.unmapped_mismatch += chunk.ra.stats_ra.unmapped_mismatch;
-                stats_all.unmapped_short += chunk.ra.stats_ra.unmapped_short;
-                stats_all.unmapped_other += chunk.ra.stats_ra.unmapped_other;
-            }
+            // (a2-12) mapChunk already added each chunk's stats to stats_all.
             result.process_chunks.push(process);
         }
     }
@@ -911,7 +811,7 @@ pub fn star_l58_main(
                 bamoutput_l179_bamoutput_coordunmappedpreparebysjout(
                     &mut chunk.chunk_out_bam_coord,
                     &p,
-                );
+                )?;
             }
         }
         result
@@ -942,14 +842,17 @@ pub fn star_l58_main(
                             p.out_sam_contents.push_str(&String::from_utf8_lossy(&sam));
                         }
                     }
-                    for map_chunk in &process.map_chunks {
-                        collected_signal_records.extend(map_chunk.signal_records.iter().cloned());
+                    for map_chunk in &mut process.map_chunks {
+                        collected_signal_records.append(&mut map_chunk.signal_records);
                     }
                     result.process_chunks.push(process);
                     Ok(log_main)
                 },
             )?);
     }
+
+    // STAR.cpp:221-232: close the unsorted and transcriptome BAM files
+    out_sinks.finish_mapping_bams()?;
 
     if p.out_bam_coord && p.limit_bam_sort_ram == 0 {
         p.limit_bam_sort_ram = genome_main.n_genome
@@ -976,6 +879,13 @@ pub fn star_l58_main(
     if p.run_restart_type != 1 && p.out_sj {
         let sj = outputsj_l20_outputsj(&ra_chunks, &mut p, &genome_main)?;
         result.log_main.push_str(&sj.log_main);
+        if output.files {
+            // written now, like upstream (it exists even if BAM sorting fails)
+            let path = format!("{}SJ.out.tab", p.out_file_name_prefix);
+            let mut out = crate::in_out_streams::OutStream::create_file(&path)?;
+            out.write_all(sj.sj_out_tab.as_bytes())?;
+            out.flush()?;
+        }
         result.output_sj = Some(sj);
     }
 
@@ -1086,6 +996,14 @@ pub fn star_l58_main(
             transcriptome_main = first_chunk_tr;
         }
     }
+    if p.quant_ge_count_yes && output.files {
+        // STAR.cpp:258-265: ReadsPerGene.out.tab before BAM sorting
+        transcriptome_l156_transcriptome_quantsoutput(
+            &transcriptome_main,
+            &format!("{}ReadsPerGene.out.tab", p.out_file_name_prefix),
+            &stats_all,
+        )?;
+    }
 
     if p.run_thread_n > 1 && p.out_sam_order == "PairedKeepInputOrder" {
         let mut chunk_cat = Vec::new();
@@ -1096,26 +1014,65 @@ pub fn star_l58_main(
             &mut i_c,
         )
         .map_err(|err| err.to_string())?;
-        p.out_sam_contents
-            .push_str(&String::from_utf8_lossy(&chunk_cat));
+        if !out_sinks.write_sam(&chunk_cat)? {
+            p.out_sam_contents
+                .push_str(&String::from_utf8_lossy(&chunk_cat));
+        }
     }
 
-    let chunk_bam_bin_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
-        crate::bam_sort_by_coordinate::bamsortbycoordinate_collect_temp_files(&p, &ra_chunks)
+    let chunk_bam_bin_files =
+        if temp_files_by_bam_bin.is_empty() && p.out_bam_coord && !bam_bins_on_disk {
+            crate::bam_sort_by_coordinate::bamsortbycoordinate_collect_temp_files(
+                &p,
+                &mut ra_chunks,
+            )
+        } else {
+            Vec::new()
+        };
+    let bin_source = if bam_bins_on_disk {
+        crate::bam_sort_by_coordinate::BamSortBinSource::Files
+    } else if temp_files_by_bam_bin.is_empty() {
+        crate::bam_sort_by_coordinate::BamSortBinSource::Memory(&chunk_bam_bin_files)
     } else {
-        Vec::new()
+        crate::bam_sort_by_coordinate::BamSortBinSource::Memory(temp_files_by_bam_bin)
     };
-    let bam_temp_files = if temp_files_by_bam_bin.is_empty() && p.out_bam_coord {
-        chunk_bam_bin_files.as_slice()
-    } else {
-        temp_files_by_bam_bin
+    let bam_sort = match coord_out_stream.take() {
+        Some(stream) => {
+            let mut writer = crate::in_out_streams::BgzfWriter::new(stream, p.out_bam_compression);
+            let sort = crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
+                &mut p,
+                &ra_chunks,
+                &genome_main,
+                bin_source,
+                &mut writer,
+            )?;
+            writer.finish()?;
+            sort
+        }
+        None => {
+            let mut output_bam = Vec::new();
+            let mut sort = crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
+                &mut p,
+                &ra_chunks,
+                &genome_main,
+                bin_source,
+                &mut output_bam,
+            )?;
+            sort.output_bam = output_bam;
+            sort
+        }
     };
-    let bam_sort = bamsortbycoordinate_l8_bamsortbycoordinate(
-        &mut p,
-        &ra_chunks,
-        &genome_main,
-        bam_temp_files,
-    )?;
+    drop(chunk_bam_bin_files);
+    // bamSortByCoordinate.cpp:10-11,26,32: sorting log lines (stdout gets the
+    // "started sorting BAM" line)
+    let sort_log = std::mem::take(&mut p.bam_sorting_log);
+    for line in sort_log.lines() {
+        if line.ends_with(" ..... started sorting BAM") {
+            result.log_stdout.push_str(line);
+            result.log_stdout.push('\n');
+        }
+    }
+    result.log_main.push_str(&sort_log);
     if p.out_bam_coord {
         result.bam_sort = Some(bam_sort);
     }
@@ -1161,14 +1118,15 @@ pub fn star_l58_main(
                     .push_str(&map_chunk.chimeric_junction_output);
             }
         }
-        p.p_ch
-            .out_chim_junction_contents
-            .push_str(&stats_l147_stats_writelines(
-                &stats_all,
-                &p.p_ch.out_junction_format,
-                "#",
-                &format!("2.7.11b   {}", p.command_line),
-            ));
+        let stats_lines = stats_l147_stats_writelines(
+            &stats_all,
+            &p.p_ch.out_junction_format,
+            "#",
+            &format!("2.7.11b   {}", p.command_line),
+        );
+        if !out_sinks.write_chim_junction(stats_lines.as_bytes())? {
+            p.p_ch.out_chim_junction_contents.push_str(&stats_lines);
+        }
     }
 
     if let Some(progress) = stats_l73_stats_progressreport(&mut stats_all, raw_time_finish_map + 60)
@@ -1188,6 +1146,8 @@ pub fn star_l58_main(
     }
     result.killed_read_command_pids =
         parameters_closereadsfiles_l5_parameters_closereadsfiles(&mut p);
+    // delete P.inOut: flush and close the output files
+    out_sinks.finish_all()?;
     result.exit_code = 0;
     result.parameters = p;
     result.genome = Some(genome_main);
@@ -1195,6 +1155,90 @@ pub fn star_l58_main(
     result.stats_all = stats_all;
     result.read_chunks = ra_chunks;
     Ok(result)
+}
+
+/// Open the run's output streams (Parameters.cpp:600-680, 905-915 and
+/// ParametersChimeric_initialize.cpp open them in upstream) for `output`, write
+/// their headers, and return the handle shared by the mapping chunks plus the
+/// coordinate-sorted BAM destination (written by bamSortByCoordinate).
+/// Headers that are streamed are removed from `p` (they are written).
+fn star_open_output_sinks(
+    p: &mut crate::parameters_chimeric::Parameters,
+    output: crate::in_out_streams::OutputMode,
+) -> Result<
+    (
+        crate::in_out_streams::OutputSinksHandle,
+        Option<crate::in_out_streams::OutStream>,
+    ),
+    String,
+> {
+    use crate::in_out_streams::{BgzfWriter, OutStream, OutputSinks, OutputSinksHandle};
+    if !output.files && !output.stdout {
+        return Ok((OutputSinksHandle::default(), None));
+    }
+    let prefix = p.out_file_name_prefix.clone();
+    let open = |std_name: &str, file_name: &str| -> Result<OutStream, String> {
+        if p.out_std == std_name {
+            Ok(OutStream::stdout())
+        } else {
+            OutStream::create_file(&format!("{}{}", prefix, file_name))
+        }
+    };
+    let mut sinks = OutputSinks {
+        by_sjout_tmp_files: output.files,
+        ..Default::default()
+    };
+    if p.out_bam_unsorted && output.streams(&p.out_std, "BAM_Unsorted") {
+        let mut writer = BgzfWriter::new(open("BAM_Unsorted", "Aligned.out.bam")?, p.out_bam_compression);
+        writer.write_header(&p.out_bam_unsorted_header)?;
+        sinks.bam_unsorted = std::sync::Mutex::new(Some(writer));
+    }
+    let coord = if p.out_bam_coord && output.streams(&p.out_std, "BAM_SortedByCoordinate") {
+        Some(open("BAM_SortedByCoordinate", "Aligned.sortedByCoord.out.bam")?)
+    } else {
+        None
+    };
+    if p.out_sam_bool && output.streams(&p.out_std, "SAM") {
+        let mut out = open("SAM", "Aligned.out.sam")?;
+        out.write_all(p.out_sam_contents.as_bytes())?;
+        p.out_sam_contents.clear();
+        sinks.sam = std::sync::Mutex::new(Some(out));
+    }
+    if p.quant_tr_sam_bam_yes && output.streams(&p.out_std, "BAM_Quant") {
+        // a7-5: --quantTranscriptomeBAMcompression (Parameters.cpp:913)
+        let mut writer = BgzfWriter::new(
+            open("BAM_Quant", "Aligned.toTranscriptome.out.bam")?,
+            p.quant_tr_sam_bam_compression,
+        );
+        writer.write_header(&p.out_quant_bam_header)?;
+        sinks.bam_quant = std::sync::Mutex::new(Some(writer));
+    }
+    if output.files {
+        if p.p_ch.out_chim_sam_opened {
+            let mut out = OutStream::create_file(&format!("{}Chimeric.out.sam", prefix))?;
+            out.write_all(p.p_ch.out_chim_sam_contents.as_bytes())?;
+            p.p_ch.out_chim_sam_contents.clear();
+            sinks.chim_sam = std::sync::Mutex::new(Some(out));
+        }
+        if p.p_ch.out_chim_junction_opened {
+            let mut out = OutStream::create_file(&format!("{}Chimeric.out.junction", prefix))?;
+            out.write_all(p.p_ch.out_chim_junction_contents.as_bytes())?;
+            p.p_ch.out_chim_junction_contents.clear();
+            sinks.chim_junction = std::sync::Mutex::new(Some(out));
+        }
+        if p.out_reads_unmapped == "Fastx" {
+            let mut unmapped = Vec::new();
+            for imate in 0..p.read_nends as usize {
+                unmapped.push(Some(OutStream::create_file(&format!(
+                    "{}Unmapped.out.mate{}",
+                    prefix,
+                    imate + 1
+                ))?));
+            }
+            sinks.unmapped = std::sync::Mutex::new(unmapped);
+        }
+    }
+    Ok((OutputSinksHandle::new(sinks), coord))
 }
 
 /// Lines of the junction-insertion log that C++ also writes to stdout

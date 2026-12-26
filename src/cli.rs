@@ -72,12 +72,23 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
     run_cli_impl(args, false, &mut CliContext::default())
 }
 
+/// Output mode of a CLI run: file-writing runs stream their outputs to the
+/// files while mapping; the binary also streams the --outStd output to
+/// stdout. Library runs keep the --outStd output in the result (printed by
+/// `print_result`), and the in-memory library mode (P2) keeps everything.
+fn cli_output_mode(binary: bool, write_files: bool) -> crate::in_out_streams::OutputMode {
+    crate::in_out_streams::OutputMode {
+        files: write_files,
+        stdout: binary && write_files,
+    }
+}
+
 /// Entry point of the `star-rs` binary: runs STAR, writes stdout/stderr like
 /// upstream and returns the process exit code.
 pub fn run_cli_binary(args: &[String]) -> i32 {
     let mut ctx = CliContext::default();
     match run_cli_impl(args, true, &mut ctx) {
-        Ok(result) => match print_result_stdout(&result) {
+        Ok(result) => match print_result_stdout_mode(&result, cli_output_mode(true, true)) {
             Ok(()) => result.exit_code,
             // C++ is killed by SIGPIPE when the reader of --outStd closes the
             // pipe; report the conventional 128+SIGPIPE status quietly.
@@ -92,6 +103,8 @@ pub fn run_cli_binary(args: &[String]) -> i32 {
                 )
             }
         },
+        // the reader of the --outStd stream closed the pipe while mapping
+        Err(err) if crate::in_out_streams::is_stdout_broken_pipe_error(&err) => 141,
         Err(err) => report_fatal_error(&ctx, &err),
     }
 }
@@ -399,7 +412,8 @@ fn run_cli_impl(
         Some(Transcriptome::default())
     };
 
-    let mut result = star_l58_main(
+    let output_mode = cli_output_mode(binary, write_files);
+    let mut result = crate::star::star_l58_main_with_output(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
@@ -410,6 +424,7 @@ fn run_cli_impl(
         &existing_read_files,
         &[],
         &[],
+        output_mode,
     )?;
 
     // Log.out: parameter and genome-loading log, then the run log
@@ -428,7 +443,7 @@ fn run_cli_impl(
     if write_files {
         write_log_out(&result)?;
         if result.exit_code == 0 {
-            write_result_files(&result)?;
+            write_result_files(&result, output_mode)?;
         }
     }
 
@@ -476,11 +491,21 @@ fn write_log_out(result: &StarMainResult) -> Result<(), String> {
     })
 }
 
-fn write_result_files(result: &StarMainResult) -> Result<(), String> {
+fn write_result_files(
+    result: &StarMainResult,
+    mode: crate::in_out_streams::OutputMode,
+) -> Result<(), String> {
     if result.parameters.out_file_name_prefix.is_empty() {
         return Ok(());
     }
     let prefix = &result.parameters.out_file_name_prefix;
+    // Mapping outputs written while mapping (star_l58_main_with_output).
+    let mapping_run = result
+        .parameters
+        .run_mode_in
+        .first()
+        .is_none_or(|mode| mode == "alignReads" || mode.is_empty());
+    let streamed = mode.files && mapping_run;
     if !result.log_progress.is_empty() {
         let path = format!("{}Log.progress.out", prefix);
         if let Some(parent) = Path::new(&path).parent()
@@ -566,7 +591,8 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
             }
         }
     }
-    if result.parameters.out_sam_bool
+    if !streamed
+        && result.parameters.out_sam_bool
         && result.parameters.out_std != "SAM"
         && !result.parameters.out_sam_contents.is_empty()
     {
@@ -578,7 +604,7 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         }
         std::fs::write(path, &result.parameters.out_sam_contents).map_err(|e| e.to_string())?;
     }
-    if result.parameters.out_bam_unsorted && result.parameters.out_std != "BAM_Unsorted" {
+    if !streamed && result.parameters.out_bam_unsorted && result.parameters.out_std != "BAM_Unsorted" {
         let path = format!("{}Aligned.out.bam", prefix);
         if let Some(parent) = Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -597,7 +623,8 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    if result.parameters.out_bam_coord
+    if !streamed
+        && result.parameters.out_bam_coord
         && result.parameters.out_std != "BAM_SortedByCoordinate"
         && let Some(bam_sort) = &result.bam_sort
         && !bam_sort.output_bam.is_empty()
@@ -617,7 +644,7 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    if result.parameters.quant_tr_sam_bam_yes && result.parameters.out_std != "BAM_Quant" {
+    if !streamed && result.parameters.quant_tr_sam_bam_yes && result.parameters.out_std != "BAM_Quant" {
         let path = format!("{}Aligned.toTranscriptome.out.bam", prefix);
         if let Some(parent) = Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -632,11 +659,11 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         }
         std::fs::write(
             path,
-            bgzf_compress_bam_bytes(&bam, result.parameters.out_bam_compression)?,
+            bgzf_compress_bam_bytes(&bam, result.parameters.quant_tr_sam_bam_compression)?,
         )
         .map_err(|e| e.to_string())?;
     }
-    if result.parameters.p_ch.out_chim_sam_opened {
+    if !streamed && result.parameters.p_ch.out_chim_sam_opened {
         let path = format!("{}Chimeric.out.sam", prefix);
         if let Some(parent) = Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -646,7 +673,7 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         std::fs::write(path, &result.parameters.p_ch.out_chim_sam_contents)
             .map_err(|e| e.to_string())?;
     }
-    if result.parameters.p_ch.out_chim_junction_opened {
+    if !streamed && result.parameters.p_ch.out_chim_junction_opened {
         let path = format!("{}Chimeric.out.junction", prefix);
         if let Some(parent) = Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -656,7 +683,7 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         std::fs::write(path, &result.parameters.p_ch.out_chim_junction_contents)
             .map_err(|e| e.to_string())?;
     }
-    if let Some(output_sj) = &result.output_sj {
+    if !streamed && let Some(output_sj) = &result.output_sj {
         let path = format!("{}SJ.out.tab", prefix);
         if let Some(parent) = Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -665,7 +692,7 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         }
         std::fs::write(path, &output_sj.sj_out_tab).map_err(|e| e.to_string())?;
     }
-    if result.parameters.out_reads_unmapped == "Fastx" {
+    if !streamed && result.parameters.out_reads_unmapped == "Fastx" {
         for imate in 0..result.parameters.read_nends as usize {
             let path = format!("{}Unmapped.out.mate{}", prefix, imate + 1);
             if let Some(parent) = Path::new(&path).parent()
@@ -710,7 +737,8 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    if result.parameters.quant_ge_count_yes
+    if !streamed
+        && result.parameters.quant_ge_count_yes
         && let Some(transcriptome) = &result.transcriptome
     {
         transcriptome_l156_transcriptome_quantsoutput(
@@ -725,13 +753,25 @@ fn write_result_files(result: &StarMainResult) -> Result<(), String> {
 /// Write the stdout part of a result (usage, --outStd stream or the stdout
 /// log) without panicking on a closed pipe.
 pub fn print_result_stdout(result: &StarMainResult) -> std::io::Result<()> {
+    print_result_stdout_mode(result, crate::in_out_streams::OutputMode::MEMORY)
+}
+
+/// [`print_result_stdout`] for a run made with output `mode`: when the
+/// --outStd stream was written to stdout while mapping, only the usage text
+/// is left to print (the stdout log went to Log.std.out).
+pub fn print_result_stdout_mode(
+    result: &StarMainResult,
+    mode: crate::in_out_streams::OutputMode,
+) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     if !result.usage.is_empty() {
         out.write_all(result.usage.as_bytes())?;
     }
     let p = &result.parameters;
-    if p.out_std == "SAM" && !p.out_sam_contents.is_empty() {
+    if mode.stdout && p.out_std != "Log" {
+        // written while mapping
+    } else if p.out_std == "SAM" && !p.out_sam_contents.is_empty() {
         out.write_all(p.out_sam_contents.as_bytes())?;
     } else if p.out_std == "BAM_Unsorted" && p.out_bam_unsorted {
         let mut bam = p.out_bam_unsorted_header.clone();
@@ -756,7 +796,7 @@ pub fn print_result_stdout(result: &StarMainResult) -> std::io::Result<()> {
                 bam.extend_from_slice(&map_chunk.quant_bam_output);
             }
         }
-        let bam = bgzf_compress_bam_bytes(&bam, p.out_bam_compression)
+        let bam = bgzf_compress_bam_bytes(&bam, p.quant_tr_sam_bam_compression)
             .map_err(std::io::Error::other)?;
         out.write_all(&bam)?;
     } else if !result.log_stdout.is_empty() {

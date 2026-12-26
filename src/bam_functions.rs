@@ -441,7 +441,7 @@ pub fn bam_header_len(bam: &[u8]) -> usize {
     p
 }
 
-fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(), String> {
+pub fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(), String> {
     use std::io::Write;
     let mut encoder =
         flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
@@ -464,7 +464,7 @@ fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(),
 
 /// Write `data` as BGZF blocks of at most BGZF_BLOCK_SIZE bytes (a final
 /// partial block = bgzf_flush).
-fn bgzf_write_segment(out: &mut Vec<u8>, data: &[u8], level: u32) -> Result<(), String> {
+pub fn bgzf_write_segment(out: &mut Vec<u8>, data: &[u8], level: u32) -> Result<(), String> {
     let mut start = 0usize;
     while start < data.len() {
         let mut end = (start + BGZF_BLOCK_SIZE).min(data.len());
@@ -499,4 +499,173 @@ pub fn bgzf_compress_bam(bam: &[u8], out_bam_compression: i32) -> Result<Vec<u8>
     bgzf_write_segment(&mut out, &bam[header_len..], level)?;
     bgzf_write_block(&mut out, &[], level)?;
     Ok(out)
+}
+
+/// Decompressing reader over a BGZF file, one block at a time (the
+/// inputAlignmentsFromBAM input; upstream: bgzf_read). Malformed blocks give
+/// an `io::Error` whose message is the fatal error text.
+pub struct BgzfBlockReader<R: std::io::Read> {
+    inner: R,
+    file_name: String,
+    block: Vec<u8>,
+    compressed: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+
+impl<R: std::io::Read> BgzfBlockReader<R> {
+    pub fn new(inner: R, file_name: &str) -> BgzfBlockReader<R> {
+        BgzfBlockReader {
+            inner,
+            file_name: file_name.to_string(),
+            block: Vec::new(),
+            compressed: Vec::new(),
+            pos: 0,
+            eof: false,
+        }
+    }
+
+    fn fail(&self, what: &str) -> std::io::Error {
+        std::io::Error::other(format!(
+            "EXITING because of fatal ERROR: {} --inputBAMfile {}\n",
+            what, self.file_name
+        ))
+    }
+
+    /// Read up to `buf.len()` bytes; returns the number read (short at EOF).
+    fn read_full(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut got = 0usize;
+        while got < buf.len() {
+            match self.inner.read(&mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(got)
+    }
+
+    /// Load and inflate the next block; false at the end of the file.
+    fn next_block(&mut self) -> std::io::Result<bool> {
+        let mut head = [0u8; 12];
+        let got = self.read_full(&mut head)?;
+        if got == 0 {
+            return Ok(false);
+        }
+        if got < 12 || head[0] != 0x1f || head[1] != 0x8b || head[2] != 8 || head[3] & 4 == 0 {
+            return Err(self.fail("could not read BAM header from"));
+        }
+        let flags = head[3];
+        let xlen = u16::from_le_bytes([head[10], head[11]]) as usize;
+        let mut extra = vec![0u8; xlen];
+        if self.read_full(&mut extra)? < xlen {
+            return Err(self.fail("truncated BAM header in"));
+        }
+        let mut bsize = None;
+        let mut extra_pos = 0usize;
+        while extra_pos + 4 <= xlen {
+            let slen = u16::from_le_bytes([extra[extra_pos + 2], extra[extra_pos + 3]]) as usize;
+            let si = (extra[extra_pos], extra[extra_pos + 1]);
+            extra_pos += 4;
+            if extra_pos + slen > xlen {
+                return Err(self.fail("truncated BAM header in"));
+            }
+            if si == (b'B', b'C') && slen == 2 {
+                bsize = Some(u16::from_le_bytes([extra[extra_pos], extra[extra_pos + 1]]) as usize);
+            }
+            extra_pos += slen;
+        }
+        let Some(bsize) = bsize else {
+            return Err(self.fail("could not read BAM header from"));
+        };
+        let block_size = bsize + 1;
+        if block_size < 26 || block_size < 12 + xlen + 8 {
+            return Err(self.fail("truncated BAM record in"));
+        }
+        let rest = block_size - 12 - xlen;
+        self.compressed.resize(rest, 0);
+        let mut compressed = std::mem::take(&mut self.compressed);
+        let got = self.read_full(&mut compressed)?;
+        if got < rest {
+            self.compressed = compressed;
+            return Err(self.fail("truncated BAM record in"));
+        }
+        let data_end = rest - 8;
+        let mut start = 0usize;
+        for flag in [8u8, 16u8] {
+            if flags & flag != 0 {
+                while start < data_end && compressed[start] != 0 {
+                    start += 1;
+                }
+                start += usize::from(start < data_end);
+            }
+        }
+        if flags & 2 != 0 {
+            start += 2;
+        }
+        if start > data_end {
+            self.compressed = compressed;
+            return Err(self.fail("malformed BAM record in"));
+        }
+        self.block.clear();
+        self.pos = 0;
+        let res = std::io::Read::read_to_end(
+            &mut flate2::read::DeflateDecoder::new(&compressed[start..data_end]),
+            &mut self.block,
+        );
+        self.compressed = compressed;
+        if res.is_err() {
+            return Err(self.fail("could not read BAM header from"));
+        }
+        Ok(true)
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for BgzfBlockReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.pos >= self.block.len() {
+            if self.eof || !self.next_block()? {
+                self.eof = true;
+                return Ok(0);
+            }
+        }
+        let n = (self.block.len() - self.pos).min(buf.len());
+        buf[..n].copy_from_slice(&self.block[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Open the --inputBAMfile as a decompressed BAM byte stream: BGZF/gzip
+/// (detected by magic bytes) is inflated block by block, anything else is
+/// read as is (an uncompressed BAM). The caller validates the BAM magic.
+pub fn open_input_bam_stream(file_name: &str) -> Result<Box<dyn std::io::Read>, String> {
+    let open_err = || {
+        format!(
+            "EXITING because of fatal ERROR: could not open --inputBAMfile {}\n",
+            file_name
+        )
+    };
+    let mut file = std::fs::File::open(file_name).map_err(|_| open_err())?;
+    let mut magic = [0u8; 2];
+    let mut got = 0usize;
+    while got < 2 {
+        match std::io::Read::read(&mut file, &mut magic[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(open_err()),
+        }
+    }
+    let joined = std::io::Read::chain(std::io::Cursor::new(magic[..got].to_vec()), file);
+    let buffered = std::io::BufReader::with_capacity(1 << 16, joined);
+    if got == 2 && magic == [0x1f, 0x8b] {
+        Ok(Box::new(BgzfBlockReader::new(buffered, file_name)))
+    } else {
+        Ok(Box::new(buffered))
+    }
 }

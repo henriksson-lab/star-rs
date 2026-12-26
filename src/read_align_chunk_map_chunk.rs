@@ -110,10 +110,55 @@ where
     Ok(determined)
 }
 
+fn out_chim_sam(
+    sinks: &crate::in_out_streams::OutputSinksHandle,
+    result: &mut crate::read_align_chunk::ReadAlignChunkMapChunkResult,
+    text: &str,
+) -> Result<(), String> {
+    if !text.is_empty() && !sinks.write_chim_sam(text.as_bytes())? {
+        result.chimeric_sam_output.push_str(text);
+    }
+    Ok(())
+}
+
+fn out_chim_junction(
+    sinks: &crate::in_out_streams::OutputSinksHandle,
+    result: &mut crate::read_align_chunk::ReadAlignChunkMapChunkResult,
+    text: &str,
+) -> Result<(), String> {
+    if !text.is_empty() && !sinks.write_chim_junction(text.as_bytes())? {
+        result.chimeric_junction_output.push_str(text);
+    }
+    Ok(())
+}
+
 #[doc = "Original `ReadAlignChunk::mapChunk` at STAR/source/ReadAlignChunk_mapChunk.cpp:7. Args: "]
 pub fn readalignchunk_mapchunk_l7_readalignchunk_mapchunk<F>(
     chunk: &mut crate::read_align_chunk::ReadAlignChunk,
     p: &crate::parameters_chimeric::Parameters,
+    stats_all: &mut crate::stats::Stats,
+    time_current: libc::time_t,
+    one_read: F,
+    real_context: Option<(
+        &crate::genome::Genome,
+        &mut crate::transcriptome::Transcriptome,
+    )>,
+) -> Result<crate::read_align_chunk::ReadAlignChunkMapChunkResult, String>
+where
+    F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
+{
+    let mut p_run = p.clone();
+    readalignchunk_mapchunk_mut(chunk, &mut p_run, stats_all, time_current, one_read, real_context)
+}
+
+/// mapChunk on the run's (shared) `Parameters`, like upstream's single `P`:
+/// mapping-time state written by the read path (coordinate-sorting bins,
+/// BAM sorting log, solo UMI length) stays in `p`. No per-chunk copy of `p`
+/// (a2-11/a4-3: the copy duplicated large read-only data such as the STARsolo
+/// whitelist for every chunk).
+pub fn readalignchunk_mapchunk_mut<F>(
+    chunk: &mut crate::read_align_chunk::ReadAlignChunk,
+    p: &mut crate::parameters_chimeric::Parameters,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
     one_read: F,
@@ -152,7 +197,7 @@ where
         .iter_mut()
         .map(|input| input as &mut dyn std::io::BufRead)
         .collect();
-    let result = readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams(
+    let result = readalignchunk_mapchunk_with_read_streams_mut(
         chunk,
         p,
         stats_all,
@@ -183,7 +228,36 @@ pub fn readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams<F>(
 where
     F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
 {
-    readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_next_read(
+    let mut p_run = p.clone();
+    readalignchunk_mapchunk_with_read_streams_mut(
+        chunk,
+        &mut p_run,
+        stats_all,
+        time_current,
+        one_read,
+        real_context,
+        read_streams,
+    )
+}
+
+/// [`readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams`] on
+/// the run's `Parameters` (see [`readalignchunk_mapchunk_mut`]).
+pub fn readalignchunk_mapchunk_with_read_streams_mut<F>(
+    chunk: &mut crate::read_align_chunk::ReadAlignChunk,
+    p: &mut crate::parameters_chimeric::Parameters,
+    stats_all: &mut crate::stats::Stats,
+    time_current: libc::time_t,
+    one_read: F,
+    real_context: Option<(
+        &crate::genome::Genome,
+        &mut crate::transcriptome::Transcriptome,
+    )>,
+    read_streams: &mut [&mut dyn std::io::BufRead],
+) -> Result<crate::read_align_chunk::ReadAlignChunkMapChunkResult, String>
+where
+    F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
+{
+    readalignchunk_mapchunk_with_next_read_mut(
         chunk,
         p,
         stats_all,
@@ -231,6 +305,47 @@ pub fn readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_next_read<F, N>(
     p: &crate::parameters_chimeric::Parameters,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
+    one_read: F,
+    real_context: Option<(
+        &crate::genome::Genome,
+        &mut crate::transcriptome::Transcriptome,
+    )>,
+    next_one_read: N,
+) -> Result<crate::read_align_chunk::ReadAlignChunkMapChunkResult, String>
+where
+    F: FnMut(&mut crate::read_align::ReadAlign) -> i32,
+    N: FnMut(
+        &mut crate::read_align::ReadAlign,
+        &mut crate::parameters_chimeric::Parameters,
+        &crate::genome::Genome,
+        &mut crate::transcriptome::Transcriptome,
+        &mut crate::read_align::ReadAlign,
+        &mut crate::read_align::ReadAlign,
+        &mut crate::out_sj::OutSJ,
+        &mut crate::out_sj::OutSJ,
+        &mut [String],
+        &mut [String],
+        &mut String,
+    ) -> Result<crate::quantifications::ReadAlignOneReadResult, String>,
+{
+    let mut p_run = p.clone();
+    readalignchunk_mapchunk_with_next_read_mut(
+        chunk,
+        &mut p_run,
+        stats_all,
+        time_current,
+        one_read,
+        real_context,
+        next_one_read,
+    )
+}
+
+/// Core of mapChunk, on the run's `Parameters` (see [`readalignchunk_mapchunk_mut`]).
+pub fn readalignchunk_mapchunk_with_next_read_mut<F, N>(
+    chunk: &mut crate::read_align_chunk::ReadAlignChunk,
+    p: &mut crate::parameters_chimeric::Parameters,
+    stats_all: &mut crate::stats::Stats,
+    time_current: libc::time_t,
     mut one_read: F,
     mut real_context: Option<(
         &crate::genome::Genome,
@@ -270,8 +385,8 @@ where
     let mut pe_merge_ra = crate::read_align::ReadAlign::default();
     let mut wasp_ra = crate::read_align::ReadAlign::default();
     let mut chunk_out_unmapped_reads_stream = vec![String::new(); p.read_nends as usize];
-    let mut p_one_read = p.clone();
-    shared_map_state_apply(&mut p_one_read);
+    shared_map_state_apply(p);
+    let sinks = chunk.out_sinks.clone();
     while read_status == 0 {
         chunk.ra.out_bam_bytes = 0;
         if let Some((map_gen, transcriptome)) = real_context.as_mut() {
@@ -283,7 +398,7 @@ where
             let mut out_sam_stream = String::new();
             let one_read_result = next_one_read(
                 &mut chunk.ra,
-                &mut p_one_read,
+                &mut *p,
                 *map_gen,
                 &mut **transcriptome,
                 &mut pe_merge_ra,
@@ -297,10 +412,8 @@ where
             if one_read_result.status == 0 {
                 if let Some(chimeric_detection) = &one_read_result.pe_overlap.chimeric_detection {
                     if let Some(old_output) = &chimeric_detection.old_output {
-                        result.chimeric_sam_output.push_str(&old_output.chim_sam);
-                        result
-                            .chimeric_junction_output
-                            .push_str(&old_output.chim_junction);
+                        out_chim_sam(&sinks, &mut result, &old_output.chim_sam)?;
+                        out_chim_junction(&sinks, &mut result, &old_output.chim_junction)?;
                         for request in &old_output.bam_requests {
                             let chim_bam =
                                 chimericalign_chimericbamoutput_l7_chimericalign_chimericbamoutput(
@@ -311,7 +424,7 @@ where
                                     request.i_tr,
                                     request.chim_n,
                                     request.is_best_chim_align,
-                                    &p_one_read,
+                                    &*p,
                                 );
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -319,7 +432,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &p_one_read,
+                                        &*p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -330,7 +443,7 @@ where
                                         bam_request.mate_strand,
                                         bam_request.align_type,
                                         bam_request.mate_map,
-                                        &p_one_read.out_sam_attr_order,
+                                        &p.out_sam_attr_order,
                                     )
                                 },
                             )?;
@@ -349,10 +462,10 @@ where
                                         bam_size,
                                     )?;
                                 }
-                                if p_one_read.out_bam_coord {
+                                if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut p_one_read,
+                                        &mut *p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -362,9 +475,7 @@ where
                         }
                     }
                     if let Some(mult_output) = &chimeric_detection.mult_output {
-                        result
-                            .chimeric_junction_output
-                            .push_str(&mult_output.chim_junction);
+                        out_chim_junction(&sinks, &mut result, &mult_output.chim_junction)?;
                         for chim_bam in &mult_output.bam_outputs {
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -372,7 +483,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &p_one_read,
+                                        &*p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -383,7 +494,7 @@ where
                                         bam_request.mate_strand,
                                         bam_request.align_type,
                                         bam_request.mate_map,
-                                        &p_one_read.out_sam_attr_order,
+                                        &p.out_sam_attr_order,
                                     )
                                 },
                             )?;
@@ -402,10 +513,10 @@ where
                                         bam_size,
                                     )?;
                                 }
-                                if p_one_read.out_bam_coord {
+                                if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut p_one_read,
+                                        &mut *p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -417,10 +528,8 @@ where
                 }
                 if let Some(chimeric_detection) = &one_read_result.chimeric_detection {
                     if let Some(old_output) = &chimeric_detection.old_output {
-                        result.chimeric_sam_output.push_str(&old_output.chim_sam);
-                        result
-                            .chimeric_junction_output
-                            .push_str(&old_output.chim_junction);
+                        out_chim_sam(&sinks, &mut result, &old_output.chim_sam)?;
+                        out_chim_junction(&sinks, &mut result, &old_output.chim_junction)?;
                         for request in &old_output.bam_requests {
                             let chim_bam =
                                 chimericalign_chimericbamoutput_l7_chimericalign_chimericbamoutput(
@@ -431,7 +540,7 @@ where
                                     request.i_tr,
                                     request.chim_n,
                                     request.is_best_chim_align,
-                                    &p_one_read,
+                                    &*p,
                                 );
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -439,7 +548,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &p_one_read,
+                                        &*p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -450,7 +559,7 @@ where
                                         bam_request.mate_strand,
                                         bam_request.align_type,
                                         bam_request.mate_map,
-                                        &p_one_read.out_sam_attr_order,
+                                        &p.out_sam_attr_order,
                                     )
                                 },
                             )?;
@@ -469,10 +578,10 @@ where
                                         bam_size,
                                     )?;
                                 }
-                                if p_one_read.out_bam_coord {
+                                if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut p_one_read,
+                                        &mut *p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -482,9 +591,7 @@ where
                         }
                     }
                     if let Some(mult_output) = &chimeric_detection.mult_output {
-                        result
-                            .chimeric_junction_output
-                            .push_str(&mult_output.chim_junction);
+                        out_chim_junction(&sinks, &mut result, &mult_output.chim_junction)?;
                         for chim_bam in &mult_output.bam_outputs {
                             let chim_records = chimericalign_chimericbamoutput_records(
                                 &chim_bam,
@@ -492,7 +599,7 @@ where
                                 |bam_request| {
                                     readalign_alignbam_l47_readalign_alignbam(
                                         &mut chunk.ra,
-                                        &p_one_read,
+                                        &*p,
                                         map_gen,
                                         &bam_request.transcript,
                                         bam_request.n_tr_out,
@@ -503,7 +610,7 @@ where
                                         bam_request.mate_strand,
                                         bam_request.align_type,
                                         bam_request.mate_map,
-                                        &p_one_read.out_sam_attr_order,
+                                        &p.out_sam_attr_order,
                                     )
                                 },
                             )?;
@@ -522,10 +629,10 @@ where
                                         bam_size,
                                     )?;
                                 }
-                                if p_one_read.out_bam_coord {
+                                if p.out_bam_coord {
                                     bamoutput_l77_bamoutput_coordonealign(
                                         &mut chunk.chunk_out_bam_coord,
-                                        &mut p_one_read,
+                                        &mut *p,
                                         record,
                                         bam_size,
                                         chunk.ra.i_read_all << 32,
@@ -547,7 +654,7 @@ where
                             .unwrap_or_default();
                         let bam = crate::read_align_align_bam::readalign_alignbam_with_annot(
                             &mut chunk.ra,
-                            &p_one_read,
+                            &*p,
                             map_gen,
                             &request.transcript,
                             request.n_tr_out,
@@ -558,11 +665,11 @@ where
                             request.mate_strand,
                             request.align_type,
                             request.mate_map,
-                            &p_one_read.out_sam_attr_order,
+                            &p.out_sam_attr_order,
                             Some((&output_alignments.read_annot, &**transcriptome)),
                         )?;
                         let to_unsorted = match kind {
-                            BamRequestKind::UnmappedMate => !p_one_read.out_sam_unmapped_keep_pairs,
+                            BamRequestKind::UnmappedMate => !p.out_sam_unmapped_keep_pairs,
                             _ => true,
                         };
                         let to_coord = kind != BamRequestKind::KeepPairsMate;
@@ -605,16 +712,16 @@ where
                                     bam_size,
                                 )?;
                             }
-                            if to_coord && p_one_read.out_bam_coord {
+                            if to_coord && p.out_bam_coord {
                                 bamoutput_l77_bamoutput_coordonealign(
                                     &mut chunk.chunk_out_bam_coord,
-                                    &mut p_one_read,
+                                    &mut *p,
                                     &bam.records[iline],
                                     bam_size,
                                     coord_key,
                                 )?;
                             }
-                            if p_one_read.out_wig_flags.yes
+                            if p.out_wig_flags.yes
                                 && let Some(signal_record) = bam.signal_records[iline].clone()
                             {
                                 result.signal_records.push(signal_record);
@@ -623,20 +730,18 @@ where
                     }
                     if let Some(quant_transcriptome) = &output_alignments.quant_transcriptome {
                         for request in &quant_transcriptome.bam_requests {
-                            let bam = readalign_alignbam_l47_readalign_alignbam(
+                            // a7-4: GX/GN/gx/gn/sF use the read annotation
+                            // (quantTranscriptome runs after alignedAnnotation in
+                            // ReadAlign_outputAlignments.cpp:42-56).
+                            let bam = crate::read_align_align_bam::readalign_alignbam_transcriptomic(
                                 &mut chunk.ra,
-                                &p_one_read,
+                                &*p,
                                 map_gen,
                                 &request.transcript,
                                 request.n_align_t,
                                 request.i_align_t,
-                                0,
-                                u64::MAX,
-                                u64::MAX,
-                                0,
-                                -1,
-                                None,
-                                &p_one_read.out_sam_attr_order_quant,
+                                &p.out_sam_attr_order_quant,
+                                Some((&output_alignments.read_annot, &**transcriptome)),
                             )?;
                             for iline in 0..bam.n_lines as usize {
                                 let bam_size = bam.record_sizes[iline] as u64;
@@ -688,7 +793,7 @@ where
                 let out = &chunk.chunk_out_bam[..bytes.min(chunk.chunk_out_bam.len())];
                 if paired_keep_input_order {
                     result.paired_keep_input_order_tmp.extend_from_slice(out);
-                } else {
+                } else if !sinks.write_sam(out)? {
                     result.direct_sam_output.extend_from_slice(out);
                 }
                 chunk.chunk_out_bam_total = 0;
@@ -762,9 +867,44 @@ where
     }
     if let Some(out_bam_unsorted) = chunk.chunk_out_bam_unsorted.as_mut() {
         bamoutput_l70_bamoutput_unsortedflush(out_bam_unsorted);
+        if !out_bam_unsorted.bgzf_bam.is_empty()
+            && sinks.write_bam_unsorted(&out_bam_unsorted.bgzf_bam)?
+        {
+            out_bam_unsorted.bgzf_bam.clear();
+        }
     }
     if let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut() {
         bamoutput_l70_bamoutput_unsortedflush(out_bam_quant);
+        if !out_bam_quant.bgzf_bam.is_empty() && sinks.write_bam_quant(&out_bam_quant.bgzf_bam)? {
+            out_bam_quant.bgzf_bam.clear();
+        }
+    }
+    // BySJout stage 1: held-back reads go to the per-thread temp files
+    // (upstream writes them there directly).
+    if p.out_filter_by_sjout_stage == 1 && sinks.by_sjout_tmp_files() {
+        for (imate, path) in chunk.chunk_out_filter_by_sjout_paths.iter().enumerate() {
+            let Some(held) = chunk.chunk_out_filter_by_sjout_files.get_mut(imate) else {
+                continue;
+            };
+            if held.is_empty() {
+                continue;
+            }
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, held.as_bytes()))
+                .map_err(|err| {
+                    crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_FILE_WRITE,
+                        format!(
+                            "EXITING because of fatal OUTPUT error: could not write temporary file {}: {}\nSOLUTION: check that the disk is not full\n",
+                            path, err
+                        ),
+                    )
+                })?;
+            held.clear();
+        }
     }
     // Upstream calls coordFlush once per thread, after its last chunk
     // (ReadAlignChunk_processChunks.cpp:257-259), not after every chunk: an
@@ -775,18 +915,23 @@ where
         && p.out_filter_by_sjout_stage != 1
         && chunk.ra.i_read > 0
     {
-        bamoutput_l168_bamoutput_coordflush(&mut chunk.chunk_out_bam_coord, &mut p_one_read)?;
+        bamoutput_l168_bamoutput_coordflush(&mut chunk.chunk_out_bam_coord, &mut *p)?;
     }
     // coordBins log lines (upstream writes them to Log.out directly).
     result
         .log_main
-        .push_str(&std::mem::take(&mut p_one_read.bam_sorting_log));
+        .push_str(&std::mem::take(&mut p.bam_sorting_log));
     if p.out_reads_unmapped == "Fastx" {
+        for (imate, unmapped) in chunk_out_unmapped_reads_stream.iter_mut().enumerate() {
+            if !unmapped.is_empty() && sinks.write_unmapped(imate, unmapped.as_bytes())? {
+                unmapped.clear();
+            }
+        }
         result.unmapped_fastx_outputs = chunk_out_unmapped_reads_stream;
     }
     if let Some(out_bam_quant) = chunk.chunk_out_bam_quant.as_mut() {
         // Hand over only what this chunk produced; the per-chunk outputs are
-        // concatenated by the caller.
+        // concatenated by the caller (empty when streamed).
         result.quant_bam_output = std::mem::take(&mut out_bam_quant.bgzf_bam);
     }
 

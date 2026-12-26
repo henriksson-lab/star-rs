@@ -4,12 +4,46 @@
 
 use crate::*;
 
+/// Where the coordinate-sorting bins come from.
+pub enum BamSortBinSource<'a> {
+    /// In-memory bin streams: for each bin, one stream per thread; for the
+    /// last (unmapped) bin, each thread's stream followed by its BySJout
+    /// stream (see [`bamsortbycoordinate_collect_temp_files`]).
+    Memory(&'a [Vec<Vec<u8>>]),
+    /// Temporary files `<outBAMsortTmpDir><thread>/<bin>[.BySJout]` written
+    /// while mapping (BAMoutput with `bin_files`), removed once read.
+    Files,
+}
+
 #[doc = "Original `bamSortByCoordinate` at STAR/source/bamSortByCoordinate.cpp:8. Args: P: Parameters, RAchunk: ReadAlignChunk, genome: Genome, solo: Solo"]
 pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
     p: &mut crate::parameters_chimeric::Parameters,
     ra_chunk: &[crate::read_align_chunk::ReadAlignChunk],
     genome: &crate::genome::Genome,
     temp_files_by_bin: &[Vec<Vec<u8>>],
+) -> Result<crate::read_align_chunk::BamSortByCoordinateResult, String> {
+    let mut output_bam = Vec::new();
+    let mut result = bamsortbycoordinate_to_sink(
+        p,
+        ra_chunk,
+        genome,
+        BamSortBinSource::Memory(temp_files_by_bin),
+        &mut output_bam,
+    )?;
+    result.output_bam = output_bam;
+    Ok(result)
+}
+
+/// bamSortByCoordinate writing the sorted BAM (header, then bins in order:
+/// bam_cat of the bin files) to `out`. Bins are loaded, sorted and written one
+/// at a time, so memory is bounded by the largest bin (<= limitBAMsortRAM)
+/// plus the output buffer.
+pub fn bamsortbycoordinate_to_sink(
+    p: &mut crate::parameters_chimeric::Parameters,
+    ra_chunk: &[crate::read_align_chunk::ReadAlignChunk],
+    genome: &crate::genome::Genome,
+    source: BamSortBinSource<'_>,
+    out: &mut dyn crate::in_out_streams::BamSink,
 ) -> Result<crate::read_align_chunk::BamSortByCoordinateResult, String> {
     let mut result = crate::read_align_chunk::BamSortByCoordinateResult::default();
     if !p.out_bam_coord {
@@ -21,28 +55,45 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
         timefunctions_l4_timemonthdaytime()
     ));
     let n_bins = p.out_bam_coord_nbins as usize;
+    let n_threads = (p.run_thread_n.max(0) as usize).min(ra_chunk.len());
+    let bin_stat = |ibin: usize, total_n: bool| -> u64 {
+        ra_chunk[..n_threads]
+            .iter()
+            .map(|chunk| {
+                let bam = &chunk.chunk_out_bam_coord;
+                let v = if total_n {
+                    &bam.bin_total_n
+                } else {
+                    &bam.bin_total_bytes
+                };
+                v.get(ibin).copied().unwrap_or(0)
+            })
+            .sum()
+    };
 
     let mut max_mem = 0u64;
-    for ibin in 0..n_bins - 1 {
-        let mut bin_s = 0u64;
-        for it in 0..p.run_thread_n as usize {
-            let bam = &ra_chunk[it].chunk_out_bam_coord;
-            bin_s += bam.bin_total_bytes[ibin] + 24 * bam.bin_total_n[ibin];
-        }
+    for ibin in 0..n_bins.saturating_sub(1) {
+        let bin_s = bin_stat(ibin, false) + 24 * bin_stat(ibin, true);
         if bin_s > max_mem {
             max_mem = bin_s;
         }
     }
 
-    let mut unmapped_reads_n = 0u64;
-    for it in 0..p.run_thread_n as usize {
-        unmapped_reads_n += ra_chunk[it].chunk_out_bam_coord.bin_total_n[n_bins - 1];
-    }
+    let unmapped_reads_n = if n_bins > 0 {
+        bin_stat(n_bins - 1, true)
+    } else {
+        0
+    };
     result.max_mem = max_mem;
     result.unmapped_reads_n = unmapped_reads_n;
     p.bam_sorting_log
         .push_str(&format!("Max memory needed for sorting = {}\n", max_mem));
 
+    let header = bamfunctions_l77_outbamwriteheader(
+        &p.sam_header_sorted_coord,
+        &genome.chr_name_all,
+        &genome.chr_length_all,
+    );
     if max_mem > p.limit_bam_sort_ram {
         return Err(format!(
             "EXITING because of fatal ERROR: not enough memory for BAM sorting: \nSOLUTION: re-run STAR with at least --limitBAMsortRAM {}",
@@ -51,46 +102,61 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
     } else if max_mem == 0 && unmapped_reads_n == 0 {
         p.bam_sorting_log
             .push_str("WARNING: nothing to sort - no output alignments\n");
-        result.output_bam = bamfunctions_l77_outbamwriteheader(
-            &p.sam_header_sorted_coord,
-            &genome.chr_name_all,
-            &genome.chr_length_all,
-        );
+        out.bam_header(&header)?;
         return Ok(result);
     }
 
-    result.bin_outputs = vec![Vec::new(); n_bins];
-    let mut total_mem = 0u64;
-    for ibin1 in 0..n_bins {
-        let ibin = n_bins - 1 - ibin1;
-        let mut bin_n = 0u64;
-        let mut bin_s = 0u64;
-        for it in 0..p.run_thread_n as usize {
-            let bam = &ra_chunk[it].chunk_out_bam_coord;
-            bin_n += bam.bin_total_n[ibin];
-            bin_s += bam.bin_total_bytes[ibin];
-        }
-
+    // Upstream sorts the bins into files b<iBin> (unmapped bin first) and
+    // bam_cat's them in bin order keeping the first header. Here each bin is
+    // sorted and written straight into the output in bin order: same bytes.
+    out.bam_header(&header)?;
+    let total_mem = 0u64;
+    for ibin in 0..n_bins {
+        let bin_n = bin_stat(ibin, true);
+        let bin_s = bin_stat(ibin, false);
         if bin_s == 0 {
             continue;
         }
 
-        let files = temp_files_by_bin
-            .get(ibin)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
         if ibin == n_bins - 1 {
-            let (bin_out, removed) = bambinsortunmapped_l5_bambinsortunmapped(
+            let names = crate::bam_bin_sort_unmapped::bambinsortunmapped_file_names(
                 ibin as u32,
-                p.run_thread_n as u64,
+                n_threads as u64,
                 &p.out_bam_sort_tmp_dir,
-                p,
-                genome,
-                files,
-            )?;
-            result.bin_outputs[ibin] = bin_out;
-            result.removed_files.extend(removed);
+            );
+            let mut readers: Vec<Box<dyn std::io::BufRead + '_>> = Vec::with_capacity(names.len());
+            match &source {
+                BamSortBinSource::Memory(files_by_bin) => {
+                    let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
+                    for it in 0..names.len() {
+                        readers.push(Box::new(std::io::Cursor::new(
+                            files.get(it).map(|v| v.as_slice()).unwrap_or(&[]),
+                        )));
+                    }
+                }
+                BamSortBinSource::Files => {
+                    for name in &names {
+                        // a missing BySJout file is empty (ifstream open fails,
+                        // nothing is read)
+                        match std::fs::File::open(name) {
+                            Ok(file) => readers
+                                .push(Box::new(std::io::BufReader::with_capacity(1 << 16, file))),
+                            Err(_) => readers.push(Box::new(std::io::Cursor::new(&[][..]))),
+                        }
+                    }
+                }
+            }
+            crate::bam_bin_sort_unmapped::bambinsortunmapped_merge(&mut readers, &names, p, out)?;
+            drop(readers);
+            if matches!(source, BamSortBinSource::Files) {
+                for name in &names {
+                    let _ = std::fs::remove_file(name);
+                }
+            }
+            result.removed_files.extend(names);
         } else {
+            // limitBAMsortRAM: bins are sorted one at a time (STAR-DEVIATION:
+            // upstream waits forever when a single bin needs exactly the limit).
             let new_mem = bin_s + bin_n * 24;
             if total_mem + new_mem >= p.limit_bam_sort_ram {
                 return Err(format!(
@@ -98,59 +164,78 @@ pub fn bamsortbycoordinate_l8_bamsortbycoordinate(
                     total_mem + new_mem + 1_000_000_000
                 ));
             }
-            total_mem += new_mem;
-            let (bin_out, removed) = bambinsortbycoordinate_l7_bambinsortbycoordinate(
+            let bam_in = match &source {
+                BamSortBinSource::Memory(files_by_bin) => {
+                    let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let mut bam_in = Vec::with_capacity(bin_s as usize);
+                    for it in 0..n_threads {
+                        bam_in.extend_from_slice(files.get(it).map(|v| v.as_slice()).unwrap_or(&[]));
+                    }
+                    if bam_in.len() as u64 != bin_s {
+                        return Err(format!(
+                            "EXITING because of FATAL ERROR: number of bytes expected from the BAM bin does not agree with the actual size on disk: Expected bin size={} ; size on disk={} ; bin number={}\n",
+                            bin_s,
+                            bam_in.len(),
+                            ibin
+                        ));
+                    }
+                    bam_in
+                }
+                BamSortBinSource::Files => {
+                    crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_load_files(
+                        ibin as u32,
+                        bin_s,
+                        n_threads as u64,
+                        &p.out_bam_sort_tmp_dir,
+                    )?
+                }
+            };
+            crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_sort_loaded(
                 ibin as u32,
                 bin_n,
-                bin_s,
-                p.run_thread_n as u64,
-                &p.out_bam_sort_tmp_dir,
+                &bam_in,
                 p,
-                genome,
-                files,
+                out,
             )?;
-            result.bin_outputs[ibin] = bin_out;
-            result.removed_files.extend(removed);
-            total_mem -= new_mem;
+            for it in 0..n_threads {
+                result.removed_files.push(
+                    crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_file_name(
+                        &p.out_bam_sort_tmp_dir,
+                        it as u64,
+                        ibin as u32,
+                    ),
+                );
+            }
         }
-    }
-
-    // bam_cat: one header (from the first bin file), then all bin records.
-    result.output_bam = bamfunctions_l77_outbamwriteheader(
-        &p.sam_header_sorted_coord,
-        &genome.chr_name_all,
-        &genome.chr_length_all,
-    );
-    for ibin in 0..n_bins {
-        let bam_bin_name = format!("{}/b{}", p.out_bam_sort_tmp_dir, ibin);
-        if !result.bin_outputs[ibin].is_empty() {
-            result.bin_names.push(bam_bin_name);
-            // bam_cat: skip the header of every bin file
-            let bin = &result.bin_outputs[ibin];
-            let header_len = bam_header_len(bin);
-            result.output_bam.extend_from_slice(&bin[header_len..]);
-        }
+        result
+            .bin_names
+            .push(format!("{}/b{}", p.out_bam_sort_tmp_dir, ibin));
     }
 
     Ok(result)
 }
 
-/// Collect the per-thread temporary bin "files" (in-memory streams) in the
-/// order bamSortByCoordinate/BAMbinSort* expect: for each bin, one stream per
+/// Move the per-thread in-memory bin streams out of the chunks, in the order
+/// bamSortByCoordinate/BAMbinSort* expect: for each bin, one stream per
 /// thread; for the last (unmapped) bin, each thread's stream followed by its
-/// `<bin>.BySJout` stream.
+/// `<bin>.BySJout` stream. The chunks keep their bin counters.
 pub fn bamsortbycoordinate_collect_temp_files(
     p: &crate::parameters_chimeric::Parameters,
-    ra_chunks: &[crate::read_align_chunk::ReadAlignChunk],
+    ra_chunks: &mut [crate::read_align_chunk::ReadAlignChunk],
 ) -> Vec<Vec<Vec<u8>>> {
     let n_bins = p.out_bam_coord_nbins as usize;
     let mut files = vec![Vec::new(); n_bins];
     for (ibin, bin_files) in files.iter_mut().enumerate() {
-        for chunk in ra_chunks.iter().take(p.run_thread_n.max(0) as usize) {
-            let bam = &chunk.chunk_out_bam_coord;
-            bin_files.push(bam.bin_streams.get(ibin).cloned().unwrap_or_default());
+        for chunk in ra_chunks.iter_mut().take(p.run_thread_n.max(0) as usize) {
+            let bam = &mut chunk.chunk_out_bam_coord;
+            bin_files.push(
+                bam.bin_streams
+                    .get_mut(ibin)
+                    .map(std::mem::take)
+                    .unwrap_or_default(),
+            );
             if ibin + 1 == n_bins {
-                bin_files.push(bam.by_sjout_stream.clone());
+                bin_files.push(std::mem::take(&mut bam.by_sjout_stream));
             }
         }
     }

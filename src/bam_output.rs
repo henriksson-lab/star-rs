@@ -24,6 +24,10 @@ pub struct BAMoutput {
     pub by_sjout_stream: Vec<u8>,
     pub bgzf_bam: Vec<u8>,
     pub bam_dir: String,
+    /// Bin streams are the temporary files `<bam_dir>/<iBin>` (and
+    /// `<bam_dir>/<iBin>.BySJout`) like upstream, instead of `bin_streams` /
+    /// `by_sjout_stream` in memory. Set by [`bamoutput_open_bin_files`].
+    pub bin_files: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,7 +89,43 @@ pub fn bamoutput_l9_bamoutput_bamoutput(
         by_sjout_stream: Vec::new(),
         bgzf_bam: Vec::new(),
         bam_dir,
+        bin_files: false,
     }
+}
+
+/// Path of the temporary file of bin `i_bin` (`by_sjout`: the BySJout file of
+/// the unmapped bin) of a coordinate BAMoutput.
+pub fn bamoutput_bin_file_path(bam_dir: &str, i_bin: usize, by_sjout: bool) -> String {
+    if by_sjout {
+        format!("{}/{}.BySJout", bam_dir, i_bin)
+    } else {
+        format!("{}/{}", bam_dir, i_bin)
+    }
+}
+
+/// BAMoutput.cpp:17-28: create the thread's directory and (empty) temporary
+/// bin files; afterwards bin streams are written to these files.
+pub fn bamoutput_open_bin_files(
+    bam_output: &mut crate::bam_output::BAMoutput,
+    run_dir_perm: u32,
+) -> Result<(), String> {
+    let _ = crate::create_dir_with_perm(&bam_output.bam_dir, run_dir_perm);
+    for i_bin in 0..bam_output.bin_streams.len() {
+        let path = bamoutput_bin_file_path(&bam_output.bam_dir, i_bin, false);
+        std::fs::File::create(&path).map_err(|err| bin_file_error(&path, err))?;
+    }
+    bam_output.bin_files = true;
+    Ok(())
+}
+
+fn bin_file_error(path: &str, err: std::io::Error) -> String {
+    crate::error_warning::fatal_error(
+        crate::error_warning::EXIT_CODE_FILE_OPEN,
+        format!(
+            "BAMoutput.cpp:27:BAMoutput: exiting because of *OUTPUT FILE* error: could not create output file {}: {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check \"ulimit -n\" and increase it to allow more open files.\n",
+            path, err
+        ),
+    )
 }
 
 #[doc = "Original `BAMoutput::BAMoutput` at STAR/source/BAMoutput.cpp:36. Args: bgzfBAMin: BGZF, Pin: Parameters"]
@@ -112,16 +152,44 @@ pub fn bamoutput_l36_bamoutput_bamoutput(
 /// `binStream[iBin]->write(binStart[iBin],binBytes[iBin]); binBytes[iBin]=0;`
 /// After coordUnmappedPrepareBySJout the stream of that bin is the
 /// `<bin>.BySJout` file.
-fn bin_stream_write(bam_output: &mut crate::bam_output::BAMoutput, i_bin: usize) {
+fn bin_stream_write(
+    bam_output: &mut crate::bam_output::BAMoutput,
+    i_bin: usize,
+) -> Result<(), String> {
     let buf = std::mem::take(&mut bam_output.bin_buffers[i_bin]);
-    if bam_output.bin_stream_by_sjout.get(i_bin).copied().unwrap_or(false) {
-        bam_output.by_sjout_stream.extend_from_slice(&buf);
+    let by_sjout = bam_output.bin_stream_by_sjout.get(i_bin).copied().unwrap_or(false);
+    let res = if bam_output.bin_files {
+        if buf.is_empty() {
+            Ok(())
+        } else {
+            let path = bamoutput_bin_file_path(&bam_output.bam_dir, i_bin, by_sjout);
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, &buf))
+                .map_err(|err| {
+                    crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_FILE_WRITE,
+                        format!(
+                            "EXITING because of fatal OUTPUT error: could not write temporary BAM sorting file {}: {}\nSOLUTION: check that the disk is not full\n",
+                            path, err
+                        ),
+                    )
+                })
+        }
     } else {
-        bam_output.bin_streams[i_bin].extend_from_slice(&buf);
-    }
+        if by_sjout {
+            bam_output.by_sjout_stream.extend_from_slice(&buf);
+        } else {
+            bam_output.bin_streams[i_bin].extend_from_slice(&buf);
+        }
+        Ok(())
+    };
     bam_output.bin_buffers[i_bin] = buf;
     bam_output.bin_buffers[i_bin].clear();
     bam_output.bin_bytes[i_bin] = 0;
+    res
 }
 
 #[doc = "Original `BAMoutput::unsortedOneAlign` at STAR/source/BAMoutput.cpp:52. Args: bamIn: char, bamSize: uint, bamSize2: uint"]
@@ -256,7 +324,7 @@ pub fn bamoutput_l77_bamoutput_coordonealign(
         })?;
     if needed > limit {
         if bam_output.n_bins > 1 || i_bin == (p.out_bam_coord_nbins - 1) as usize {
-            bin_stream_write(bam_output, i_bin);
+            bin_stream_write(bam_output, i_bin)?;
         } else {
             bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
             bamoutput_l77_bamoutput_coordonealign(bam_output, p, bam_in, bam_size, i_read)?;
@@ -413,7 +481,7 @@ pub fn bamoutput_l168_bamoutput_coordflush(
         bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
     }
     for i_bin in 0..bam_output.n_bins as usize {
-        bin_stream_write(bam_output, i_bin);
+        bin_stream_write(bam_output, i_bin)?;
     }
     Ok(())
 }
@@ -422,12 +490,17 @@ pub fn bamoutput_l168_bamoutput_coordflush(
 pub fn bamoutput_l179_bamoutput_coordunmappedpreparebysjout(
     bam_output: &mut crate::bam_output::BAMoutput,
     p: &crate::parameters_chimeric::Parameters,
-) {
+) -> Result<(), String> {
     let i_bin = (p.out_bam_coord_nbins - 1) as usize;
     if i_bin >= bam_output.bin_buffers.len() {
-        return;
+        return Ok(());
     }
-    bin_stream_write(bam_output, i_bin);
+    bin_stream_write(bam_output, i_bin)?;
     // binStream[iBin] now refers to "<bin>.BySJout"
     bam_output.bin_stream_by_sjout[i_bin] = true;
+    if bam_output.bin_files {
+        let path = bamoutput_bin_file_path(&bam_output.bam_dir, i_bin, true);
+        std::fs::File::create(&path).map_err(|err| bin_file_error(&path, err))?;
+    }
+    Ok(())
 }

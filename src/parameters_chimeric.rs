@@ -43,6 +43,8 @@ pub struct Parameters {
     pub out_sam_attr_rgline_split: Vec<String>,
     pub quant_tr_sam_yes: bool,
     pub quant_tr_sam_bam_yes: bool,
+    /// --quantTranscriptomeBAMcompression (bgzf level of Aligned.toTranscriptome.out.bam).
+    pub quant_tr_sam_bam_compression: i32,
     pub sam_header_hd: String,
     pub sam_header: String,
     pub sam_header_sorted_coord: String,

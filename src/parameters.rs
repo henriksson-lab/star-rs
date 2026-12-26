@@ -1158,6 +1158,7 @@ fn parameters_inputparameters_body(
     // set for TranscriptomeSAM, and unknown values are silently ignored
     // (all flags stay false, i.e. BanSingleEnd_BanIndels_ExtendSoftclip).
     p.quant_tr_sam_bam_yes = p.quant_tr_sam_yes && quant_transcriptome_bam_compression > -2;
+    p.quant_tr_sam_bam_compression = quant_transcriptome_bam_compression;
     p.quant_tr_sam_indel = false;
     p.quant_tr_sam_single_end = false;
     p.quant_tr_sam_soft_clip = false;
