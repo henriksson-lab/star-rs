@@ -24,11 +24,25 @@ pub fn clipmate_clipchunk_l7_clipmate_clipchunk(
     while ch_good && ch_a1 < ch_size {
         let mut db_n1 = cr4.db_n as i32;
         for idb in 0..cr4.db_n as usize {
-            let name_end_rel = clipmate_clipchunk_l55_findchar(&ch_arr[ch_a1..], b'\n');
+            // STAR's findChar has no bounds check; here a missing '\n' (malformed
+            // last record) ends the chunk scan, and readLoad then reports the
+            // malformed read like STAR does.
+            let name_end_rel =
+                clipmate_clipchunk_l55_findchar(&ch_arr[ch_a1.min(ch_arr.len())..], b'\n');
             ch_a1 += name_end_rel + 1;
+            if ch_a1 >= ch_arr.len() {
+                ch_good = false;
+                db_n1 = idb as i32;
+                break;
+            }
 
             let seq_end_rel = clipmate_clipchunk_l55_findchar(&ch_arr[ch_a1..], b'\n');
             let ch_a2 = ch_a1 + seq_end_rel;
+            if ch_a2 >= ch_arr.len() {
+                ch_good = false;
+                db_n1 = idb as i32;
+                break;
+            }
             let r_l = (ch_a2 - ch_a1) as u32;
 
             clipcr4_l43_clipcr4_opalfilloneseq(cr4, idb as u32, &ch_arr[ch_a1..ch_a2], r_l);
@@ -60,7 +74,9 @@ pub fn clipmate_clipchunk_l7_clipmate_clipchunk(
             let l0 = s < 20 || (s == 20 && l > 26) || (s == 21 && l > 30);
             let offset = cr4.store_clip[idb] as usize;
             if offset >= ch_arr.len() {
-                return Err("ClipMate::clipChunk storeClip offset is out of bounds".to_string());
+                // malformed record (quality longer than sequence): leave it to
+                // readLoad's "quality string length" error, as STAR does
+                continue;
             }
             ch_arr[offset] = if l0 { 0 } else { l as u8 };
         }
@@ -71,9 +87,6 @@ pub fn clipmate_clipchunk_l7_clipmate_clipchunk(
 
 #[doc = "Original `findChar` at STAR/source/ClipMate_clipChunk.cpp:55. Args: arr: char, c: char"]
 pub fn clipmate_clipchunk_l55_findchar(arr: &[u8], c: u8) -> usize {
-    let mut index = 0;
-    while arr[index] != c {
-        index += 1;
-    }
-    index
+    // bounded version of STAR's unchecked scan: returns arr.len() if absent
+    arr.iter().position(|&b| b == c).unwrap_or(arr.len())
 }

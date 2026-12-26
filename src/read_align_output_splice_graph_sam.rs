@@ -86,12 +86,16 @@ pub fn readalign_outputsplicegraphsam_l5_readalign_outputsplicegraphsam(
         let mut seq_rev = vec![0u8; l_read as usize];
         sequencefuns_l16_revcomplementnucleotides(read0[0].as_bytes(), &mut seq_rev, l_read as u64);
         (
-            String::from_utf8(seq_rev).unwrap(),
-            qual0[0]
-                .chars()
-                .rev()
-                .take(l_read as usize)
-                .collect::<String>(),
+            String::from_utf8_lossy(&seq_rev).into_owned(),
+            {
+                let qual_bytes = qual0[0].as_bytes();
+                let qual_rev: Vec<u8> = qual_bytes[..(l_read as usize).min(qual_bytes.len())]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .collect();
+                String::from_utf8_lossy(&qual_rev).into_owned()
+            },
         )
     };
 

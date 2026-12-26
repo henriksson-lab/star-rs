@@ -1,26 +1,64 @@
-use std::io::{BufRead, BufReader, Read, Seek};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-fn file_is_gzip(file: &mut std::fs::File) -> std::io::Result<bool> {
+/// Buffered read-input stream (one per mate). `Send` so that streams can be
+/// handed to another thread.
+pub type ReadStream = Box<dyn BufRead + Send>;
+
+/// Read up to `GZIP_MAGIC.len()` bytes from `reader` without seeking (works on
+/// pipes, FIFOs, process substitution and /dev/stdin), and return a reader that
+/// yields exactly the original byte stream together with the gzip verdict.
+fn peek_gzip<R: Read>(mut reader: R) -> std::io::Result<(bool, std::io::Chain<std::io::Cursor<Vec<u8>>, R>)> {
     let mut magic = [0u8; 2];
-    let n = file.read(&mut magic)?;
-    file.rewind()?;
-    Ok(n == magic.len() && magic == GZIP_MAGIC)
+    let mut n = 0;
+    while n < magic.len() {
+        match reader.read(&mut magic[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let is_gzip = n == magic.len() && magic == GZIP_MAGIC;
+    Ok((is_gzip, std::io::Cursor::new(magic[..n].to_vec()).chain(reader)))
+}
+
+/// Wrap any byte source into a buffered reader, transparently decompressing
+/// gzip (detected by magic bytes, peeked without seeking).
+pub fn bufread_auto_gzip<R: Read + Send + 'static>(reader: R) -> std::io::Result<ReadStream> {
+    let (is_gzip, joined) = peek_gzip(reader)?;
+    if is_gzip {
+        Ok(Box::new(BufReader::with_capacity(
+            1 << 16,
+            flate2::read::MultiGzDecoder::new(joined),
+        )))
+    } else {
+        Ok(Box::new(BufReader::with_capacity(1 << 16, joined)))
+    }
 }
 
 pub fn read_bytes_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
+    let expected_len = file
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len() as usize);
+    let (is_gzip, mut joined) = peek_gzip(file)?;
     let mut contents = Vec::new();
-    if file_is_gzip(&mut file)? {
-        let mut decoder = flate2::read::MultiGzDecoder::new(file);
+    if is_gzip {
+        let mut decoder = flate2::read::MultiGzDecoder::new(joined);
         decoder.read_to_end(&mut contents)?;
     } else {
-        let len = file.metadata()?.len() as usize;
-        contents.reserve(len);
-        file.read_to_end(&mut contents)?;
-        if contents.len() != len {
+        if let Some(len) = expected_len {
+            contents.reserve(len);
+        }
+        joined.read_to_end(&mut contents)?;
+        if let Some(len) = expected_len
+            && contents.len() != len
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "file length changed while reading",
@@ -31,24 +69,18 @@ pub fn read_bytes_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> 
 }
 
 pub fn read_to_string_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
+    let (is_gzip, mut joined) = peek_gzip(file)?;
     let mut contents = String::new();
-    if file_is_gzip(&mut file)? {
-        let mut decoder = flate2::read::MultiGzDecoder::new(file);
+    if is_gzip {
+        let mut decoder = flate2::read::MultiGzDecoder::new(joined);
         decoder.read_to_string(&mut contents)?;
     } else {
-        file.read_to_string(&mut contents)?;
+        joined.read_to_string(&mut contents)?;
     }
     Ok(contents)
 }
 
-pub fn open_bufread_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<Box<dyn BufRead>> {
-    let mut file = std::fs::File::open(path)?;
-    if file_is_gzip(&mut file)? {
-        Ok(Box::new(BufReader::new(
-            flate2::read::MultiGzDecoder::new(file),
-        )))
-    } else {
-        Ok(Box::new(BufReader::new(file)))
-    }
+pub fn open_bufread_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<ReadStream> {
+    bufread_auto_gzip(std::fs::File::open(path)?)
 }
