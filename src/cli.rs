@@ -287,6 +287,9 @@ fn run_cli_impl(
         }
     };
     ctx.log_main = scan_state.log_main.clone();
+    if let Some(path) = &ctx.log_out_path {
+        parameters.out_log_file_name = path.clone();
+    }
 
     let run_mode = parameters
         .run_mode_in
@@ -347,7 +350,11 @@ fn run_cli_impl(
 
     let existing_read_files = existing_read_files_from_args(args, Some(&parameters));
 
-    let mut result = star_l58_main(
+    // genomeGenerate moves Log.out into --genomeDir (Genome_genomeGenerate.cpp:103-111);
+    // a later fatal error is then written there
+    let moved_log_path = (run_mode == "genomeGenerate")
+        .then(|| format!("{}Log.out", parameters.p_ge.g_dir));
+    let result = star_l58_main(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
@@ -361,7 +368,19 @@ fn run_cli_impl(
         &existing_read_files,
         &[],
         &[],
-    )?;
+    );
+    let mut result = match result {
+        Ok(result) => result,
+        Err(err) => {
+            if let (Some(old), Some(moved)) = (&ctx.log_out_path, &moved_log_path)
+                && !Path::new(old).exists()
+                && Path::new(moved).exists()
+            {
+                ctx.log_out_path = Some(moved.clone());
+            }
+            return Err(err);
+        }
+    };
 
     // Log.out: parameter and genome-loading log, then the run log
     let mut log_main = ctx.log_main.clone();
@@ -472,7 +491,11 @@ fn write_log_out(result: &StarMainResult) -> Result<(), String> {
     if prefix.is_empty() || prefix == "-" {
         return Ok(());
     }
-    let path = format!("{}Log.out", prefix);
+    let path = if result.parameters.out_log_file_name.is_empty() {
+        format!("{}Log.out", prefix)
+    } else {
+        result.parameters.out_log_file_name.clone()
+    };
     std::fs::write(&path, &result.log_main).map_err(|e| {
         crate::error_warning::fatal_error(
             crate::error_warning::EXIT_CODE_FILE_WRITE,

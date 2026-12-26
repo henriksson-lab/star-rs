@@ -1003,17 +1003,6 @@ fn parameters_inputparameters_body(
         }
         p.shared_map_state.reset(); // bins not determined yet for this run
         p.out_bam_sort_tmp_dir = format!("{}/BAMsort/", p.out_file_tmp);
-        if p.limit_bam_sort_ram == 0 && p.p_ge.g_load != "NoSharedMemory" {
-            return Err(format!(
-                "EXITING because of fatal PARAMETERS error: limitBAMsortRAM=0 (default) cannot be used with --genomeLoad={}, or any other shared memory options\nSOLUTION: please use default --genomeLoad NoSharedMemory, \n        OR specify --limitBAMsortRAM the amount of RAM (bytes) that can be allocated for BAM sorting in addition to shared memory allocated for the genome.\n        --limitBAMsortRAM typically has to be > 10000000000 (i.e 10GB).\n",
-                p.p_ge.g_load
-            ));
-        }
-        if p.limit_bam_sort_ram == 0 {
-            state.log_main.push_str(
-                "WARNING: --limitBAMsortRAM=0, will use genome size as RAM limit for BAM sorting\n",
-            );
-        }
     }
     let run_mode_align = p
         .run_mode_in
@@ -1279,6 +1268,19 @@ fn parameters_inputparameters_body(
     }
     if p.sjdb_insert_yes {
         p.sjdb_insert_out_dir = format!("{}_STARgenome/", p.out_file_name_prefix);
+    }
+
+    // Parameters.cpp:1036-1045 (after the sjdb insertion setup, like C++)
+    if p.out_bam_coord && p.limit_bam_sort_ram == 0 {
+        if p.p_ge.g_load != "NoSharedMemory" {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: limitBAMsortRAM=0 (default) cannot be used with --genomeLoad={}, or any other shared memory options\nSOLUTION: please use default --genomeLoad NoSharedMemory, \n        OR specify --limitBAMsortRAM the amount of RAM (bytes) that can be allocated for BAM sorting in addition to shared memory allocated for the genome.\n        --limitBAMsortRAM typically has to be > 10000000000 (i.e 10GB).\n",
+                p.p_ge.g_load
+            ));
+        }
+        state.log_main.push_str(
+            "WARNING: --limitBAMsortRAM=0, will use genome size as RAM limit for BAM sorting\n",
+        );
     }
 
     p.read_name_separator_char.clear();

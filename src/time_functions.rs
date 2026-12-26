@@ -20,6 +20,27 @@ pub fn timefunctions_l14_timemonthdaytime(raw_time: libc::time_t) -> String {
 
 #[cfg(not(windows))]
 pub fn format_local_time_month_day_time_impl(raw_time: libc::time_t) -> String {
+    format_local_time(raw_time, c"%b %d %H:%M:%S")
+}
+
+/// C `asctime(localtime(&raw_time))`, including the trailing newline
+/// (e.g. "Sat Dec  6 18:29:47 2026\n").
+pub fn asctime_local(raw_time: libc::time_t) -> String {
+    #[cfg(not(windows))]
+    let text = format_local_time(raw_time, c"%a %b %e %H:%M:%S %Y");
+    #[cfg(windows)]
+    let text = {
+        use chrono::{Local, TimeZone};
+        match Local.timestamp_opt(raw_time as i64, 0).single() {
+            Some(local_time) => local_time.format("%a %b %e %H:%M:%S %Y").to_string(),
+            None => String::new(),
+        }
+    };
+    text + "\n"
+}
+
+#[cfg(not(windows))]
+fn format_local_time(raw_time: libc::time_t, format: &std::ffi::CStr) -> String {
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     let tm = unsafe {
         if libc::localtime_r(&raw_time, tm.as_mut_ptr()).is_null() {
@@ -33,7 +54,7 @@ pub fn format_local_time_month_day_time_impl(raw_time: libc::time_t) -> String {
         libc::strftime(
             buf.as_mut_ptr(),
             buf.len(),
-            c"%b %d %H:%M:%S".as_ptr(),
+            format.as_ptr(),
             &tm,
         )
     };

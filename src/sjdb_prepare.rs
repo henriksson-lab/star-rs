@@ -121,7 +121,7 @@ pub fn sjdbprepare_l5_sjdbprepare(
             '-' => n_genome_real,
             _ => 2 * n_genome_real,
         };
-        sjdb_sort.push([sjdb_s[ii] + shift1, sjdb_e[ii] + shift1, ii as u64]);
+        sjdb_sort.push([sjdb_s[ii].wrapping_add(shift1), sjdb_e[ii].wrapping_add(shift1), ii as u64]);
     }
     sjdb_sort.sort_by_key(|row| (row[0], row[1]));
 

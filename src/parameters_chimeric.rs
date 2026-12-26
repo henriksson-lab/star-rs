@@ -224,6 +224,8 @@ pub struct Parameters {
     pub sjdb_insert_yes: bool,
     /// C++ sjdbInsert.pass1: annotations given at the mapping step
     pub sjdb_insert_pass1: bool,
+    /// C++ P.outLogFileName: Log.out path (moved into --genomeDir by genomeGenerate)
+    pub out_log_file_name: String,
     pub sjdb_insert_out_dir: String,
     pub wasp_output_mode: String,
     pub wasp_sam_tag: bool,

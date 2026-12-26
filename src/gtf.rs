@@ -58,7 +58,7 @@ pub fn gtf_l7_gtf_gtf(
         return Ok((gtf, log_main));
     }
     gtf.gtf_yes = true;
-    log_main.push_str(" ..... processing annotations GTF\n");
+    log_main.push_str(&format!("{} ..... processing annotations GTF\n", timefunctions_l4_timemonthdaytime()));
 
     let contents = gtf_contents.ok_or_else(|| {
         format!(
@@ -133,23 +133,24 @@ pub fn gtf_l7_gtf_gtf(
         let str1 = fields.next().and_then(|s| s.chars().next()).unwrap_or('.');
         let _frame = fields.next();
         if ex2 > genome.chr_length[chr_index] {
-            log_main.push_str(&format!(
-                "WARNING: while processing sjdbGTFfile={}, line:\n{}\n exon end = {} is larger than the chromosome {} length = {} , will skip this exon\n",
+            // GTF.cpp:85-89: warningMessage to stderr and Log.out
+            log_main.push_str(&crate::error_warning::warning_message_stderr(&format!(
+                "while processing sjdbGTFfile={}, line:\n{}\n exon end = {} is larger than the chromosome {} length = {} , will skip this exon\n",
                 genome.p_ge.sjdb_gtf_file,
                 one_line,
                 ex2,
                 chr1,
                 genome.chr_length[chr_index]
-            ));
+            )));
             continue;
         }
         if ex1 == 0 || ex2 < ex1 {
             // C++ keeps such exons and wraps (start-1 underflows, exon length
             // end-start+1 wraps), producing garbage annotation. Skip them.
-            log_main.push_str(&format!(
-                "WARNING: while processing sjdbGTFfile={}, line:\n{}\n exon start = {} / end = {} are not valid 1-based coordinates (start>=1, end>=start), will skip this exon\n",
+            log_main.push_str(&crate::error_warning::warning_message_stderr(&format!(
+                "while processing sjdbGTFfile={}, line:\n{}\n exon start = {} / end = {} are not valid 1-based coordinates (start>=1, end>=start), will skip this exon\n",
                 genome.p_ge.sjdb_gtf_file, one_line, ex1, ex2
-            ));
+            )));
             continue;
         }
 

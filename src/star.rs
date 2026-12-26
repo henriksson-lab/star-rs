@@ -977,12 +977,18 @@ pub fn star_l58_main(
         timefunctions_l14_timemonthdaytime(raw_time_finish_map)
     ));
     result.log_main.push_str(&format!(
-        "{} ..... finished mapping\nRAM after mapping:\n{}\n",
+        "{} ..... finished mapping\nRAM after mapping:\n{}",
         timefunctions_l14_timemonthdaytime(raw_time_finish_map),
         systemfunctions_l6_linuxprocmemory()
     ));
 
-    genome_l33_genome_freememory(&mut genome_main);
+    if genome_l33_genome_freememory(&mut genome_main) {
+        // Genome.cpp:42
+        result.log_main.push_str(&format!(
+            "RAM after freeing genome index memory:\n{}",
+            systemfunctions_l6_linuxprocmemory()
+        ));
+    }
 
     if p.run_restart_type != 1 && p.out_sj {
         let sj = outputsj_l20_outputsj(&ra_chunks, &mut p, &genome_main)?;

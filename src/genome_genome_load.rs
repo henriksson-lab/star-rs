@@ -68,13 +68,15 @@ pub fn genome_genomeload_l18_genome_genomeload(
                     .log_main
                     .push_str(&format!("### GstrandBit={}\n", genome.gstrand_bit));
             } else {
+                // C++: "### " << word << getline(rest of the line), verbatim
                 result.log_main.push_str("### ");
                 result.log_main.push_str(word2);
-                let rest = words.collect::<Vec<_>>().join(" ");
-                if !rest.is_empty() {
-                    result.log_main.push(' ');
-                    result.log_main.push_str(&rest);
-                }
+                let after_hash = line.find("###").map(|pos| pos + 3).unwrap_or(0);
+                let word2_end = line[after_hash..]
+                    .find(word2)
+                    .map(|pos| after_hash + pos + word2.len())
+                    .unwrap_or(line.len());
+                result.log_main.push_str(&line[word2_end..]);
                 result.log_main.push('\n');
             }
             continue;
@@ -123,6 +125,17 @@ pub fn genome_genomeload_l18_genome_genomeload(
             _ => {}
         }
     }
+
+    // P1.scanAllLines(parFile,3,-1) (Genome_genomeLoad.cpp:58): logs every
+    // genome generation parameter as "~RE-DEFINED"
+    let mut scan_state = crate::parameters_l19_parameters_parameters();
+    crate::parameters_l1197_parameters_scanalllines(
+        genome_parameters_contents,
+        3,
+        -1,
+        &mut scan_state,
+    )?;
+    result.log_main.push_str(&scan_state.log_main);
 
     if p1.version_genome.is_empty() {
         return Err("EXITING because of FATAL ERROR: read no value for the versionGenome parameter from genomeParameters.txt file\nSOLUTION: please re-generate genome from scratch with the latest version of STAR\n".to_string());
@@ -241,9 +254,32 @@ pub fn genome_genomeload_l18_genome_genomeload(
     };
     p.p_ge.g_type_string = genome.p_ge.g_type_string.clone();
 
-    result.log_main.push_str("Started loading the genome: \n");
+    result.log_main.push_str(&format!(
+        "Started loading the genome: {}\n",
+        crate::time_functions::asctime_local(raw_time)
+    ));
     genome.n_genome = genome_contents.len() as u64;
     genome.n_sa_byte = sa_contents.len() as u64;
+    // Genome::OpenStream log lines (Genome.cpp:59-75)
+    for (name, index, actual) in [
+        ("Genome", 0, genome.n_genome),
+        ("SA", 1, genome.n_sa_byte),
+    ] {
+        let size = genome.p_ge.g_file_sizes.get(index).copied().unwrap_or(0);
+        if size > 0 {
+            result
+                .log_main
+                .push_str(&format!("{}: size given as a parameter = {}\n", name, size));
+        } else {
+            result.log_main.push_str(&format!(
+                "Checking {} sizefile size: {} bytes; state: good=1 eof=0 fail=0 bad=0\n",
+                name, actual
+            ));
+        }
+    }
+    result
+        .log_main
+        .push_str("SAindex: size given as a parameter = 1\n");
     // C++ takes the sizes from genomeFileSizes (when present) and reads that
     // many bytes; check the files against them once instead.
     let fs = &genome.p_ge.g_file_sizes;
@@ -392,6 +428,10 @@ pub fn genome_genomeload_l18_genome_genomeload(
         "nGenome={};  nSAbyte={}\nGstrandBit={}   SA number of indices={}\n",
         genome.n_genome, genome.n_sa_byte, genome.gstrand_bit, genome.n_sa
     ));
+    // Genome_genomeLoad.cpp:296 (star-rs never uses shared memory)
+    result
+        .log_main
+        .push_str("Shared memory is not used for genomes. Allocated a private copy of the genome.\n");
 
     genome.g = genome_contents;
     result.log_main.push_str(&format!(
@@ -405,7 +445,16 @@ pub fn genome_genomeload_l18_genome_genomeload(
         sa_index_header_bytes + index_n * sa_index_word_bytes + genome.sai_packed.char_array.len()
     ));
 
-    result.log_main.push_str("Finished loading the genome: \n");
+    // Genome_genomeLoad.cpp:351 (the "Sum of all ... bytes" lines that
+    // follow are COMPILE_FOR_MAC only and not written, like the Linux build)
+    let raw_time_finished = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(raw_time);
+    result.log_main.push_str(&format!(
+        "Finished loading the genome: {}\n",
+        crate::time_functions::asctime_local(raw_time_finished)
+    ));
     if genome.p_ge.g_load == "LoadAndExit" {
         result.load_and_exit = true;
         result.log_main.push_str(

@@ -40,6 +40,17 @@ pub fn errorwarning_l25_warningmessage(message_out: &str) -> String {
     format!("!!!!! WARNING: {}\n", message_out)
 }
 
+/// `warningMessage(msg, logMain, std::cerr, P)`: writes the warning to stderr
+/// now and returns the same text for Log.out.
+pub fn warning_message_stderr(message_out: &str) -> String {
+    use std::io::Write;
+    let text = errorwarning_l25_warningmessage(message_out);
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(text.as_bytes());
+    let _ = stderr.flush();
+    text
+}
+
 // ---------------------------------------------------------------------------
 // Exit codes (STAR/source/IncludeDefine.h:149-160) and fatal-error plumbing.
 //
