@@ -21,3 +21,10 @@ always on and turn would-be panics into STAR-style fatal errors. Only checks in
 per-base or per-seed inner loops go behind `--features validateinput`. Without
 the feature, malformed input that upstream also mishandles may give garbage or
 a panic, but never undefined behavior.
+
+## D3. Round 1 fix organization
+
+Round-1 audit reports (7 parallel auditors) were split into five fix streams
+with disjoint file ownership (core, io, bam, solo, params), each in its own
+git worktree, merged back to main. Each stream's revisit-worthy decisions are
+merged into this file below under "Round 1".
