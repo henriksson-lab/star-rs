@@ -679,7 +679,7 @@ fn solo_feature_add_bam_tags_appends_cb_ub_and_updates_record_size() {
     let read_info = vec![
         SoloFeatureReadInfo {
             cb: -1,
-            umi: u64::MAX,
+            umi: u32::MAX,
         },
         SoloFeatureReadInfo { cb: 0, umi: 0 },
         SoloFeatureReadInfo {

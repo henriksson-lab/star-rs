@@ -19,11 +19,15 @@ pub fn solofeature_addbamtags_l5_solofeature_addbamtags(
 
     let mut cb = "-".to_string();
     let mut umi = "-".to_string();
-    if read_info[iread].cb + 1 != 0 {
-        cb = cb_wlstr[read_info[iread].cb as usize].clone();
-    }
-    if read_info[iread].umi.wrapping_add(1) != 0 {
-        umi = sequencefuns_l267_convertnuclint64tostring(read_info[iread].umi, umi_l);
+    if let Some(info) = read_info.get(iread) {
+        if info.cb + 1 != 0
+            && let Some(cb_str) = usize::try_from(info.cb).ok().and_then(|i| cb_wlstr.get(i))
+        {
+            cb = cb_str.clone();
+        }
+        if info.umi.wrapping_add(1) != 0 {
+            umi = sequencefuns_l267_convertnuclint64tostring(info.umi as u64, umi_l);
+        }
     }
 
     let mut bam1 = vec![0u8; size0_usize + cb.len() + umi.len() + 16];

@@ -70,13 +70,7 @@ pub fn soloreadbarcode_l4_soloreadbarcode_soloreadbarcode(
         solo_read_barcode.cb_read_count_exact = vec![0; solo_read_barcode.cb_wl_size as usize];
     }
 
-    for jj in 0..4u64 {
-        solo_read_barcode.homo_polymer[jj as usize] = 0;
-        for _ in 0..solo_read_barcode.umi_l {
-            solo_read_barcode.homo_polymer[jj as usize] =
-                (solo_read_barcode.homo_polymer[jj as usize] << 2) + jj;
-        }
-    }
+    soloreadbarcode_set_umi_l(&mut solo_read_barcode, umi_l);
 
     solo_read_barcode.qual_hist = vec![0; 256];
     solo_read_barcode
@@ -124,4 +118,19 @@ pub fn soloreadbarcode_l44_soloreadbarcode_statsout(
         .unwrap();
     }
     out
+}
+
+/// Set the UMI length and the homopolymer UMIs used to reject poly-N UMIs.
+pub fn soloreadbarcode_set_umi_l(
+    solo_read_barcode: &mut crate::solo_read_barcode::SoloReadBarcode,
+    umi_l: u32,
+) {
+    solo_read_barcode.umi_l = umi_l;
+    for jj in 0..4u64 {
+        solo_read_barcode.homo_polymer[jj as usize] = 0;
+        for _ in 0..umi_l {
+            solo_read_barcode.homo_polymer[jj as usize] =
+                solo_read_barcode.homo_polymer[jj as usize].wrapping_shl(2) + jj;
+        }
+    }
 }

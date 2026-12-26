@@ -230,7 +230,10 @@ pub fn run_cli(args: &[String]) -> Result<StarMainResult, String> {
             &parameters.p_ge.g_dir,
             &parameters.sjdb_insert_out_dir,
             &parameters.p_ge.g_dir,
-            parameters.quant_tr_sam_yes,
+            // C++ Transcriptome.cpp:32 loads transcript/exon info for trSAM, gene and Ex50pAS
+            parameters.quant_tr_sam_yes
+                || parameters.quant_gene_yes
+                || parameters.quant_gene_full_ex50p_as_yes,
             parameters.quant_ge_count_yes || parameters.quant_gene_yes,
             parameters.quant_gene_full_yes
                 || parameters.quant_gene_full_exon_over_intron_yes

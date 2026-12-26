@@ -59,16 +59,23 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
             cb = cb_token.parse::<i64>().map_err(|_| {
                 format!("Malformed STARsolo feature record: invalid cell barcode index {cb_token}")
             })?;
-            if cb < 0 || cb as usize >= cb_read_count_total.len() {
+            if cb < 0 {
                 return Err(format!(
-                    "Malformed STARsolo feature record: cell barcode index {cb} is outside whitelist"
+                    "Malformed STARsolo feature record: invalid cell barcode index {cb}"
                 ));
             }
-            if p_solo.cb_match_wl.one_exact && cbmatch == 1 && cb_read_count_total[cb as usize] == 0
+            if p_solo.cb_match_wl.one_exact
+                && cbmatch == 1
+                && *cb_read_count_total.get(cb as usize).ok_or_else(|| {
+                    format!(
+                        "Malformed STARsolo feature record: cell barcode index {cb} is outside whitelist"
+                    )
+                })? == 0
             {
                 no_mm_to_wl_without_exact = true;
             } else {
                 if !p_solo.cb_wl_yes {
+                    // no whitelist: the record holds the full 2-bit CB, place it into the tentative WL
                     cb = servicefuns_l294_binarysearchexact(
                         cb as u64,
                         &p_solo.cb_wl,
@@ -78,10 +85,20 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
                         continue;
                     }
                 }
+                if cb as usize >= cb_p.len() {
+                    return Err(format!(
+                        "Malformed STARsolo feature record: cell barcode index {cb} is outside whitelist"
+                    ));
+                }
 
                 if feat_good {
                     read_is_counted = true;
                     let cb_index = cb as usize;
+                    if cb_index >= cb_p.len() {
+                        return Err(format!(
+                            "Malformed STARsolo feature record: cell barcode index {cb} is outside whitelist"
+                        ));
+                    }
                     let old_len = cb_p[cb_index].len();
                     cb_p[cb_index].resize(old_len + cb_p_stride as usize, 0);
                     cb_p[cb_index][old_len] = feature;
@@ -90,13 +107,17 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
                         cb_p[cb_index][old_len + 2] = iread as u32;
                     }
                 } else if rf.read_info_yes {
-                    read_info[iread as usize].cb = cb;
-                    read_info[iread as usize].umi = umi;
+                    let info = read_info.get_mut(iread as usize).ok_or_else(|| {
+                        format!("Malformed STARsolo feature record: read index {iread} is out of range")
+                    })?;
+                    info.cb = cb;
+                    info.umi = umi as u32;
                 }
             }
         } else {
-            let mut ptot = 0.0_f64;
-            let mut pmax = 0.0_f64;
+            // C++ uses float for these (double only with MATCH_CellRanger)
+            let mut ptot = 0.0_f32;
+            let mut pmax = 0.0_f32;
             for _ in 0..cbmatch as u32 {
                 let cbin_token = tokens.next().ok_or_else(|| {
                     "Malformed STARsolo feature record: missing candidate cell barcode index"
@@ -122,11 +143,12 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
                             .to_string(),
                     );
                 }
-                let mut qin = qin_token.as_bytes()[0] as i32 - p_solo.qs_base as i32;
-                qin = std::cmp::min(qin, p_solo.qs_max as i32);
                 if cb_read_count_total[cbin as usize] > 0 {
-                    let pin = cb_read_count_total[cbin as usize] as f64
-                        * 10.0_f64.powf(-qin as f64 / 10.0);
+                    // C++: char qin; qin -= QSbase; qin = min(qin, QSmax) in (signed) char arithmetic
+                    let mut qin = (qin_token.as_bytes()[0] as i8).wrapping_sub(p_solo.qs_base);
+                    qin = std::cmp::min(qin, p_solo.qs_max);
+                    let pin = (cb_read_count_total[cbin as usize] as f64
+                        * 10.0_f64.powf(-(qin as f64) / 10.0)) as f32;
                     ptot += pin;
                     if pin > pmax {
                         cb = cbin as i64;
@@ -135,10 +157,15 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
                 }
             }
 
-            if ptot > 0.0 && pmax >= p_solo.cb_min_p * ptot {
+            if ptot > 0.0 && pmax as f64 >= p_solo.cb_min_p * ptot as f64 {
                 if feat_good {
                     read_is_counted = true;
                     let cb_index = cb as usize;
+                    if cb_index >= cb_p.len() {
+                        return Err(format!(
+                            "Malformed STARsolo feature record: cell barcode index {cb} is outside whitelist"
+                        ));
+                    }
                     let old_len = cb_p[cb_index].len();
                     cb_p[cb_index].resize(old_len + cb_p_stride as usize, 0);
                     cb_p[cb_index][old_len] = feature;
@@ -147,8 +174,11 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
                         cb_p[cb_index][old_len + 2] = iread as u32;
                     }
                 } else if rf.read_info_yes {
-                    read_info[iread as usize].cb = cb;
-                    read_info[iread as usize].umi = umi;
+                    let info = read_info.get_mut(iread as usize).ok_or_else(|| {
+                        format!("Malformed STARsolo feature record: read index {iread} is out of range")
+                    })?;
+                    info.cb = cb;
+                    info.umi = umi as u32;
                 }
             } else {
                 no_too_many_wl_matches = true;

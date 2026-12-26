@@ -1607,6 +1607,9 @@ fn parameters_solo_initialize_sam_tags_and_multimap_errors_match_original_guards
         read_files_type_n: 1,
         read_nends: 1,
         read_nmates: 1,
+        // SmartSeq needs one read group per input file (cell names); provide it so the
+        // multimapper guard is what fails
+        out_sam_attr_rg: vec!["rg1".to_string()],
         p_solo: ParametersSolo {
             type_str: "SmartSeq".to_string(),
             features: vec![SOLO_FEATURE_GENE as u32],
@@ -2487,7 +2490,7 @@ fn solo_feature_stats_output_writes_summary_umi_and_cell_reads_tables() {
         ind_cb_wl: vec![0, u32::MAX, 1],
         n_umi_per_cb: vec![5, 7],
         n_gene_per_cb: vec![2, 3],
-        n_umi_per_cb_multi: vec![1, 2],
+        n_umi_per_cb_multi: vec![1.0, 2.0],
         n_gene_per_cb_multi: vec![1, 2],
         n_umi_per_cb_sorted: vec![9, 6, 0, 4],
         read_flag_counts: SoloReadFlagClass {
@@ -4554,7 +4557,7 @@ fn solo_feature_output_results_merges_unique_and_multimapper_counts() {
         out.files["multi/UniqueAndMult-Uniform.mtx"],
         "%%MatrixMarket matrix coordinate real general\n%\n3 1 3\n1 1 6.5\n2 1 4\n3 1 1\n"
     );
-    assert_eq!(sf.n_umi_per_cb_multi, vec![5]);
+    assert_eq!(sf.n_umi_per_cb_multi, vec![5.5]);
     assert_eq!(sf.n_gene_per_cb_multi, vec![1]);
 }
 
@@ -6093,7 +6096,7 @@ fn solo_feature_clear_large_clears_owned_large_vectors_but_keeps_other_state() {
         n_read_per_cb_total: vec![5],
         n_read_per_cb_unique: vec![6],
         n_umi_per_cb: vec![7],
-        n_umi_per_cb_multi: vec![8],
+        n_umi_per_cb_multi: vec![8.0],
         n_umi_per_cb_sorted: vec![9],
         sj_all: [vec![10], vec![11]],
         ..Default::default()
@@ -7215,7 +7218,7 @@ fn solo_feature_process_records_orchestrates_standard_counting_and_outputs() {
         &mut p,
         &mut p_solo,
         &mut read_bar_sum,
-        &[],
+        Vec::new(),
         None,
         &trans,
         &g_stats,
@@ -7229,11 +7232,11 @@ fn solo_feature_process_records_orchestrates_standard_counting_and_outputs() {
         "Apr 28 12:00:04",
         "Apr 28 12:00:05",
         "RAM",
-        |sf| {
+        |sf, _, _| {
             sf.n_read_per_cb = vec![9];
-            "counted\n".to_string()
+            Ok("counted\n".to_string())
         },
-        |_sf| "quant\n".to_string(),
+        |_sf, _, _| Ok("quant\n".to_string()),
     )
     .unwrap();
 
@@ -7299,7 +7302,7 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
         &mut p,
         &mut p_solo,
         &mut read_bar_sum,
-        &[],
+        Vec::new(),
         None,
         &Transcriptome::default(),
         &Stats {
@@ -7316,10 +7319,10 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
         "t4",
         "t5",
         "mem",
-        |_sf| "count\n".to_string(),
-        |sf| {
+        |_sf, _, _| Ok("count\n".to_string()),
+        |sf, _, _| {
             sf.n_reads_mapped = 42;
-            "quant\n".to_string()
+            Ok("quant\n".to_string())
         },
     )
     .unwrap();
@@ -7365,7 +7368,7 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
         &mut p,
         &mut p_solo,
         &mut read_bar_sum,
-        &[],
+        Vec::new(),
         None,
         &Transcriptome::default(),
         &Stats {
@@ -7389,11 +7392,11 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
         "t4",
         "t5",
         "mem",
-        |sf| {
+        |sf, _, _| {
             sf.count_mat_stride = 1;
-            "count\n".to_string()
+            Ok("count\n".to_string())
         },
-        |_sf| "quant\n".to_string(),
+        |_sf, _, _| Ok("quant\n".to_string()),
     )
     .unwrap();
     assert_eq!(p.sj_all[0], vec![100]);
@@ -7557,11 +7560,11 @@ fn solo_process_and_output_collects_barcodes_and_dispatches_features() {
         "t-collapse",
         "t-count",
         "mem",
-        |_ii, sf| {
+        |_ii, sf, _, _| {
             sf.n_read_per_cb = vec![4];
-            "feature-count\n".to_string()
+            Ok("feature-count\n".to_string())
         },
-        |_ii, _sf| "quant\n".to_string(),
+        |_ii, _sf, _, _| Ok("quant\n".to_string()),
     )
     .unwrap();
 
@@ -7625,8 +7628,8 @@ fn solo_process_and_output_returns_after_barcode_stats_for_cb_sam_tag_out() {
         "collapse",
         "count",
         "mem",
-        |_ii, _sf| "count\n".to_string(),
-        |_ii, _sf| "quant\n".to_string(),
+        |_ii, _sf, _, _| Ok("count\n".to_string()),
+        |_ii, _sf, _, _| Ok("quant\n".to_string()),
     )
     .unwrap();
 
@@ -12572,7 +12575,7 @@ fn solo_feature_count_velocyto_intersects_umis_and_classifies_counts() {
         SoloFeatureReadInfo { cb: 1, umi: 20 },
         SoloFeatureReadInfo {
             cb: -1,
-            umi: u64::MAX,
+            umi: u32::MAX,
         },
     ];
     let transcriptome = Transcriptome {

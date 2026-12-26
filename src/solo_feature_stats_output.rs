@@ -15,21 +15,21 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
     use std::collections::BTreeMap;
     use std::fmt::Write;
 
-    let read_bar_sum = solo_feature
-        .read_bar_sum
-        .as_ref()
-        .expect("SoloFeature::statsOutput requires readBarSum");
+    let default_bar_sum = SoloReadBarcode::default();
+    let default_feat_sum = SoloReadFeature::default();
+    let read_bar_sum = solo_feature.read_bar_sum.as_ref().unwrap_or(&default_bar_sum);
     let read_feat_sum = solo_feature
         .read_feat_sum
         .as_ref()
-        .expect("SoloFeature::statsOutput requires readFeatSum");
+        .unwrap_or(&default_feat_sum);
+    let fmt = solo_format_double;
 
     let mut summary = String::new();
     writeln!(summary, "Number of Reads,{}", g_stats_all.read_n).unwrap();
     writeln!(
         summary,
         "Reads With Valid Barcodes,{}",
-        1.0_f64
+        fmt(1.0_f64
             - (read_bar_sum.stats.v.iter().take(9).sum::<u64>()
                 + read_feat_sum
                     .stats
@@ -43,13 +43,13 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
                     .get(SOLO_READ_FEATURE_STAT_NO_MM_TO_WL_WITHOUT_EXACT)
                     .copied()
                     .unwrap_or(0)) as f64
-                / g_stats_all.read_n as f64
+                / g_stats_all.read_n as f64)
     )
     .unwrap();
     writeln!(
         summary,
         "Sequencing Saturation,{}",
-        1.0_f64
+        fmt(1.0_f64
             - read_feat_sum
                 .stats
                 .v
@@ -61,7 +61,7 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
                     .v
                     .get(SOLO_READ_FEATURE_STAT_YES_SUB_WL_MATCH_UNIQUE_FEATURE)
                     .copied()
-                    .unwrap_or(0) as f64
+                    .unwrap_or(0) as f64)
     )
     .unwrap();
 
@@ -75,7 +75,7 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
                 q30 += n;
             }
         }
-        writeln!(summary, "Q30 Bases in CB+UMI,{}", q30 as f64 / ntot as f64).unwrap();
+        writeln!(summary, "Q30 Bases in CB+UMI,{}", fmt(q30 as f64 / ntot as f64)).unwrap();
     }
 
     {
@@ -100,7 +100,7 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         writeln!(
             summary,
             "Q30 Bases in RNA read,{}",
-            q30 as f64 / ntot as f64
+            fmt(q30 as f64 / ntot as f64)
         )
         .unwrap();
     }
@@ -108,14 +108,14 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
     writeln!(
         summary,
         "Reads Mapped to Genome: Unique+Multiple,{}",
-        (g_stats_all.mapped_reads_u + g_stats_all.mapped_reads_m) as f64
-            / g_stats_all.read_n as f64
+        fmt((g_stats_all.mapped_reads_u + g_stats_all.mapped_reads_m) as f64
+            / g_stats_all.read_n as f64)
     )
     .unwrap();
     writeln!(
         summary,
         "Reads Mapped to Genome: Unique,{}",
-        g_stats_all.mapped_reads_u as f64 / g_stats_all.read_n as f64
+        fmt(g_stats_all.mapped_reads_u as f64 / g_stats_all.read_n as f64)
     )
     .unwrap();
 
@@ -140,13 +140,13 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         writeln!(
             summary,
             "{}",
-            read_feat_sum
+            fmt(read_feat_sum
                 .stats
                 .v
                 .get(SOLO_READ_FEATURE_STAT_YES_WL_MATCH)
                 .copied()
                 .unwrap_or(0) as f64
-                / g_stats_all.read_n as f64
+                / g_stats_all.read_n as f64)
         )
         .unwrap();
     } else {
@@ -158,17 +158,17 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         "Reads Mapped to {}: Unique {},{}",
         mapfeat,
         mapfeat,
-        read_feat_sum
+        fmt(read_feat_sum
             .stats
             .v
             .get(SOLO_READ_FEATURE_STAT_YES_SUB_WL_MATCH_UNIQUE_FEATURE)
             .copied()
             .unwrap_or(0) as f64
-            / g_stats_all.read_n as f64
+            / g_stats_all.read_n as f64)
     )
     .unwrap();
 
-    let mut umi_per_cell_sorted = String::new();
+    let mut umi_per_cell_sorted: Option<String> = None;
     if p_solo
         .cell_filter
         .type_
@@ -196,13 +196,13 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         writeln!(
             summary,
             "Fraction of Unique Reads in Cells,{}",
-            solo_feature.filtered_cells.n_read_in_cells_unique as f64
+            fmt(solo_feature.filtered_cells.n_read_in_cells_unique as f64
                 / read_feat_sum
                     .stats
                     .v
                     .get(SOLO_READ_FEATURE_STAT_YES_SUB_WL_MATCH_UNIQUE_FEATURE)
                     .copied()
-                    .unwrap_or(0) as f64
+                    .unwrap_or(0) as f64)
         )
         .unwrap();
         writeln!(
@@ -254,12 +254,14 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         )
         .unwrap();
 
+        let mut sorted = String::new();
         for n in &solo_feature.n_umi_per_cb_sorted {
             if *n == 0 {
                 break;
             }
-            writeln!(umi_per_cell_sorted, "{n}").unwrap();
+            writeln!(sorted, "{n}").unwrap();
         }
+        umi_per_cell_sorted = Some(sorted);
     }
 
     let mut cell_reads_stats = String::new();
@@ -325,7 +327,8 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
                     write!(
                         cell_reads_stats,
                         "\t{}\t{}",
-                        solo_feature.n_umi_per_cb_multi[ind], solo_feature.n_gene_per_cb_multi[ind]
+                        fmt(solo_feature.n_umi_per_cb_multi[ind]),
+                        solo_feature.n_gene_per_cb_multi[ind]
                     )
                     .unwrap();
                 }
@@ -339,7 +342,7 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         format!("{}Summary.csv", solo_feature.output_prefix),
         summary,
     );
-    if !umi_per_cell_sorted.is_empty() {
+    if let Some(umi_per_cell_sorted) = umi_per_cell_sorted {
         files.insert(
             format!("{}UMIperCellSorted.txt", solo_feature.output_prefix),
             umi_per_cell_sorted,

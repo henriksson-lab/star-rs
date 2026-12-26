@@ -155,12 +155,12 @@ pub fn solobarcode_l47_wladdmismatches(
             for ii in 0..wl.len() {
                 let cbmm = cb_mm_ind[ii].cb;
                 for ld in (0..cb_len * 2).step_by(2) {
-                    let maskd1 = u64::MAX << (ld + 2);
+                    let maskd1 = u64::MAX.checked_shl(ld + 2).unwrap_or(0);
                     let maskd = (!maskd1) >> 2;
                     let cbmmd = (cbmm & maskd) | ((cbmm & maskd1) >> 2);
                     for ll in (0..cb_len * 2).step_by(2) {
                         let cbmm1 = cbmmd << 2;
-                        let mask1 = u64::MAX << (ll + 2);
+                        let mask1 = u64::MAX.checked_shl(ll + 2).unwrap_or(0);
                         let mask = (!mask1) >> 2;
                         let cbmm2 = (cbmmd & mask) | (cbmm1 & mask1);
                         for jj in 0..4u64 {

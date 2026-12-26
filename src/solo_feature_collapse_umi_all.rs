@@ -382,7 +382,7 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                     if let Some(corrected) = umi_corrected[i_g].get(&umi) {
                         umi = *corrected;
                     }
-                    info.umi = umi as u64;
+                    info.umi = umi;
                 }
             }
         }
@@ -463,9 +463,9 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                             umi = *corrected;
                         }
                         info.umi = if gene_umi_hash[i_g].contains(&umi) {
-                            umi as u64
+                            umi
                         } else {
-                            u32::MAX as u64
+                            u32::MAX
                         };
                     }
                 }
@@ -485,7 +485,7 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                 let iread1 = r_gu[i_r + RGU_R] as usize;
                 if let Some(info) = solo_feature.read_info.get_mut(iread1) {
                     info.cb = solo_feature.ind_cb[icb] as i64;
-                    info.umi = r_gu[i_r + RGU_U] as u64;
+                    info.umi = r_gu[i_r + RGU_U];
                 }
             }
         }

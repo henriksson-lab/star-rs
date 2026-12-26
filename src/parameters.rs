@@ -845,6 +845,8 @@ pub fn parameters_l310_parameters_inputparameters(
             "soloAdapterMismatchesNmax" => p.p_solo.adapter_mismatches_nmax = parse_u32(value)?,
             "soloCBmatchWLtype" => p.p_solo.cb_match_wl.type_ = value.to_string(),
             "soloCBtype" => {
+                // validated (with the C++ error message) in ParametersSolo::initialize
+                p.p_solo.cb_type_string = value.to_string();
                 p.p_solo.cb_type_type = match value {
                     "Sequence" => 1,
                     "String" => 2,
@@ -854,10 +856,13 @@ pub fn parameters_l310_parameters_inputparameters(
             "soloInputSAMattrBarcodeSeq" => p.p_solo.sam_attr_barcode_seq = words(value),
             "soloInputSAMattrBarcodeQual" => p.p_solo.sam_attr_barcode_qual = words(value),
             "soloStrand" => {
+                // C++ ParametersSolo.cpp:192-203; unknown values are rejected in
+                // ParametersSolo::initialize with the C++ error message.
+                p.p_solo.strand_str = value.to_string();
                 p.p_solo.strand = match value {
-                    "Unstranded" => 0,
-                    "Forward" => 1,
-                    "Reverse" => -1,
+                    "Unstranded" => -1,
+                    "Forward" => 0,
+                    "Reverse" => 1,
                     _ => -1,
                 };
             }

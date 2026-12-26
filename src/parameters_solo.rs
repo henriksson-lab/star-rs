@@ -50,7 +50,13 @@ pub struct ParametersSolo {
     pub b_l: u32,
     pub cbumi_l: u32,
     pub cb_type_type: i32,
+    /// Value of --soloCBtype as given on the command line (empty = default "Sequence").
+    pub cb_type_string: String,
     pub cb_type_str_map: std::collections::BTreeMap<String, u32>,
+    /// State that C++ writes into the single shared `P.pSolo` while mapping. star-rs maps with
+    /// per-chunk copies of the parameters, so it lives behind a shared handle (all clones of these
+    /// parameters see the same object) and is published by `parameterssolo_sync_shared_state`.
+    pub shared: SoloSharedState,
     pub sam_attr_barcode_seq: Vec<String>,
     pub sam_attr_barcode_qual: Vec<String>,
     pub features: Vec<u32>,
@@ -74,6 +80,87 @@ pub struct ParametersSolo {
     pub cluster_cb_file: String,
     pub cell_filter: SoloCellFilter,
     pub strand: i32,
+    /// Value of --soloStrand as given on the command line (empty = default "Forward").
+    pub strand_str: String,
+}
+
+#[derive(Debug, Default)]
+pub struct SoloSharedInner {
+    /// --soloCBtype String: barcode string -> index (C++ `CBtype.strMap`, guarded by `strMtx`).
+    pub cb_type_str_map: std::collections::HashMap<String, u32>,
+    /// CB_UMI_Complex: UMI length, defined by the first processed barcode read (C++ sets
+    /// `pSolo.umiL` from the first read).
+    pub umi_l: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SoloSharedState(pub std::sync::Arc<std::sync::Mutex<SoloSharedInner>>);
+
+impl PartialEq for SoloSharedState {
+    fn eq(&self, other: &Self) -> bool {
+        if std::sync::Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        let a = self.lock();
+        let b = other.lock();
+        a.cb_type_str_map == b.cb_type_str_map && a.umi_l == b.umi_l
+    }
+}
+
+impl SoloSharedState {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, SoloSharedInner> {
+        // A poisoned lock only means another mapping thread panicked; the data itself is a plain
+        // map/integer and stays usable.
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Index of a --soloCBtype String barcode; new strings get the next free index.
+    pub fn cb_string_index(&self, cb: &str) -> u32 {
+        let mut inner = self.lock();
+        if let Some(index) = inner.cb_type_str_map.get(cb) {
+            return *index;
+        }
+        let index = inner.cb_type_str_map.len() as u32;
+        inner.cb_type_str_map.insert(cb.to_string(), index);
+        index
+    }
+
+    /// CB_UMI_Complex: returns the run-wide UMI length, defining it as `len` if not yet defined.
+    pub fn define_umi_l(&self, len: u32) -> u32 {
+        let mut inner = self.lock();
+        if inner.umi_l == 0 {
+            inner.umi_l = len;
+        }
+        inner.umi_l
+    }
+}
+
+/// UMI mask for the low half used by umiSwapHalves (C++ ParametersSolo.cpp:300).
+pub fn parameterssolo_umi_mask_low(umi_l: u32) -> u32 {
+    if umi_l >= 32 {
+        u32::MAX
+    } else {
+        ((1_u64 << umi_l) - 1) as u32
+    }
+}
+
+/// Publish the state collected during mapping (see `SoloSharedState`) into these parameters.
+pub fn parameterssolo_sync_shared_state(p_solo: &mut crate::parameters_solo::ParametersSolo) {
+    let inner = p_solo.shared.lock();
+    let str_map: std::collections::BTreeMap<String, u32> = inner
+        .cb_type_str_map
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let umi_l = inner.umi_l;
+    drop(inner);
+    if p_solo.cb_type_type == 2 {
+        p_solo.cb_type_str_map = str_map;
+    }
+    if p_solo.solo_type == SOLO_TYPE_CB_UMI_COMPLEX && p_solo.umi_l == 0 && umi_l > 0 {
+        p_solo.umi_l = umi_l;
+        p_solo.umi_mask_low = parameterssolo_umi_mask_low(umi_l);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -220,6 +307,12 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 p_solo.cb_l
             ));
         }
+        if p_solo.cb_s == 0 || p_solo.umi_s == 0 {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: --soloCBstart={} and --soloUMIstart={} have to be >= 1 (1-based positions)\nSOLUTION: specify 1-based CB and UMI start positions",
+                p_solo.cb_s, p_solo.umi_s
+            ));
+        }
         p_solo.cbumi_l = p_solo.cb_l + p_solo.umi_l;
         if p_solo.b_l == 1 {
             p_solo.b_l = p_solo.cbumi_l;
@@ -233,6 +326,12 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         p_solo.cbumi_l = 0;
     } else if p_solo.type_str == "CB_samTagOut" {
         p_solo.solo_type = SOLO_TYPE_CB_SAM_TAG_OUT;
+        if p_solo.cb_s == 0 || p_solo.umi_s == 0 {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: --soloCBstart={} and --soloUMIstart={} have to be >= 1 (1-based positions)\nSOLUTION: specify 1-based CB and UMI start positions",
+                p_solo.cb_s, p_solo.umi_s
+            ));
+        }
         p_solo.cbumi_l = p_solo.cb_l + p_solo.umi_l;
         if p_solo.b_l == 1 {
             p_solo.b_l = p_solo.cbumi_l;
@@ -249,8 +348,34 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         ));
     }
 
-    if p_solo.cb_type_type == 0 {
-        p_solo.cb_type_type = 1;
+    match p_solo.cb_type_string.as_str() {
+        "" => {
+            // not set from the command line/defaults (direct construction): keep the numeric type
+            if p_solo.cb_type_type == 0 {
+                p_solo.cb_type_type = 1;
+            }
+        }
+        "Sequence" => p_solo.cb_type_type = 1,
+        "String" => {
+            if p_solo.solo_cb_whitelist.first().map(String::as_str) != Some("None") {
+                return Err("EXITING because of fatal PARAMETERS error: --soloCBtype String cannot be used with passlist\nSOLUTION: use --soloCBwhitelist None\n".to_string());
+            }
+            p_solo.cb_type_type = 2;
+        }
+        other => {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: unrecognized option in --soloCBtype={}\nSOLUTION: use allowed option: Sequence OR String\n",
+                other
+            ));
+        }
+    }
+    if p_solo.cb_type_type == 2
+        && p_solo.solo_type == SOLO_TYPE_CB_UMI_SIMPLE
+        && (p.read_files_type_n != 10 || p_solo.sam_attr_barcode_seq.len() < 2)
+    {
+        // C++ indexes bStrings[0] (CB) and bStrings[1] (UMI), which only exist for SAM input with
+        // two barcode-sequence attributes (out-of-bounds otherwise).
+        return Err("EXITING because of fatal PARAMETERS error: --soloCBtype String requires --readFilesType SAM and two attributes (CB and UMI) in --soloInputSAMattrBarcodeSeq\nSOLUTION: use --readFilesType SAM SE/PE and specify --soloInputSAMattrBarcodeSeq <CBtag> <UMItag>\n".to_string());
     }
 
     let barcode_read_in = p_solo.barcode_read;
@@ -316,10 +441,18 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         }
     }
 
-    p_solo.strand = match p_solo.strand {
-        -1 | 0 | 1 => p_solo.strand,
-        _ => -1,
-    };
+    match p_solo.strand_str.as_str() {
+        "" => {} // not set from the command line/defaults (direct construction): keep numeric value
+        "Unstranded" => p_solo.strand = -1,
+        "Forward" => p_solo.strand = 0,
+        "Reverse" => p_solo.strand = 1,
+        other => {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: unrecognized option in --soloStrand={}\nSOLUTION: use allowed option: Unstranded OR Forward OR Reverse",
+                other
+            ));
+        }
+    }
 
     p_solo.feature_ind.fill(-1);
     p_solo.feature_yes.fill(false);
@@ -406,11 +539,7 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
     p_solo.qs_base = 33;
     p_solo.qs_max = 33;
     p_solo.cb_min_p = 0.975;
-    p_solo.umi_mask_low = if p_solo.umi_l >= 32 {
-        u32::MAX
-    } else {
-        ((1_u64 << p_solo.umi_l) - 1) as u32
-    };
+    p_solo.umi_mask_low = parameterssolo_umi_mask_low(p_solo.umi_l);
 
     if p_solo.solo_type == SOLO_TYPE_CB_UMI_SIMPLE || p_solo.solo_type == SOLO_TYPE_CB_SAM_TAG_OUT {
         if p_solo.solo_cb_whitelist.len() > 1 {
@@ -476,6 +605,11 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         p_solo.cb_wl_str = p.out_sam_attr_rg.clone();
         p_solo.cb_wl_size = p_solo.cb_wl_str.len() as u32;
         p_solo.cb_wl_yes = true;
+        if (p_solo.cb_wl_size as u64) < p.read_files_n.max(1) as u64 {
+            // C++ uses the read-file index as the cell index into arrays of size cbWLsize
+            // (out-of-bounds write without read groups).
+            return Err("EXITING because of fatal PARAMETERS error: --soloType SmartSeq requires read groups for all input files, which are used as cell names\nSOLUTION: specify --outSAMattrRGline with one read group per file in --readFilesIn (or use --readFilesManifest)\n".to_string());
+        }
     } else if p_solo.solo_type == SOLO_TYPE_CB_UMI_COMPLEX {
         p_solo.cb_wl_yes = true;
         p_solo.adapter_yes = p_solo.adapter_seq != "-";
@@ -489,6 +623,28 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         p_solo
             .cb_v
             .resize(p_solo.cb_position_str.len(), Default::default());
+        for icb in 0..p_solo.cb_position_str.len() {
+            solobarcode_l37_solobarcode_extractpositionsfromstring(
+                &mut p_solo.cb_v[icb],
+                &p_solo.cb_position_str[icb],
+            )
+            .map_err(|err| {
+                format!(
+                    "EXITING because of fatal PARAMETERS error: could not parse --soloCBposition {}: {err}\nSOLUTION: specify each position as anchorType_anchorDistance_anchorType_anchorDistance\n",
+                    p_solo.cb_position_str[icb]
+                )
+            })?;
+        }
+        let umi_position_str = p_solo.umi_position_str.clone();
+        solobarcode_l37_solobarcode_extractpositionsfromstring(&mut p_solo.umi_v, &umi_position_str)
+            .map_err(|err| {
+                format!(
+                    "EXITING because of fatal PARAMETERS error: could not parse --soloUMIposition {}: {err}\nSOLUTION: specify the position as anchorType_anchorDistance_anchorType_anchorDistance\n",
+                    umi_position_str
+                )
+            })?;
+        p_solo.umi_l = 0; // defined when the first barcode is processed
+        p_solo.umi_v.adapter_length = p_solo.adapter_seq.len() as i32;
         p_solo.cb_wl_size = 1;
         for icb in 0..p_solo.cb_v.len() {
             p_solo.cb_v[icb].adapter_length = p_solo.adapter_seq.len() as i32;
@@ -513,6 +669,13 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                     continue;
                 }
                 let len1 = seq1.len();
+                if len1 > 32 {
+                    // 2-bit packing into 64 bits (C++ silently overflows)
+                    return Err(format!(
+                        "EXITING because of FATAL ERROR in input CB whitelist file: {} contains barcode {} longer than 32 bases\nSOLUTION: barcodes in complex whitelists cannot be longer than 32 bases\n",
+                        wl_name, seq1
+                    ));
+                }
                 if len1 >= p_solo.cb_v[icb].wl.len() {
                     p_solo.cb_v[icb].wl.resize(len1 + 1, Vec::new());
                 }
@@ -522,10 +685,20 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 &mut p_solo.cb_v[icb],
                 p_solo.cb_match_wl.edit_dist_2,
             );
+            if p_solo.cb_v[icb].total_size == 0 {
+                // C++ would index empty whitelist arrays in complexWLstrings
+                return Err(format!(
+                    "EXITING because of FATAL ERROR: CB whitelist file {} is empty. \nSOLUTION: provide non-empty whitelist.\n",
+                    wl_name
+                ));
+            }
             p_solo.cb_v[icb].wl_factor = p_solo.cb_wl_size as u64;
             p_solo.cb_wl_size = p_solo
                 .cb_wl_size
-                .saturating_mul(p_solo.cb_v[icb].total_size);
+                .checked_mul(p_solo.cb_v[icb].total_size)
+                .ok_or_else(|| {
+                    "EXITING because of fatal PARAMETERS error: the product of the sizes of the CB whitelists in --soloCBwhitelist exceeds 2^32-1\nSOLUTION: use smaller whitelists\n".to_string()
+                })?;
         }
         parameterssolo_l503_parameterssolo_complexwlstrings(&mut p_solo);
     }
@@ -651,16 +824,26 @@ pub fn parameterssolo_l503_parameterssolo_complexwlstrings(
     }
 
     for ii in 0..p_solo.cb_wl_size as usize {
-        for ii in 0..p_solo.cb_v.len() {
-            if p_solo.cb_v[ii].i_cb
-                == p_solo.cb_v[ii].wl[p_solo.cb_v[ii].i_len as usize].len() as u32
-            {
-                p_solo.cb_v[ii].i_len += 1;
-                p_solo.cb_v[ii].i_cb = 0;
-            }
-            if p_solo.cb_v[ii].i_len == p_solo.cb_v[ii].wl.len() as u32 {
-                p_solo.cb_v[ii + 1].i_cb += 1;
-                p_solo.cb_v[ii].i_len = p_solo.cb_v[ii].min_len;
+        // C++ advances iLen only once per step, which reads empty length buckets when the
+        // whitelist has a gap in barcode lengths (out-of-bounds). Skip all empty lengths.
+        let n_cb = p_solo.cb_v.len();
+        for ib in 0..n_cb {
+            loop {
+                let cb = &mut p_solo.cb_v[ib];
+                if (cb.i_len as usize) < cb.wl.len() && cb.i_cb as usize >= cb.wl[cb.i_len as usize].len() {
+                    cb.i_len += 1;
+                    cb.i_cb = 0;
+                    continue;
+                }
+                if cb.i_len as usize >= cb.wl.len() {
+                    cb.i_len = cb.min_len;
+                    cb.i_cb = 0;
+                    if ib + 1 < n_cb {
+                        p_solo.cb_v[ib + 1].i_cb += 1;
+                    }
+                    continue;
+                }
+                break;
             }
         }
 

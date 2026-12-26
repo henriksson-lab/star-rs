@@ -69,7 +69,7 @@ pub fn soloreadbarcode_getcbandumi_l9_soloreadbarcode_matchcbtowl(
                 cb_match_string1.push(' ');
                 cb_match_string1.push_str(&cb_i1.to_string());
                 cb_match_string1.push(' ');
-                cb_match_string1.push(cb_qual1.as_bytes()[pos_n_usize] as char);
+                cb_match_string1.push(cb_qual1.as_bytes().get(pos_n_usize).copied().unwrap_or(b'H') as char);
             }
         }
     } else {
@@ -90,7 +90,13 @@ pub fn soloreadbarcode_getcbandumi_l9_soloreadbarcode_matchcbtowl(
                     cb_match_string1.push(' ');
                     cb_match_string1.push_str(&cb_i1.to_string());
                     cb_match_string1.push(' ');
-                    cb_match_string1.push(cb_qual1.as_bytes()[cb_seq1.len() - 1 - ii] as char);
+                    cb_match_string1.push(
+                        cb_qual1
+                            .as_bytes()
+                            .get(cb_seq1.len() - 1 - ii)
+                            .copied()
+                            .unwrap_or(b'H') as char,
+                    );
                 }
             }
         }
@@ -120,7 +126,13 @@ pub fn soloreadbarcode_getcbandumi_l93_soloreadbarcode_addstats(
 
     match cb_match1 {
         0 => {
-            solo_read_barcode.cb_read_count_exact[solo_read_barcode.cb_match_ind[0] as usize] += 1;
+            if let Some(count) = solo_read_barcode
+                .cb_match_ind
+                .first()
+                .and_then(|cb| solo_read_barcode.cb_read_count_exact.get_mut(*cb as usize))
+            {
+                *count += 1;
+            }
             solo_read_barcode.stats.v[9] += 1;
         }
         1 => solo_read_barcode.stats.v[10] += 1,
@@ -158,6 +170,33 @@ pub fn soloreadbarcode_getcbandumi_l133_soloreadbarcode_convertcheckumi(
     true
 }
 
+/// C++ `std::string::substr(pos, len)`: the length is truncated at the end of the string; a start
+/// past the end throws `std::out_of_range` (fatal here).
+fn solo_substr<'a>(s: &'a str, pos: usize, len: usize, what: &str, read_name: &str) -> Result<&'a str, String> {
+    if pos > s.len() {
+        return Err(format!(
+            "EXITING because of FATAL ERROR in input read file: {what} start position {} is past the end of the barcode sequence of length {}\nRead ID={read_name}\nSOLUTION: check the formatting of input read files and the --solo* barcode position parameters\n",
+            pos + 1,
+            s.len()
+        ));
+    }
+    let end = std::cmp::min(pos.saturating_add(len), s.len());
+    s.get(pos..end).ok_or_else(|| {
+        format!(
+            "EXITING because of FATAL ERROR in input read file: barcode sequence contains non-ASCII characters\nRead ID={read_name}\n"
+        )
+    })
+}
+
+/// Text of a SAM attribute value starting at `pos_start` up to the next tab (C++ substr semantics).
+fn solo_sam_attr_value<'a>(read_name_extra_t: &'a str, pos_start: usize) -> Option<&'a str> {
+    let rest = read_name_extra_t.get(pos_start..)?;
+    Some(match rest.find('\t') {
+        Some(offset) => &rest[..offset],
+        None => rest,
+    })
+}
+
 #[doc = "Original `SoloReadBarcode::getCBandUMI` at STAR/source/SoloReadBarcode_getCBandUMI.cpp:147. Args: readSeq: char, readQual: char, readLen: uint64, readNameExtraIn: string, readFilesIndex: uint32, readName: char"]
 pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
     solo_read_barcode: &mut crate::solo_read_barcode::SoloReadBarcode,
@@ -193,9 +232,20 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
 
     if p.read_files_type_n != 10 {
         let barcode_read = p.p_solo.barcode_read as usize;
-        let len = read_len[barcode_read] as usize;
-        solo_read_barcode.b_seq = read_seq[barcode_read][..len].to_string();
-        solo_read_barcode.b_qual = read_qual[barcode_read][..len].to_string();
+        let (Some(seq), Some(qual), Some(len)) = (
+            read_seq.get(barcode_read),
+            read_qual.get(barcode_read),
+            read_len.get(barcode_read),
+        ) else {
+            return Err(format!(
+                "EXITING because of FATAL ERROR in input read file: barcode read {} is missing for read {}\n",
+                barcode_read + 1,
+                read_name
+            ));
+        };
+        let len = *len as usize;
+        solo_read_barcode.b_seq = solo_substr(seq, 0, len, "barcode read", read_name)?.to_string();
+        solo_read_barcode.b_qual = solo_substr(qual, 0, len, "barcode read", read_name)?.to_string();
     } else {
         let pos1 = read_name_extra_in.find(|c: char| c != ' ' && c != '\t');
         let mut read_name_extra_t = read_name_extra_in.to_string();
@@ -214,14 +264,13 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
                     tag, read_name, read_name_extra_t
                 ));
             };
-            let pos_start = pos_tag + 6;
-            let pos_end = read_name_extra_t[pos_start..]
-                .find('\t')
-                .map(|offset| pos_start + offset)
-                .unwrap_or(read_name_extra_t.len());
-            solo_read_barcode
-                .b_strings
-                .push(read_name_extra_t[pos_start..pos_end].to_string());
+            let Some(value) = solo_sam_attr_value(&read_name_extra_t, pos_tag + 6) else {
+                return Err(format!(
+                    "EXITING because of FATAL ERROR in input read file: could not find barcode sequence SAM attribute {} in read {}\nwith SAM attributes: {}\nSOLUTION: make sure that all reads in the input SAM/BAM have all attributes from --soloInputSAMattrBarcodeSeq\n",
+                    tag, read_name, read_name_extra_t
+                ));
+            };
+            solo_read_barcode.b_strings.push(value.to_string());
             solo_read_barcode
                 .b_seq
                 .push_str(solo_read_barcode.b_strings.last().unwrap());
@@ -240,14 +289,13 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
                         tag, read_name, read_name_extra_t
                     ));
                 };
-                let pos_start = pos_tag + 6;
-                let pos_end = read_name_extra_t[pos_start..]
-                    .find('\t')
-                    .map(|offset| pos_start + offset)
-                    .unwrap_or(read_name_extra_t.len());
-                solo_read_barcode
-                    .b_qual
-                    .push_str(&read_name_extra_t[pos_start..pos_end]);
+                let Some(value) = solo_sam_attr_value(&read_name_extra_t, pos_tag + 6) else {
+                    return Err(format!(
+                        "EXITING because of FATAL ERROR in input read file: could not find barcode qualities SAM attribute {} in read {}\nwith SAM attributes: {}\nSOLUTION: make sure that all reads in the input SAM/BAM have all attributes from --soloInputSAMattrBarcodeQual\n",
+                        tag, read_name, read_name_extra_t
+                    ));
+                };
+                solo_read_barcode.b_qual.push_str(value);
             }
         }
 
@@ -290,22 +338,14 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
         } else {
             solo_read_barcode.b_qual.len()
         };
-        for ix in 0..hist_len {
-            let q = solo_read_barcode.b_qual.as_bytes()[ix] as usize;
-            solo_read_barcode.qual_hist[q] += 1;
+        for q in solo_read_barcode.b_qual.as_bytes().iter().take(hist_len) {
+            solo_read_barcode.qual_hist[*q as usize] += 1;
         }
     }
 
     if p.p_solo.solo_type == SOLO_TYPE_CB_UMI_SIMPLE {
         if p.p_solo.cb_type_type == 1 {
-            let cb_s = p.p_solo.cb_s as usize - 1;
-            let cb_e = cb_s + p.p_solo.cb_l as usize;
-            let umi_s = p.p_solo.umi_s as usize - 1;
-            let umi_e = umi_s + p.p_solo.umi_l as usize;
-            solo_read_barcode.cb_seq = solo_read_barcode.b_seq[cb_s..cb_e].to_string();
-            solo_read_barcode.umi_seq = solo_read_barcode.b_seq[umi_s..umi_e].to_string();
-            solo_read_barcode.cb_qual = solo_read_barcode.b_qual[cb_s..cb_e].to_string();
-            solo_read_barcode.umi_qual = solo_read_barcode.b_qual[umi_s..umi_e].to_string();
+            soloreadbarcode_extract_simple_cb_umi(solo_read_barcode, &p.p_solo, read_name)?;
 
             for q in solo_read_barcode.cb_qual.as_bytes() {
                 solo_read_barcode.qual_hist[*q as usize] += 1;
@@ -325,17 +365,17 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
             solo_read_barcode.cb_match_ind = cb_match_ind;
             solo_read_barcode.cb_match_string = cb_match_string;
         } else if p.p_solo.cb_type_type == 2 {
+            if solo_read_barcode.b_strings.len() < 2 {
+                return Err(format!(
+                    "EXITING because of FATAL ERROR in input read file: --soloCBtype String requires CB and UMI SAM attributes, found {} in read {}\nSOLUTION: specify two attributes in --soloInputSAMattrBarcodeSeq\n",
+                    solo_read_barcode.b_strings.len(),
+                    read_name
+                ));
+            }
             solo_read_barcode.cb_seq = solo_read_barcode.b_strings[0].clone();
             solo_read_barcode.umi_seq = solo_read_barcode.b_strings[1].clone();
-            let cb1 = if let Some(cb1) = p.p_solo.cb_type_str_map.get(&solo_read_barcode.cb_seq) {
-                *cb1
-            } else {
-                let cb1 = p.p_solo.cb_type_str_map.len() as u32;
-                p.p_solo
-                    .cb_type_str_map
-                    .insert(solo_read_barcode.cb_seq.clone(), cb1);
-                cb1
-            };
+            // shared between all mapping chunks (C++ strMap under strMtx)
+            let cb1 = p.p_solo.shared.cb_string_index(&solo_read_barcode.cb_seq);
             solo_read_barcode.cb_match_ind.push(cb1 as u64);
             solo_read_barcode.cb_match_string = cb1.to_string();
             solo_read_barcode.cb_match = 0;
@@ -352,14 +392,7 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
             return Ok(());
         }
     } else if p.p_solo.solo_type == SOLO_TYPE_CB_SAM_TAG_OUT {
-        let cb_s = p.p_solo.cb_s as usize - 1;
-        let cb_e = cb_s + p.p_solo.cb_l as usize;
-        let umi_s = p.p_solo.umi_s as usize - 1;
-        let umi_e = umi_s + p.p_solo.umi_l as usize;
-        solo_read_barcode.cb_seq = solo_read_barcode.b_seq[cb_s..cb_e].to_string();
-        solo_read_barcode.umi_seq = solo_read_barcode.b_seq[umi_s..umi_e].to_string();
-        solo_read_barcode.cb_qual = solo_read_barcode.b_qual[cb_s..cb_e].to_string();
-        solo_read_barcode.umi_qual = solo_read_barcode.b_qual[umi_s..umi_e].to_string();
+        soloreadbarcode_extract_simple_cb_umi(solo_read_barcode, &p.p_solo, read_name)?;
 
         let (cb_match, cb_match_ind, cb_match_string) =
             soloreadbarcode_getcbandumi_l9_soloreadbarcode_matchcbtowl(
@@ -415,7 +448,18 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
         solo_read_barcode.umi_qual = umi_qual;
 
         if p.p_solo.umi_l == 0 {
-            p.p_solo.umi_l = solo_read_barcode.umi_seq.len() as u32;
+            // C++ sets the global pSolo.umiL from the first processed read; all chunks share it.
+            let umi_l = p
+                .p_solo
+                .shared
+                .define_umi_l(solo_read_barcode.umi_seq.len() as u32);
+            p.p_solo.umi_l = umi_l;
+            p.p_solo.umi_mask_low = parameterssolo_umi_mask_low(umi_l);
+        }
+        if solo_read_barcode.umi_l != p.p_solo.umi_l {
+            // C++ builds the homopolymer UMIs from umiL=0 for complex barcodes (only poly-A is
+            // filtered); build them with the actual UMI length.
+            soloreadbarcode_set_umi_l(solo_read_barcode, p.p_solo.umi_l);
         }
 
         let mut cb_match_good = true;
@@ -425,6 +469,11 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
         }
 
         solo_read_barcode.cb_match_ind = vec![0];
+        if cb_match_good && p.p_solo.cb_match_wl.edit_dist_2 {
+            // C++ resets cbMatch=0 for every barcode, so an edited first barcode followed by an
+            // exact second one is reported as exact. Reset once and keep the maximum instead.
+            solo_read_barcode.cb_match = 0;
+        }
         for cb in &p.p_solo.cb_v {
             let (cb_seq1, cb_qual1) = if let Some((cb_seq1, cb_qual1)) =
                 solobarcode_extractbarcode_l4_solobarcode_extractbarcode(
@@ -461,7 +510,6 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
 
             let cb_len1 = cb_seq1.len();
             if p.p_solo.cb_match_wl.edit_dist_2 {
-                solo_read_barcode.cb_match = 0;
                 let mut cb_b1 = 0u64;
                 let pos_n = sequencefuns_l249_convertnuclstrtoint64(&cb_seq1, &mut cb_b1);
                 if pos_n != -1 {
@@ -527,5 +575,25 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
         solo_read_barcode,
         solo_read_barcode.cb_match,
     );
+    Ok(())
+}
+
+/// CB_UMI_Simple / CB_samTagOut: cut CB and UMI (with qualities) out of the barcode read.
+fn soloreadbarcode_extract_simple_cb_umi(
+    solo_read_barcode: &mut crate::solo_read_barcode::SoloReadBarcode,
+    p_solo: &crate::parameters_solo::ParametersSolo,
+    read_name: &str,
+) -> Result<(), String> {
+    // cbS/umiS >= 1 is checked at parameter time
+    let cb_s = p_solo.cb_s.saturating_sub(1) as usize;
+    let umi_s = p_solo.umi_s.saturating_sub(1) as usize;
+    let cb_l = p_solo.cb_l as usize;
+    let umi_l = p_solo.umi_l as usize;
+    solo_read_barcode.cb_seq = solo_substr(&solo_read_barcode.b_seq, cb_s, cb_l, "CB", read_name)?.to_string();
+    solo_read_barcode.umi_seq =
+        solo_substr(&solo_read_barcode.b_seq, umi_s, umi_l, "UMI", read_name)?.to_string();
+    solo_read_barcode.cb_qual = solo_substr(&solo_read_barcode.b_qual, cb_s, cb_l, "CB", read_name)?.to_string();
+    solo_read_barcode.umi_qual =
+        solo_substr(&solo_read_barcode.b_qual, umi_s, umi_l, "UMI", read_name)?.to_string();
     Ok(())
 }

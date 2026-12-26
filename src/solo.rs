@@ -117,7 +117,7 @@ pub fn solo_l48_solo_processandoutput<FCount, FQuant>(
     sj_start_gap_rows: &[(u64, u64)],
     time_counting_start: &str,
     time_counting_finish: &str,
-    time_process_start: &str,
+    _time_process_start: &str,
     time_writing_raw_matrix: &str,
     time_cell_filtering: &str,
     time_finished_redistribution: &str,
@@ -128,8 +128,18 @@ pub fn solo_l48_solo_processandoutput<FCount, FQuant>(
     mut quant_transcript: FQuant,
 ) -> Result<crate::solo_filtered_cells::SoloProcessAndOutputResult, String>
 where
-    FCount: FnMut(usize, &mut crate::solo_feature::SoloFeature) -> String,
-    FQuant: FnMut(usize, &mut crate::solo_feature::SoloFeature) -> String,
+    FCount: FnMut(
+        usize,
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
+    FQuant: FnMut(
+        usize,
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
 {
     let mut result = crate::solo_filtered_cells::SoloProcessAndOutputResult::default();
     if solo.p_solo.solo_type == SOLO_TYPE_NONE {
@@ -140,7 +150,7 @@ where
         let read_bar_sum = solo
             .read_bar_sum
             .as_mut()
-            .expect("Solo::processAndOutput requires readBarSum");
+            .ok_or_else(|| "Solo::processAndOutput requires readBarSum".to_string())?;
         if solo.p_solo.cb_wl_yes {
             for ii in 0..p.run_thread_n as usize {
                 if let Some(read_bar) = ra_chunks
@@ -187,55 +197,75 @@ where
         time_counting_start
     ));
 
-    let ra_reads: Vec<crate::read_align::ReadAlign> =
-        ra_chunks.iter().map(|chunk| chunk.ra.clone()).collect();
+    // statsOutput only needs the RNA-read quality histograms of each chunk; do not clone the whole
+    // ReadAlign (it owns the per-chunk solo records).
+    let ra_reads: Vec<crate::read_align::ReadAlign> = ra_chunks
+        .iter()
+        .map(|chunk| crate::read_align::ReadAlign {
+            qual_hist: chunk.ra.qual_hist.clone(),
+            ..Default::default()
+        })
+        .collect();
     let mut p_solo = solo.p_solo.clone();
     let mut read_bar_sum = solo
         .read_bar_sum
-        .clone()
-        .expect("Solo::processAndOutput requires readBarSum");
+        .take()
+        .ok_or_else(|| "Solo::processAndOutput requires readBarSum".to_string())?;
 
     for ii in 0..p_solo.n_features as usize {
+        if ii >= solo.solo_feat.len() {
+            return Err(format!(
+                "Solo::processAndOutput: feature {ii} was not constructed"
+            ));
+        }
         let feature_type = solo.solo_feat[ii].feature_type;
+        // C++: readFeatAll[ichunk] = RAchunk[ichunk]->RA->soloRead->readFeat[featureInd[featureType]].
+        // The per-chunk records are only consumed by this feature, so move them out.
         let read_feat_all: Vec<crate::solo_read_feature::SoloReadFeature> = ra_chunks
-            .iter()
+            .iter_mut()
+            .take(p.run_thread_n.max(0) as usize)
             .filter_map(|chunk| {
                 chunk
                     .ra
                     .solo_read
                     .read_feat
-                    .iter()
+                    .iter_mut()
                     .find(|rf| rf.feature_type == feature_type)
-                    .cloned()
+                    .map(std::mem::take)
             })
             .collect();
-        let gene_solo_feature = solo
-            .solo_feat
+        // Velocyto (and its cell filtering) uses the Gene feature, which is always processed before
+        // it because features are sorted by type (Gene < Velocyto).
+        let (done_feats, rest_feats) = solo.solo_feat.split_at_mut(ii);
+        let gene_solo_feature = done_feats
             .iter()
-            .find(|sf| sf.feature_type == SOLO_FEATURE_GENE)
-            .cloned();
+            .find(|sf| sf.feature_type == SOLO_FEATURE_GENE);
+        if feature_type == SOLO_FEATURE_VELOCYTO && gene_solo_feature.is_none() {
+            return Err("EXITING because of fatal PARAMETERS error: --soloFeatures Velocyto requires --soloFeatures Gene\nSOLUTION: re-run adding Gene to --soloFeatures\n".to_string());
+        }
 
+        let time_process_start = timefunctions_l4_timemonthdaytime();
         let feature_result = solofeature_processrecords_l8_solofeature_processrecords(
-            &mut solo.solo_feat[ii],
+            &mut rest_feats[0],
             p,
             &mut p_solo,
             &mut read_bar_sum,
-            &read_feat_all,
-            gene_solo_feature.as_ref(),
+            read_feat_all,
+            gene_solo_feature,
             trans,
             g_stats_all,
             &ra_reads,
             current_dir,
             sj_start_gap_rows,
-            time_process_start,
+            &time_process_start,
             time_writing_raw_matrix,
             time_cell_filtering,
             time_finished_redistribution,
             time_finished_collapsing,
             time_finished_counting,
             linux_proc_memory,
-            |sf| count_cb_gene_umi(ii, sf),
-            |sf| quant_transcript(ii, sf),
+            |sf, p1, p_solo1| count_cb_gene_umi(ii, sf, p1, p_solo1),
+            |sf, p1, p_solo1| quant_transcript(ii, sf, p1, p_solo1),
         )?;
         result
             .created_directories
@@ -246,9 +276,18 @@ where
         result.feature_results.push(feature_result);
     }
 
-    solo.p_solo = p_solo;
+    solo.p_solo = p_solo.clone();
     solo.read_bar_sum = Some(read_bar_sum);
+    // C++ pSolo is P.pSolo: sumThreads (no-whitelist mode) defines the whitelist in the global
+    // parameters, which later consumers (BAM CB/UB tags) read.
+    p.p_solo = p_solo;
 
+    // An empty finish time means "now" (the caller cannot know it in advance).
+    let time_counting_finish = if time_counting_finish.is_empty() {
+        timefunctions_l4_timemonthdaytime()
+    } else {
+        time_counting_finish.to_string()
+    };
     result.log_stdout.push_str(&format!(
         "{} ..... finished Solo counting\n",
         time_counting_finish

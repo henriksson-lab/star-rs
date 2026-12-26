@@ -27,7 +27,7 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
         .as_mut()
         .expect("SoloFeature::countVelocyto requires readFeatSum");
 
-    let mut cu_tr_types: Vec<HashMap<u64, Vec<crate::solo_read_feature_record::TrTypeStruct>>> =
+    let mut cu_tr_types: Vec<HashMap<u32, Vec<crate::solo_read_feature_record::TrTypeStruct>>> =
         Vec::with_capacity(solo_feature.n_cb as usize);
     for ii in 0..solo_feature.n_cb as usize {
         let cap = if read_feat_sum.cb_read_count[ii] > 100 {
@@ -62,7 +62,7 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
             }
             let cb = gene_feature_read_info[iread].cb;
             let umi = gene_feature_read_info[iread].umi;
-            if cb == -1 || umi == u64::MAX {
+            if cb == -1 || umi == u32::MAX {
                 let n_tr = tokens
                     .next()
                     .and_then(|x| x.parse::<usize>().ok())

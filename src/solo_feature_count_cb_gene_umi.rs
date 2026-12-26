@@ -34,7 +34,7 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
         solo_feature.read_info = vec![
             crate::solo_feature::SoloFeatureReadInfo {
                 cb: -1,
-                umi: u32::MAX as u64,
+                umi: u32::MAX,
             };
             solo_feature.n_reads_input as usize
         ];
@@ -54,26 +54,29 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
         .cb_read_count
         .clone();
 
-    let mut r_cbpa = vec![Vec::<u32>::new(); p_solo.cb_wl_size as usize + 1];
+    // C++ carves one big array into per-CB slices (rCBpa[wl index] -> write position); here each
+    // whitelist CB gets its own record vector, pre-sized from the per-CB read counts.
+    let mut r_cbpa: Vec<Vec<u32>> = Vec::with_capacity(p_solo.cb_wl_size as usize);
     solo_feature.r_cbp.clear();
-    solo_feature.r_cbp.push(Vec::new());
     solo_feature.n_cb = 0;
     for ii in 0..p_solo.cb_wl_size as usize {
-        if read_feat_sum_counts.get(ii).copied().unwrap_or(0) > 0 {
-            solo_feature.r_cbp.push(Vec::new());
+        let count = read_feat_sum_counts.get(ii).copied().unwrap_or(0) as usize;
+        if count > 0 {
             solo_feature.n_cb += 1;
         }
-        r_cbpa[ii + 1] = solo_feature.r_cbp[solo_feature.n_cb as usize].clone();
+        r_cbpa.push(Vec::with_capacity(count * solo_feature.rgu_stride as usize));
     }
 
     writeln!(
         log_main,
         "{} ... Finished allocating arrays for Solo {} GiB",
         timefunctions_l14_timemonthdaytime(raw_time),
-        solo_feature.n_reads_mapped as f64 * solo_feature.rgu_stride as f64 * 4.0
-            / 1024.0
-            / 1024.0
-            / 1024.0
+        solo_format_double(
+            solo_feature.n_reads_mapped as f64 * solo_feature.rgu_stride as f64 * 4.0
+                / 1024.0
+                / 1024.0
+                / 1024.0
+        )
     )
     .unwrap();
 
@@ -81,12 +84,12 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
     solo_feature.read_flag_counts.flag_counts_no_cb = [0; SOLO_READ_FLAG_N_BITS];
     let mut n_read_per_cb_unique1 = vec![0_u32; p_solo.cb_wl_size as usize];
     let mut n_read_per_cb_multi1 = vec![0_u32; p_solo.cb_wl_size as usize];
-    let cb_read_count_exact = solo_feature
+    let default_bar_sum = SoloReadBarcode::default();
+    let cb_read_count_exact = &solo_feature
         .read_bar_sum
         .as_ref()
-        .ok_or_else(|| "SoloFeature::countCBgeneUMI requires readBarSum".to_string())?
-        .cb_read_count_exact
-        .clone();
+        .unwrap_or(&default_bar_sum)
+        .cb_read_count_exact;
 
     let n_threads = p.run_thread_n.max(0) as usize;
     for ii in 0..n_threads {
@@ -96,21 +99,20 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
         soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
             &mut solo_feature.read_feat_all[ii],
             p_solo,
-            &solo_feature.sj_all,
-            &mut r_cbpa[..p_solo.cb_wl_size as usize],
+            &p.sj_all,
+            &mut r_cbpa,
             solo_feature.rgu_stride,
-            &cb_read_count_exact,
+            cb_read_count_exact,
             &mut solo_feature.read_info,
             &mut solo_feature.read_flag_counts,
             &mut n_read_per_cb_unique1,
             &mut n_read_per_cb_multi1,
         )?;
-        let rf_in = solo_feature.read_feat_all[ii].clone();
         let read_feat_sum = solo_feature
             .read_feat_sum
             .as_mut()
             .ok_or_else(|| "SoloFeature::countCBgeneUMI requires readFeatSum".to_string())?;
-        soloreadfeature_l47_soloreadfeature_addstats(read_feat_sum, &rf_in);
+        soloreadfeature_l47_soloreadfeature_addstats(read_feat_sum, &solo_feature.read_feat_all[ii]);
     }
 
     {
@@ -144,7 +146,7 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
     let mut n_read_per_cb_max = 0_u32;
     for icb in 0..solo_feature.n_cb as usize {
         let wl = solo_feature.ind_cb[icb] as usize;
-        let records = r_cbpa[wl].clone();
+        let records = std::mem::take(&mut r_cbpa[wl]);
         let n_read = records.len() as u32 / solo_feature.rgu_stride;
         solo_feature.n_read_per_cb[icb] = n_read;
         n_read_per_cb_max = n_read_per_cb_max.max(n_read);
@@ -200,7 +202,10 @@ pub fn solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
     solofeature_collapseumiall_l11_solofeature_collapseumiall(solo_feature, p_solo)?;
     log_main.push_str(&format!(
         "RAM for solo feature {}\n{}",
-        solo_feature.feature_type,
+        SOLO_FEATURE_TYPE_NAMES
+            .get(solo_feature.feature_type as usize)
+            .copied()
+            .unwrap_or(""),
         systemfunctions_l6_linuxprocmemory()
     ));
     writeln!(

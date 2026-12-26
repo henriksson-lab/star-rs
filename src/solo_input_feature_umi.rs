@@ -47,15 +47,16 @@ pub fn soloinputfeatureumi_l5_soloinputfeatureumi<'a>(
             let feature_token = tokens
                 .next()
                 .ok_or_else(|| "Malformed STARsolo feature record: missing feature".to_string())?;
-            *feature = feature_token.parse().map_err(|_| {
+            // C++ `stream >> uint32` accepts "-1" (no-feature records) and wraps it to 0xFFFFFFFF
+            *feature = feature_token.parse::<i64>().map_err(|_| {
                 format!("Malformed STARsolo feature record: invalid feature {feature_token}")
-            })?;
+            })? as u32;
         }
         SOLO_FEATURE_SJ => {
             let sj0_token = tokens.next().ok_or_else(|| {
                 "Malformed STARsolo feature record: missing splice junction start".to_string()
             })?;
-            let sj0: u32 = sj0_token.parse().map_err(|_| {
+            let sj0: u64 = sj0_token.parse().map_err(|_| {
                 format!(
                     "Malformed STARsolo feature record: invalid splice junction start {sj0_token}"
                 )
@@ -63,7 +64,7 @@ pub fn soloinputfeatureumi_l5_soloinputfeatureumi<'a>(
             let sj1_token = tokens.next().ok_or_else(|| {
                 "Malformed STARsolo feature record: missing splice junction end".to_string()
             })?;
-            let sj1: u32 = sj1_token.parse().map_err(|_| {
+            let sj1: u64 = sj1_token.parse().map_err(|_| {
                 format!(
                     "Malformed STARsolo feature record: invalid splice junction end {sj1_token}"
                 )
@@ -71,9 +72,9 @@ pub fn soloinputfeatureumi_l5_soloinputfeatureumi<'a>(
             *feature = binarysearch2_l3_binarysearch2(
                 sj0,
                 sj1,
-                &sj_all[0].iter().map(|v| *v as u32).collect::<Vec<_>>(),
-                &sj_all[1].iter().map(|v| *v as u32).collect::<Vec<_>>(),
-                sj_all[0].len() as i32,
+                &sj_all[0],
+                &sj_all[1],
+                i32::try_from(sj_all[0].len()).unwrap_or(i32::MAX),
             ) as u32;
         }
         SOLO_FEATURE_TRANSCRIPT3P => {

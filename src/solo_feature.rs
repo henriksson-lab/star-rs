@@ -36,7 +36,7 @@ pub struct SoloFeature {
     pub n_read_per_cb_total: Vec<u32>,
     pub n_read_per_cb_unique: Vec<u32>,
     pub n_umi_per_cb: Vec<u32>,
-    pub n_umi_per_cb_multi: Vec<u32>,
+    pub n_umi_per_cb_multi: Vec<f64>,
     pub n_umi_per_cb_sorted: Vec<u32>,
     pub read_info: Vec<SoloFeatureReadInfo>,
     pub read_flag_counts: SoloReadFlagClass,
@@ -50,8 +50,10 @@ pub struct SoloFeature {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoloFeatureReadInfo {
+    /// whitelist index of the cell barcode, -1 = undefined (C++ uint64 -1)
     pub cb: i64,
-    pub umi: u64,
+    /// corrected UMI, u32::MAX = undefined (C++ `readInfoStruct.umi` is uint32)
+    pub umi: u32,
 }
 
 #[doc = "Original `SoloFeature::SoloFeature` at STAR/source/SoloFeature.cpp:4. Args: Pin: Parameters, RAchunk: ReadAlignChunk, inTrans: Transcriptome, feTy: int32, readBarSumIn: SoloReadBarcode, soloFeatAll: SoloFeature"]
@@ -107,8 +109,7 @@ pub fn solofeature_l29_solofeature_clearlarge(
     solo_feature.count_mat_mult_m.shrink_to_fit();
     solo_feature.ind_cb_wl.clear();
     solo_feature.ind_cb_wl.shrink_to_fit();
-    solo_feature.ind_cb.clear();
-    solo_feature.ind_cb.shrink_to_fit();
+    // indCB is kept: needed for Velocyto (C++ SoloFeature.cpp:41)
     solo_feature.n_gene_per_cb.clear();
     solo_feature.n_gene_per_cb.shrink_to_fit();
     solo_feature.n_gene_per_cb_multi.clear();

@@ -157,7 +157,7 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
         let multi_type_names = ["Unique", "Uniform", "Rescue", "PropUnique", "EM"];
         solo_feature
             .n_umi_per_cb_multi
-            .resize(solo_feature.n_cb as usize, 0);
+            .resize(solo_feature.n_cb as usize, 0.0);
         solo_feature
             .n_gene_per_cb_multi
             .resize(solo_feature.n_cb as usize, 0);
@@ -219,11 +219,11 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                                 "{} {} {}\n",
                                 g2 + 1,
                                 cb_ind1,
-                                c2
+                                solo_format_double(c2)
                             ));
                             igm2 += solo_feature.count_mat_mult_s as usize;
                             if n_gene_umi_per_cb_multi_fill {
-                                solo_feature.n_umi_per_cb_multi[icb] += c2 as u32;
+                                solo_feature.n_umi_per_cb_multi[icb] += c2;
                                 solo_feature.n_gene_per_cb_multi[icb] += 1;
                             }
                         } else {
@@ -231,12 +231,12 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                                 "{} {} {}\n",
                                 g1 + 1,
                                 cb_ind1,
-                                c1 as f64 + c2
+                                solo_format_double(c1 as f64 + c2)
                             ));
                             igm1 += solo_feature.count_mat_stride as usize;
                             igm2 += solo_feature.count_mat_mult_s as usize;
                             if n_gene_umi_per_cb_multi_fill {
-                                solo_feature.n_umi_per_cb_multi[icb] += c2 as u32;
+                                solo_feature.n_umi_per_cb_multi[icb] += c2;
                             }
                         }
                         n_cell_gene_entries += 1;

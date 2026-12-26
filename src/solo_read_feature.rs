@@ -32,6 +32,7 @@ pub fn soloreadfeature_l5_soloreadfeature_soloreadfeature(
         feature_type,
         cb_wl_yes: p_solo.cb_wl_yes,
         cb_wl_size: p_solo.cb_wl_size,
+        stats: soloreadfeaturestats_new(),
         ..Default::default()
     };
     if p_solo.solo_type == 0 {
@@ -78,8 +79,13 @@ pub fn soloreadfeature_l29_soloreadfeature_addcounts(
     rf_in: &crate::solo_read_feature::SoloReadFeature,
 ) {
     if rf.cb_wl_yes {
-        for ii in 0..rf.cb_wl_size as usize {
-            rf.cb_read_count[ii] += rf_in.cb_read_count[ii];
+        for (count, count_in) in rf
+            .cb_read_count
+            .iter_mut()
+            .zip(rf_in.cb_read_count.iter())
+            .take(rf.cb_wl_size as usize)
+        {
+            *count += *count_in;
         }
     } else {
         for (cb, count) in rf_in.cb_read_count_map.iter() {
@@ -88,8 +94,12 @@ pub fn soloreadfeature_l29_soloreadfeature_addcounts(
     }
 
     if !rf.transcript_dist_count.is_empty() {
-        for ii in 0..rf.transcript_dist_count.len() {
-            rf.transcript_dist_count[ii] += rf_in.transcript_dist_count[ii];
+        for (count, count_in) in rf
+            .transcript_dist_count
+            .iter_mut()
+            .zip(rf_in.transcript_dist_count.iter())
+        {
+            *count += *count_in;
         }
     }
 }
@@ -99,7 +109,7 @@ pub fn soloreadfeature_l47_soloreadfeature_addstats(
     rf: &mut crate::solo_read_feature::SoloReadFeature,
     rf_in: &crate::solo_read_feature::SoloReadFeature,
 ) {
-    for ii in 0..rf.stats.v.len() {
+    for ii in 0..rf.stats.v.len().min(rf_in.stats.v.len()) {
         rf.stats.v[ii] += rf_in.stats.v[ii];
     }
     for ii in 0..SOLO_READ_FLAG_N_BITS {
@@ -118,4 +128,27 @@ pub fn soloreadfeature_l56_soloreadfeature_statsout(
         writeln!(out, "{:>50}{:>15}", rf.stats.names[ii], rf.stats.v[ii]).unwrap();
     }
     out
+}
+
+/// C++ `SoloReadFeatureStats::SoloReadFeatureStats()`: stat names and zeroed counters.
+pub fn soloreadfeaturestats_new() -> crate::solo_read_feature_stats::SoloReadFeatureStats {
+    crate::solo_read_feature_stats::SoloReadFeatureStats {
+        names: [
+            "noUnmapped",
+            "noNoFeature",
+            "MultiFeature",
+            "subMultiFeatureMultiGenomic",
+            "noTooManyWLmatches",
+            "noMMtoWLwithoutExact",
+            "yesWLmatch",
+            "yessubWLmatchExact",
+            "yessubWLmatch_UniqueFeature",
+            "yesCellBarcodes",
+            "yesUMIs",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect(),
+        v: vec![0; SOLO_READ_FEATURE_N_STATS],
+    }
 }

@@ -1048,29 +1048,17 @@ pub fn star_l58_main(
         result.output_sj = Some(sj);
     }
 
+    // C++ ParametersSolo is a single shared object: state discovered while mapping (complex-barcode
+    // UMI length, --soloCBtype String barcode map) lives in solo-owned shared structures; publish it
+    // into the global parameters before post-mapping solo processing.
+    parameterssolo_sync_shared_state(&mut p.p_solo);
     let mut solo_main = solo_l5_solo_solo(&p, &transcriptome_main);
     if solo_main.p_solo.solo_type != SOLO_TYPE_NONE {
-        let count_p = p.clone();
-        let count_p_solo = p.p_solo.clone();
-        let quant_p_solo = p.p_solo.clone();
-        let quant_transcriptome = transcriptome_main.clone();
-        let quant_cluster_contents = if p.p_solo.cluster_cb_file != "-" {
-            std::fs::read_to_string(&p.p_solo.cluster_cb_file).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let raw_time_solo = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as libc::time_t)
-            .unwrap_or(raw_time_finish_map);
+        let current_dir = std::env::current_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| ".".to_string());
         let time_counting_start = timefunctions_l4_timemonthdaytime();
-        let time_counting_finish = timefunctions_l4_timemonthdaytime();
-        let time_process_start = timefunctions_l4_timemonthdaytime();
-        let time_writing_raw_matrix = timefunctions_l4_timemonthdaytime();
-        let time_cell_filtering = timefunctions_l4_timemonthdaytime();
-        let time_finished_redistribution = timefunctions_l4_timemonthdaytime();
-        let time_finished_collapsing = timefunctions_l4_timemonthdaytime();
-        let time_finished_counting = timefunctions_l4_timemonthdaytime();
+        let time_now = timefunctions_l4_timemonthdaytime();
         let linux_proc_memory = systemfunctions_l6_linuxprocmemory();
         let solo_process = solo_l48_solo_processandoutput(
             &mut solo_main,
@@ -1078,38 +1066,65 @@ pub fn star_l58_main(
             &transcriptome_main,
             &mut ra_chunks,
             &stats_all,
-            ".",
+            &current_dir,
             &[],
             &time_counting_start,
-            &time_counting_finish,
-            &time_process_start,
-            &time_writing_raw_matrix,
-            &time_cell_filtering,
-            &time_finished_redistribution,
-            &time_finished_collapsing,
-            &time_finished_counting,
+            "",
+            &time_now,
+            &time_now,
+            &time_now,
+            &time_now,
+            &time_now,
+            &time_now,
             &linux_proc_memory,
-            |_, solo_feature| {
+            |_, solo_feature, count_p, count_p_solo| {
+                let raw_time_solo = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs() as libc::time_t)
+                    .unwrap_or(raw_time_finish_map);
                 solofeature_countcbgeneumi_l7_solofeature_countcbgeneumi(
                     solo_feature,
-                    &count_p,
-                    &count_p_solo,
+                    count_p,
+                    count_p_solo,
                     raw_time_solo,
                 )
-                .unwrap_or_else(|err| err)
             },
-            |_, solo_feature| {
+            |_, solo_feature, quant_p, quant_p_solo| {
+                let quant_cluster_contents = if quant_p_solo.cluster_cb_file != "-" {
+                    let mut contents = String::new();
+                    std::io::Read::read_to_string(
+                        &mut streamfuns_l124_ifstropen(
+                            &quant_p_solo.cluster_cb_file,
+                            "SoloFeature_quantTranscript.cpp:22:quantTranscript",
+                            &format!(
+                                "SOLUTION: check the path and permissions of the cluster CB file: {}",
+                                quant_p_solo.cluster_cb_file
+                            ),
+                        )?,
+                        &mut contents,
+                    )
+                    .map_err(|err| {
+                        format!(
+                            "EXITING because of fatal INPUT FILE error: could not read {}: {err}",
+                            quant_p_solo.cluster_cb_file
+                        )
+                    })?;
+                    contents
+                } else {
+                    String::new()
+                };
+                let time_quant = timefunctions_l4_timemonthdaytime();
                 let quant = solofeature_quanttranscript_l12_solofeature_quanttranscript(
                     solo_feature,
-                    &quant_p_solo,
-                    &quant_transcriptome,
-                    count_p.run_thread_n,
+                    quant_p_solo,
+                    &transcriptome_main,
+                    quant_p.run_thread_n,
                     &quant_cluster_contents,
-                    &time_process_start,
-                    &time_cell_filtering,
-                    &time_finished_counting,
+                    &time_quant,
+                    &time_quant,
+                    &time_quant,
                 );
-                quant.log_main
+                Ok(quant.log_main)
             },
         )?;
         result.log_stdout.push_str(&solo_process.log_stdout);

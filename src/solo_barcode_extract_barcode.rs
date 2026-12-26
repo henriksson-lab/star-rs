@@ -23,14 +23,17 @@ pub fn solobarcode_extractbarcode_l4_solobarcode_extractbarcode(
         pos[ii] += barcode.anchor_dist[ii];
     }
 
-    if pos[0] < 0 || pos[1] > seq_in.len() as i32 || pos[0] > pos[1] {
+    // C++ checks pos[1] > size, so a barcode ending one base past the read end is accepted and
+    // silently truncated by substr (off-by-one). A barcode that does not fit into the read cannot
+    // be extracted.
+    if pos[0] < 0 || pos[1] >= seq_in.len() as i32 || pos[0] > pos[1] {
         return None;
     }
 
     let start = pos[0] as usize;
     let end_exclusive = pos[1] as usize + 1;
     Some((
-        seq_in[start..end_exclusive].to_string(),
-        qual_in[start..end_exclusive].to_string(),
+        seq_in.get(start..end_exclusive)?.to_string(),
+        qual_in.get(start..end_exclusive)?.to_string(),
     ))
 }

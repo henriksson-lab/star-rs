@@ -10,7 +10,7 @@ pub fn solofeature_processrecords_l8_solofeature_processrecords<FCount, FQuant>(
     p: &mut crate::parameters_chimeric::Parameters,
     p_solo: &mut crate::parameters_solo::ParametersSolo,
     read_bar_sum: &mut crate::solo_read_barcode::SoloReadBarcode,
-    read_feat_all: &[crate::solo_read_feature::SoloReadFeature],
+    read_feat_all: Vec<crate::solo_read_feature::SoloReadFeature>,
     gene_solo_feature: Option<&crate::solo_feature::SoloFeature>,
     trans: &crate::transcriptome::Transcriptome,
     g_stats_all: &crate::stats::Stats,
@@ -28,8 +28,16 @@ pub fn solofeature_processrecords_l8_solofeature_processrecords<FCount, FQuant>(
     mut quant_transcript: FQuant,
 ) -> Result<crate::solo_filtered_cells::SoloFeatureProcessRecordsResult, String>
 where
-    FCount: FnMut(&mut crate::solo_feature::SoloFeature) -> String,
-    FQuant: FnMut(&mut crate::solo_feature::SoloFeature) -> String,
+    FCount: FnMut(
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
+    FQuant: FnMut(
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
 {
     let mut result = crate::solo_filtered_cells::SoloFeatureProcessRecordsResult::default();
     if p_solo.solo_type == SOLO_TYPE_NONE {
@@ -90,9 +98,74 @@ where
         p,
         p_solo,
         read_bar_sum,
-        read_feat_all,
+        &read_feat_all,
         g_stats_all.read_n as u64,
     )?;
+    // C++ keeps readFeatAll (pointers to the per-chunk record files) in the feature, and readBarSum is
+    // shared between Solo and all features. Hand both to the feature for counting and statistics;
+    // readBarSum is moved back before returning.
+    solo_feature.read_feat_all = read_feat_all;
+    solo_feature.read_bar_sum = Some(std::mem::take(read_bar_sum));
+    let result = solofeature_processrecords_after_sum(
+        solo_feature,
+        p,
+        p_solo,
+        gene_solo_feature,
+        trans,
+        g_stats_all,
+        ra_chunks,
+        current_dir,
+        time_start,
+        time_writing_raw_matrix,
+        time_cell_filtering,
+        time_finished_redistribution,
+        time_finished_collapsing,
+        time_finished_counting,
+        linux_proc_memory,
+        result,
+        &mut count_cb_gene_umi,
+        &mut quant_transcript,
+    );
+    if let Some(read_bar_sum_back) = solo_feature.read_bar_sum.take() {
+        *read_bar_sum = read_bar_sum_back;
+    }
+    solo_feature.read_feat_all = Vec::new();
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solofeature_processrecords_after_sum<FCount, FQuant>(
+    solo_feature: &mut crate::solo_feature::SoloFeature,
+    p: &mut crate::parameters_chimeric::Parameters,
+    p_solo: &mut crate::parameters_solo::ParametersSolo,
+    gene_solo_feature: Option<&crate::solo_feature::SoloFeature>,
+    trans: &crate::transcriptome::Transcriptome,
+    g_stats_all: &crate::stats::Stats,
+    ra_chunks: &[crate::read_align::ReadAlign],
+    current_dir: &str,
+    time_start: &str,
+    time_writing_raw_matrix: &str,
+    time_cell_filtering: &str,
+    time_finished_redistribution: &str,
+    time_finished_collapsing: &str,
+    time_finished_counting: &str,
+    linux_proc_memory: &str,
+    mut result: crate::solo_filtered_cells::SoloFeatureProcessRecordsResult,
+    count_cb_gene_umi: &mut FCount,
+    quant_transcript: &mut FQuant,
+) -> Result<crate::solo_filtered_cells::SoloFeatureProcessRecordsResult, String>
+where
+    FCount: FnMut(
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
+    FQuant: FnMut(
+        &mut crate::solo_feature::SoloFeature,
+        &crate::parameters_chimeric::Parameters,
+        &crate::parameters_solo::ParametersSolo,
+    ) -> Result<String, String>,
+{
 
     if solo_feature.feature_type == SOLO_FEATURE_VELOCYTO {
         let gene_read_info = gene_solo_feature
@@ -112,7 +185,9 @@ where
             )?);
     } else if solo_feature.feature_type == SOLO_FEATURE_TRANSCRIPT3P {
         result.quant_transcript_called = true;
-        result.log_main.push_str(&quant_transcript(solo_feature));
+        result
+            .log_main
+            .push_str(&quant_transcript(solo_feature, p, p_solo)?);
         result.returned_after_quant_transcript = true;
         return Ok(result);
     } else if p_solo.solo_type == SOLO_TYPE_SMART_SEQ {
@@ -127,13 +202,15 @@ where
             )?);
     } else {
         result.count_cb_gene_umi_called = true;
-        result.log_main.push_str(&count_cb_gene_umi(solo_feature));
+        result
+            .log_main
+            .push_str(&count_cb_gene_umi(solo_feature, p, p_solo)?);
     }
 
     let read_feat_sum = solo_feature
         .read_feat_sum
         .as_ref()
-        .expect("SoloFeature::processRecords requires readFeatSum");
+        .ok_or_else(|| "SoloFeature::processRecords requires readFeatSum".to_string())?;
     result.files.insert(
         format!("{}Features.stats", solo_feature.output_prefix),
         soloreadfeature_l56_soloreadfeature_statsout(read_feat_sum),

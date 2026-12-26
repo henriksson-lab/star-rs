@@ -1,0 +1,318 @@
+//! Regression tests for the STARsolo fix stream (audit 4_solo_read / 5_solo_feature).
+//!
+//! The upstream Mac binary cannot run solo (uninitialized `transform.outQuant`), so the expected
+//! values below are derived by hand from the C++ sources for a small synthetic data set:
+//!
+//! * chr1, 3000 bp pseudo-random sequence
+//! * G1 (+) exons 101-400, 601-900; G2 (-) exon 1201-1700; G3 (+) exon 2001-2500
+//! * whitelist CB_C, CB_A, CB_B (sorted: CB_A, CB_B, CB_C)
+//! * reads (cDNA 50 bp, barcode read CB16 + UMI12):
+//!   - CB_A: G1 sense U0 x3, U1, U1 with 1 mismatch (collapsed by 1MM_All); G2 sense U2, U3;
+//!     G3 antisense U8; G1 intronic U4
+//!   - CB_B: G3 sense U4; G1 spliced (exon1/exon2) U5
+//!   - CB_C: G2 sense U6; CB_C with one mismatch, G2 sense U7 (CB corrected via 1MM)
+//!   - one read with a CB not in the whitelist
+
+use star_rs::cli::run_cli;
+use star_rs::solo_format_double;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const CB_A: &str = "AAACCCAAGAAACACT";
+const CB_B: &str = "CAACCCAAGAAACACT";
+const CB_C: &str = "GAACCCAAGAAACACT";
+const UMIS: [&str; 9] = [
+    "ACGTACGTACGT",
+    "TGCATGCATGCA",
+    "CATGCATGCATG",
+    "GTACGTACGTAC",
+    "AACCGGTTAACC",
+    "TTGGCCAATTGG",
+    "CCAAGGTTCCAA",
+    "GGTTAACCGGTT",
+    "ATATCGCGATAT",
+];
+
+fn genome_sequence() -> Vec<u8> {
+    // xorshift64*: deterministic pseudo-random genome
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    (0..3000)
+        .map(|_| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            b"ACGT"[(state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 62) as usize]
+        })
+        .collect()
+}
+
+fn rc(s: &[u8]) -> Vec<u8> {
+    s.iter()
+        .rev()
+        .map(|c| match c {
+            b'A' => b'T',
+            b'C' => b'G',
+            b'G' => b'C',
+            _ => b'A',
+        })
+        .collect()
+}
+
+fn mismatch(s: &str, pos: usize) -> String {
+    let mut b = s.as_bytes().to_vec();
+    b[pos] = match b[pos] {
+        b'A' => b'C',
+        b'C' => b'G',
+        b'G' => b'T',
+        _ => b'A',
+    };
+    String::from_utf8(b).unwrap()
+}
+
+fn args(v: &[&str]) -> Vec<String> {
+    std::iter::once("STAR")
+        .chain(v.iter().copied())
+        .map(str::to_string)
+        .collect()
+}
+
+struct Fixture {
+    dir: PathBuf,
+}
+
+/// Genome + reads, generated once per test binary.
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("star_rs_fix_solo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("gen")).unwrap();
+        let g = genome_sequence();
+        let mut fa = String::from(">chr1\n");
+        for chunk in g.chunks(60) {
+            fa.push_str(std::str::from_utf8(chunk).unwrap());
+            fa.push('\n');
+        }
+        std::fs::write(dir.join("g.fa"), fa).unwrap();
+        let mut gtf = String::new();
+        for (gid, strand, exons) in [
+            ("G1", '+', vec![(101, 400), (601, 900)]),
+            ("G2", '-', vec![(1201, 1700)]),
+            ("G3", '+', vec![(2001, 2500)]),
+        ] {
+            for (a, b) in exons {
+                gtf.push_str(&format!(
+                    "chr1\tt\texon\t{a}\t{b}\t.\t{strand}\t.\tgene_id \"{gid}\"; transcript_id \"T{gid}\"; gene_name \"N{gid}\";\n"
+                ));
+            }
+        }
+        std::fs::write(dir.join("g.gtf"), gtf).unwrap();
+        std::fs::write(dir.join("wl.txt"), format!("{CB_C}\n{CB_A}\n{CB_B}\n")).unwrap();
+
+        let gseq = |a: usize, b: usize| g[a - 1..b].to_vec();
+        let sense = |s: usize| gseq(s, s + 49);
+        let anti = |s: usize| rc(&gseq(s, s + 49));
+        let mut spliced = gseq(376, 400);
+        spliced.extend(gseq(601, 625));
+        let u = |i: usize| UMIS[i].to_string();
+        let reads: Vec<(String, String, Vec<u8>)> = vec![
+            (CB_A.into(), u(0), sense(150)),
+            (CB_A.into(), u(0), sense(160)),
+            (CB_A.into(), u(0), sense(170)),
+            (CB_A.into(), u(1), sense(200)),
+            (CB_A.into(), mismatch(UMIS[1], 11), sense(210)),
+            (CB_A.into(), u(2), anti(1300)),
+            (CB_A.into(), u(3), anti(1400)),
+            (CB_B.into(), u(4), sense(2100)),
+            (CB_B.into(), u(5), spliced),
+            (CB_C.into(), u(6), anti(1500)),
+            (mismatch(CB_C, 5), u(7), anti(1550)),
+            (CB_A.into(), u(8), anti(2200)),
+            ("TTTTGGGGTTTTGGGG".into(), u(0), sense(300)),
+            (CB_A.into(), u(4), sense(450)),
+        ];
+        let mut r1 = String::new();
+        let mut r2 = String::new();
+        for (i, (cb, umi, cdna)) in reads.iter().enumerate() {
+            r1.push_str(&format!("@r{i}\n{cb}{umi}\n+\n{}\n", "I".repeat(28)));
+            r2.push_str(&format!(
+                "@r{i}\n{}\n+\n{}\n",
+                std::str::from_utf8(cdna).unwrap(),
+                "I".repeat(cdna.len())
+            ));
+        }
+        std::fs::write(dir.join("R1.fq"), r1).unwrap();
+        std::fs::write(dir.join("R2.fq"), r2).unwrap();
+
+        let d = |p: &str| dir.join(p).to_str().unwrap().to_string();
+        let generated = run_cli(&args(&[
+            "--runMode",
+            "genomeGenerate",
+            "--genomeDir",
+            &d("gen"),
+            "--genomeFastaFiles",
+            &d("g.fa"),
+            "--sjdbGTFfile",
+            &d("g.gtf"),
+            "--sjdbOverhang",
+            "49",
+            "--genomeSAindexNbases",
+            "5",
+            "--outFileNamePrefix",
+            &d("gen_"),
+        ]))
+        .unwrap();
+        assert_eq!(generated.exit_code, 0);
+        Fixture { dir }
+    })
+}
+
+fn run_solo(label: &str, extra: &[&str]) -> Result<PathBuf, String> {
+    let fx = fixture();
+    let out = fx.dir.join(label);
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+    let prefix = format!("{}/", out.to_str().unwrap());
+    let mut a = vec![
+        "--genomeDir".to_string(),
+        d("gen"),
+        "--readFilesIn".to_string(),
+        d("R2.fq"),
+        d("R1.fq"),
+        "--soloType".to_string(),
+        "CB_UMI_Simple".to_string(),
+        "--soloCBwhitelist".to_string(),
+        d("wl.txt"),
+        "--soloUMIlen".to_string(),
+        "12".to_string(),
+        "--outSAMtype".to_string(),
+        "None".to_string(),
+        "--outFileNamePrefix".to_string(),
+        prefix,
+    ];
+    a.extend(extra.iter().map(|s| s.to_string()));
+    let r = run_cli(&args(&a.iter().map(String::as_str).collect::<Vec<_>>()))?;
+    if r.exit_code != 0 {
+        return Err(format!("exit code {}", r.exit_code));
+    }
+    Ok(out)
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+const MTX_HEADER: &str = "%%MatrixMarket matrix coordinate integer general\n%\n";
+
+#[test]
+fn simple_gene_genefull_sj_velocyto_complete_with_expected_matrices() {
+    // S1/S4/S-01/S-02: CB_UMI_Simple runs used to panic; outputs must match hand-derived counts
+    let out = run_solo("all", &["--soloFeatures", "Gene", "GeneFull", "SJ", "Velocyto"]).unwrap();
+    let solo = out.join("Solo.out");
+    assert_eq!(
+        read(&solo.join("Gene/raw/barcodes.tsv")),
+        format!("{CB_A}\n{CB_B}\n{CB_C}\n")
+    );
+    assert_eq!(
+        read(&solo.join("Gene/raw/features.tsv")),
+        "G1\tNG1\tGene Expression\nG2\tNG2\tGene Expression\nG3\tNG3\tGene Expression\n"
+    );
+    assert_eq!(
+        read(&solo.join("Gene/raw/matrix.mtx")),
+        format!("{MTX_HEADER}3 3 5\n1 1 2\n2 1 2\n1 2 1\n3 2 1\n2 3 2\n")
+    );
+    // the intronic G1 read adds one UMI to GeneFull
+    assert_eq!(
+        read(&solo.join("GeneFull/raw/matrix.mtx")),
+        format!("{MTX_HEADER}3 3 5\n1 1 3\n2 1 2\n1 2 1\n3 2 1\n2 3 2\n")
+    );
+    // one annotated junction (401-600), seen by the CB_B spliced read
+    assert_eq!(
+        read(&solo.join("SJ/raw/matrix.mtx")),
+        format!("{MTX_HEADER}1 3 1\n1 2 1\n")
+    );
+    // Velocyto: exonic reads spliced, the intronic G1 read unspliced
+    assert_eq!(
+        read(&solo.join("Velocyto/raw/spliced.mtx")),
+        format!("{MTX_HEADER}3 3 5\n1 1 2\n2 1 2\n1 2 1\n3 2 1\n2 3 2\n")
+    );
+    assert_eq!(
+        read(&solo.join("Velocyto/raw/unspliced.mtx")),
+        format!("{MTX_HEADER}3 3 5\n1 1 1\n2 1 0\n1 2 0\n3 2 0\n2 3 0\n")
+    );
+
+    // Barcodes.stats: shared readBarSum survives across features (S-01)
+    let bstats = read(&solo.join("Barcodes.stats"));
+    assert!(bstats.contains("noNoWLmatch              1\n"), "{bstats}");
+    assert!(bstats.contains("yesWLmatchExact             12\n"), "{bstats}");
+    assert!(bstats.contains("yesOneWLmatchWithMM              1\n"), "{bstats}");
+
+    // Features.stats: names initialized and per-thread stats summed
+    let fstats = read(&solo.join("Gene/Features.stats"));
+    for (name, value) in [
+        ("noNoFeature", 2),
+        ("yesWLmatch", 11),
+        ("yessubWLmatch_UniqueFeature", 11),
+        ("yesCellBarcodes", 3),
+        ("yesUMIs", 8),
+    ] {
+        assert!(
+            fstats.contains(&format!("{name:>50}{value:>15}\n")),
+            "{name} {value}\n{fstats}"
+        );
+    }
+
+    // Summary.csv uses C++ ostream double formatting (S-08)
+    let summary = read(&solo.join("Gene/Summary.csv"));
+    assert!(summary.contains("Reads With Valid Barcodes,0.928571\n"), "{summary}");
+    assert!(summary.contains("Sequencing Saturation,0.272727\n"), "{summary}");
+    assert!(summary.contains("Reads Mapped to Gene: Unique Gene,0.785714\n"), "{summary}");
+    assert_eq!(read(&solo.join("Gene/UMIperCellSorted.txt")), "4\n2\n2\n");
+}
+
+#[test]
+fn solo_strand_unstranded_and_reverse_map_like_star() {
+    // S2/F04: Unstranded=-1, Forward=0, Reverse=1
+    let out = run_solo("unstranded", &["--soloStrand", "Unstranded"]).unwrap();
+    assert_eq!(
+        read(&out.join("Solo.out/Gene/raw/matrix.mtx")),
+        format!("{MTX_HEADER}3 3 6\n1 1 2\n2 1 2\n3 1 1\n1 2 1\n3 2 1\n2 3 2\n")
+    );
+    let out = run_solo("reverse", &["--soloStrand", "Reverse"]).unwrap();
+    assert_eq!(
+        read(&out.join("Solo.out/Gene/raw/matrix.mtx")),
+        format!("{MTX_HEADER}3 3 1\n3 1 1\n")
+    );
+    let err = run_solo("badstrand", &["--soloStrand", "Sideways"]).unwrap_err();
+    assert!(err.contains("--soloStrand"), "{err}");
+}
+
+#[test]
+fn velocyto_without_gene_is_fatal_not_panic() {
+    let err = run_solo("velo_only", &["--soloFeatures", "Velocyto"]).unwrap_err();
+    assert!(err.contains("Velocyto requires --soloFeatures Gene"), "{err}");
+}
+
+#[test]
+fn unknown_cb_type_is_fatal() {
+    let err = run_solo("badcbtype", &["--soloCBtype", "Banana"]).unwrap_err();
+    assert!(err.contains("--soloCBtype"), "{err}");
+}
+
+#[test]
+fn format_double_matches_cpp_ostream_defaults() {
+    assert_eq!(solo_format_double(0.0), "0");
+    assert_eq!(solo_format_double(1.0), "1");
+    assert_eq!(solo_format_double(13.0 / 14.0), "0.928571");
+    assert_eq!(solo_format_double(6.5), "6.5");
+    assert_eq!(solo_format_double(0.0001), "0.0001");
+    assert_eq!(solo_format_double(0.00001234567), "1.23457e-05");
+    assert_eq!(solo_format_double(123456.0), "123456");
+    assert_eq!(solo_format_double(1234567.0), "1.23457e+06");
+    assert_eq!(solo_format_double(999999.5), "1e+06");
+    assert_eq!(solo_format_double(f64::NAN), "-nan");
+    assert_eq!(solo_format_double(f64::INFINITY), "inf");
+    assert_eq!(solo_format_double(f64::NEG_INFINITY), "-inf");
+}
