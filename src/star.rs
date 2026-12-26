@@ -696,7 +696,8 @@ pub fn star_l58_main(
         return Ok(result);
     }
 
-    let mut transcriptome_main = transcriptome_main_in.unwrap_or_default();
+    // C++ transcriptomeMain is NULL until after the 1st pass (STAR.cpp:132-175)
+    let transcriptome_placeholder = crate::transcriptome::Transcriptome::default();
     let mut genome_main = if let Some(genome_main) = genome_main_in {
         genome_main
     } else {
@@ -714,7 +715,7 @@ pub fn star_l58_main(
         result.log_stdout.push_str(&log_stdout);
     }
 
-    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_main, "", "", "", ".")?;
+    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_placeholder, "", "", "", ".")?;
     result.log_stdout.push_str(&solo_cell_filter.log_stdout);
     result.log_main.push_str(&solo_cell_filter.log_main);
     if solo_cell_filter.exited {
@@ -725,7 +726,9 @@ pub fn star_l58_main(
     }
 
     let mut sjdb_loci = crate::sjdb_class::SjdbClass::default();
-    if p.sjdb_insert_yes {
+    // STAR.cpp:147: insert before mapping only for annotations given at the
+    // mapping step (sjdbInsert.pass1), not for 2-pass alone (a6-3)
+    if p.sjdb_insert_pass1 {
         let genome_main1 = genome_sjdb_insert_snapshot(&genome_main);
         let sjdb = sjdbinsertjunctions_l11_sjdbinsertjunctions(
             &mut p,
@@ -747,7 +750,7 @@ pub fn star_l58_main(
     let two_pass = twopassrunpass1_l9_twopassrunpass1(
         &mut p,
         &mut genome_main,
-        Some(&transcriptome_main),
+        transcriptome_main_in.as_ref(),
         &mut sjdb_loci,
         pass1_chunks_in,
         existing_read_files,
@@ -758,6 +761,14 @@ pub fn star_l58_main(
     if two_pass.sjdb_insert.is_some() || !two_pass.log_progress.is_empty() {
         result.two_pass = Some(two_pass);
     }
+
+    // STAR.cpp:172-175: load the transcriptome only now, after junction
+    // insertion and the 1st pass wrote the annotation tables (a6-1)
+    let mut transcriptome_main = match transcriptome_main_in {
+        Some(transcriptome) => transcriptome,
+        None if p.quant_yes => crate::cli::load_transcriptome_from_parameters(&p)?,
+        None => crate::transcriptome::Transcriptome::default(),
+    };
 
     let mut stats_all = crate::stats::Stats::default();
     stats_l4_stats_resetn(&mut stats_all);
@@ -1171,7 +1182,12 @@ pub fn star_l58_main(
             ));
     }
 
-    if let Some(progress) = stats_l73_stats_progressreport(&mut stats_all, raw_time_finish_map + 60)
+    // STAR.cpp:287: final progress report with the current time (a6-7)
+    let raw_time_progress = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(raw_time_finish_map);
+    if let Some(progress) = stats_l73_stats_progressreport(&mut stats_all, raw_time_progress)
     {
         result.log_progress.push_str(&progress);
     }

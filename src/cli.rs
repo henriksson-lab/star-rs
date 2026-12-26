@@ -347,64 +347,15 @@ fn run_cli_impl(
 
     let existing_read_files = existing_read_files_from_args(args, Some(&parameters));
 
-    let transcriptome = if parameters.quant_yes && align_reads_mode {
-        let tr_info_dir = if parameters.p_ge.sjdb_gtf_file == "-" {
-            parameters.p_ge.g_dir.clone()
-        } else {
-            parameters.sjdb_insert_out_dir.clone()
-        };
-        let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
-        let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
-            crate::error_warning::fatal_error(
-                crate::error_warning::EXIT_CODE_FILE_OPEN,
-                format!(
-                    "Transcriptome.cpp:18:Transcriptome: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: utilize --sjdbGTFfile /path/to/annotations.gtf option at the genome generation step or mapping step\n",
-                    gene_info_path
-                ),
-            )
-        })?;
-        let transcript_info =
-            std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
-        let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
-        let exon_ge_tr_info =
-            std::fs::read_to_string(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
-        let (mut transcriptome, _, _log) = transcriptome_l7_transcriptome_transcriptome(
-            parameters.quant_yes,
-            parameters.p_ge.transform.out_quant,
-            &parameters.p_ge.sjdb_gtf_file,
-            &parameters.p_ge.g_dir,
-            &parameters.sjdb_insert_out_dir,
-            &parameters.p_ge.g_dir,
-            // C++ Transcriptome.cpp:32 loads transcript/exon info for trSAM, gene and Ex50pAS
-            parameters.quant_tr_sam_yes
-                || parameters.quant_gene_yes
-                || parameters.quant_gene_full_ex50p_as_yes,
-            parameters.quant_ge_count_yes || parameters.quant_gene_yes,
-            parameters.quant_gene_full_yes
-                || parameters.quant_gene_full_exon_over_intron_yes
-                || parameters.quant_gene_full_ex50p_as_yes,
-            &gene_info,
-            transcript_info.as_deref(),
-            exon_info.as_deref(),
-            exon_ge_tr_info.as_deref(),
-        )?;
-        if parameters.quant_ge_count_yes {
-            crate::transcriptome_l150_transcriptome_quantsallocate(
-                &mut transcriptome,
-                true,
-            );
-        }
-        Some(transcriptome)
-    } else {
-        Some(Transcriptome::default())
-    };
-
     let mut result = star_l58_main(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
         genome,
-        transcriptome,
+        // The transcriptome is loaded inside star_l58_main after junction
+        // insertion and the 1st pass (STAR.cpp:172-175), see
+        // `load_transcriptome_from_parameters`.
+        None,
         None,
         None,
         &existing_read_files,
@@ -433,6 +384,60 @@ fn run_cli_impl(
     }
 
     Ok(result)
+}
+
+/// Transcriptome for --quantMode / STARsolo (C++ `new Transcriptome(P)`,
+/// STAR.cpp:172-175). Must be called after on-the-fly junction insertion and
+/// the 2-pass 1st pass, which write the annotation tables to
+/// `sjdbInsert.outDir` when --sjdbGTFfile is given at the mapping step.
+pub fn load_transcriptome_from_parameters(parameters: &Parameters) -> Result<Transcriptome, String> {
+    let tr_info_dir = if parameters.p_ge.sjdb_gtf_file == "-" {
+        parameters.p_ge.g_dir.clone()
+    } else {
+        parameters.sjdb_insert_out_dir.clone()
+    };
+    let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
+    let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_FILE_OPEN,
+            format!(
+                "Transcriptome.cpp:18:Transcriptome: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: utilize --sjdbGTFfile /path/to/annotations.gtf option at the genome generation step or mapping step\n",
+                gene_info_path
+            ),
+        )
+    })?;
+    let transcript_info =
+        std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
+    let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
+    let exon_ge_tr_info =
+        std::fs::read_to_string(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
+    let (mut transcriptome, _, _log) = transcriptome_l7_transcriptome_transcriptome(
+        parameters.quant_yes,
+        parameters.p_ge.transform.out_quant,
+        &parameters.p_ge.sjdb_gtf_file,
+        &parameters.p_ge.g_dir,
+        &parameters.sjdb_insert_out_dir,
+        &parameters.p_ge.g_dir,
+        // C++ Transcriptome.cpp:32 loads transcript/exon info for trSAM, gene and Ex50pAS
+        parameters.quant_tr_sam_yes
+            || parameters.quant_gene_yes
+            || parameters.quant_gene_full_ex50p_as_yes,
+        parameters.quant_ge_count_yes || parameters.quant_gene_yes,
+        parameters.quant_gene_full_yes
+            || parameters.quant_gene_full_exon_over_intron_yes
+            || parameters.quant_gene_full_ex50p_as_yes,
+        &gene_info,
+        transcript_info.as_deref(),
+        exon_info.as_deref(),
+        exon_ge_tr_info.as_deref(),
+    )?;
+    if parameters.quant_ge_count_yes {
+        crate::transcriptome_l150_transcriptome_quantsallocate(
+            &mut transcriptome,
+            true,
+        );
+    }
+    Ok(transcriptome)
 }
 
 /// Temporary and run-time directories, created during parameter processing in

@@ -126,6 +126,14 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
                 Ok(log_main)
             },
         )?);
+    // Stats::progressReport lines of the 1st pass (ReadAlignChunk_mapChunk.cpp:126)
+    if let Some(process) = &process_result {
+        for map_chunk in &process.map_chunks {
+            if let Some(line) = &map_chunk.progress_report {
+                result.log_progress.push_str(line);
+            }
+        }
+    }
     if process_result.is_some()
         && let Some(chunk) = pass1_chunks.first()
     {

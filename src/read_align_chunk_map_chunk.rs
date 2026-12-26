@@ -791,6 +791,13 @@ where
     }
 
     stats_l21_stats_addstats(stats_all, &chunk.ra.stats_ra);
-    result.progress_report = stats_l73_stats_progressreport(stats_all, time_current);
+    // C++ Stats::progressReport uses time(NULL); `time_current` is the
+    // mapping start time passed down by the callers
+    let time_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(0)
+        .max(time_current);
+    result.progress_report = stats_l73_stats_progressreport(stats_all, time_now);
     Ok(result)
 }

@@ -145,9 +145,11 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
         ));
     }
 
-    let mut gsj = prepare.gsj.clone();
-    let mut g = map_gen.g.clone();
-    let build = sjdbbuildindex_l16_sjdbbuildindex(p, &mut gsj, &mut g, map_gen, map_gen1)?;
+    let mut prepare = prepare;
+    let mut gsj = std::mem::take(&mut prepare.gsj);
+    // empty buffer: insert into map_gen.g in place (no genome copy)
+    let build = sjdbbuildindex_l16_sjdbbuildindex(p, &mut gsj, &mut Vec::new(), map_gen, map_gen1)?;
+    drop(gsj);
 
     result.log_main.push_str(&build.log_main);
     let raw_time = std::time::SystemTime::now()

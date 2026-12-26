@@ -1260,9 +1260,11 @@ fn parameters_inputparameters_body(
     }
 
     p.genome_num_to_nt = b"ACGTN".to_vec();
-    p.sjdb_insert_yes = p.p_ge.sjdb_file_chr_start_end.first().map(|s| s.as_str()) != Some("-")
-        || p.p_ge.sjdb_gtf_file != "-"
-        || p.two_pass_yes;
+    // Parameters.cpp:1000-1009: pass1 = annotations at the mapping step,
+    // pass2 = 2-pass; yes = either
+    p.sjdb_insert_pass1 = p.p_ge.sjdb_file_chr_start_end.first().map(|s| s.as_str()) != Some("-")
+        || p.p_ge.sjdb_gtf_file != "-";
+    p.sjdb_insert_yes = p.sjdb_insert_pass1 || p.two_pass_yes;
     if p.p_ge.g_load != "NoSharedMemory" && p.sjdb_insert_yes {
         return Err(crate::error_warning::fatal_error(
             crate::error_warning::EXIT_CODE_PARAMETER,
