@@ -7882,7 +7882,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(disabled.wasp_type, -1);
     assert_eq!(ra.wasp_type, -1);
 
@@ -7902,7 +7903,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(no_variant_result.wasp_type, -1);
 
     let mut multi = ReadAlign {
@@ -7921,7 +7923,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(multi_result.wasp_type, 2);
 
     let mut n_base = ReadAlign {
@@ -7940,7 +7943,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(n_base_result.wasp_type, 3);
 }
 
@@ -8011,7 +8015,8 @@ fn read_align_wasp_map_generates_remap_requests_and_accepts_same_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 1);
     assert_eq!(ra.wasp_type, 1);
@@ -8082,7 +8087,8 @@ fn read_align_wasp_map_rejects_changed_remap_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 6);
     assert_eq!(ra.wasp_type, 6);

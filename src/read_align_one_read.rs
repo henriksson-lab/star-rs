@@ -368,9 +368,9 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         p,
         map_gen,
         gen_out,
-        Some(&result.aligns_gen_out),
+        Some(&mut result.aligns_gen_out),
         wasp_remap_outcomes,
-    );
+    )?;
 
     let mut solo_read = std::mem::take(&mut read_align.solo_read);
     let read_name_extra = std::mem::take(&mut read_align.read_name_extra);

@@ -299,7 +299,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "UNIQUE READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "UNIQUE READS:\n".
+    writeln!(out, "{:>w$}", "UNIQUE READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -438,7 +439,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "MULTI-MAPPING READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "MULTI-MAPPING READS:\n".
+    writeln!(out, "{:>w$}", "MULTI-MAPPING READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -479,7 +481,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "UNMAPPED READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "UNMAPPED READS:\n".
+    writeln!(out, "{:>w$}", "UNMAPPED READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -540,7 +543,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "CHIMERIC READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "CHIMERIC READS:\n".
+    writeln!(out, "{:>w$}", "CHIMERIC READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",

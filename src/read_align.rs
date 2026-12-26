@@ -244,3 +244,22 @@ pub fn readalign_l113_readalign_resetn(read_align: &mut crate::read_align::ReadA
         read_align.max_score_mate[ii] = 0;
     }
 }
+
+/// C++ constructs `peMergeRA` and `waspRA` in the ReadAlignChunk constructor as
+/// `new ReadAlign(P, mapGen, chunkTr, iChunk)`. The Rust chunk loop hands in a
+/// `ReadAlign::default()`; build it properly on first use. The mt19937 is
+/// seeded like the main ReadAlign of the same chunk (`runRNGseed*(iChunk+1)`).
+pub fn readalign_ensure_aux_initialized(
+    aux: &mut crate::read_align::ReadAlign,
+    main: &crate::read_align::ReadAlign,
+    p: &crate::parameters_chimeric::Parameters,
+    genome: &crate::genome::Genome,
+) {
+    if !aux.win_bin[0].is_empty() || p.win_bin_n == 0 {
+        return;
+    }
+    let mut ra = readalign_l6_readalign_readalign(p, genome, None, 0);
+    ra.rng_mult_order_seed = main.rng_mult_order_seed;
+    ra.rng_mult_order = crate::std_random::Mt19937::new(main.rng_mult_order_seed as u32);
+    *aux = ra;
+}

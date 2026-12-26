@@ -39,8 +39,9 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
         for ord in v_order {
             match ord {
                 0 => {
+                    // C++ has no gStart>0 test: at gStart==0 it reads the
+                    // genome padding (spacer), which extendAlign handles.
                     if tr_a.r_start > 0
-                        && tr_a.g_start > 0
                         && t_r2 >= tr_a.r_start
                         && tr_a.n_exons > 0
                     {
@@ -57,7 +58,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                             r,
                             &map_gen.g,
                             tr_a.r_start - 1,
-                            tr_a.g_start - 1,
+                            tr_a.g_start.wrapping_sub(1),
                             -1,
                             -1,
                             tr_a.r_start,
@@ -72,7 +73,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                             score += tr_step.max_score;
                             tr_a.exons[0][EX_R] = tr_a.r_start - tr_step.extend_l;
                             tr_a.r_start = tr_a.exons[0][EX_R];
-                            tr_a.exons[0][EX_G] = tr_a.g_start - tr_step.extend_l;
+                            tr_a.exons[0][EX_G] = tr_a.g_start.wrapping_sub(tr_step.extend_l);
                             tr_a.g_start = tr_a.exons[0][EX_G];
                             tr_a.exons[0][EX_L] += tr_step.extend_l;
                         }
@@ -120,12 +121,8 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
         if tr_a.n_exons == 0 {
             return Ok(());
         }
-        if !map_gen.chr_bin.is_empty() {
-            let bin = (tr_a.exons[0][EX_G] >> map_gen.p_ge.g_chr_bin_nbits) as usize;
-            if let Some(chr) = map_gen.chr_bin.get(bin) {
-                tr_a.chr = *chr as u64;
-            }
-        }
+        // C++ uses trA.Chr as set from the window (WC_Chr); do not recompute
+        // it from the (possibly left-extended) first exon.
         let chr = tr_a.chr as usize;
         if !p.align_soft_clip_at_reference_ends_yes && chr < map_gen.chr_start.len() {
             let chr_end =
@@ -412,12 +409,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 let n_win = *n_win_tr as usize;
                 w_tr[insert_at..=n_win].rotate_right(1);
                 w_tr[insert_at] = tr_a;
-                let max_win = if p.align_transcripts_per_window_nmax > 0 {
-                    p.align_transcripts_per_window_nmax
-                } else {
-                    p.align_transcripts_per_read_nmax
-                };
-                if max_win == 0 || *n_win_tr < max_win as u64 {
+                if *n_win_tr < p.align_transcripts_per_window_nmax as u64 {
                     *n_win_tr += 1;
                 }
             }

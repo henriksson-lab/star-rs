@@ -368,10 +368,11 @@ pub fn genome_genomeload_l18_genome_genomeload(
             p.align_mates_gap_max
         };
         let max_gap = std::cmp::max(std::cmp::max(4, p.align_intron_max), mates_gap);
-        p.win_bin_nbits = ((max_gap as f64 / 4.0).log2().floor() + 0.5) as u32;
+        // C++: (uint) floor(log2(max(...)/4) + 0.5), integer division by 4.
+        p.win_bin_nbits = (((max_gap as u64 / 4) as f64).log2() + 0.5).floor() as u32;
         p.win_bin_nbits = p
             .win_bin_nbits
-            .max(((genome.n_genome / 40000 + 1) as f64).log2().floor() as u32);
+            .max((((genome.n_genome / 40000 + 1) as f64).log2() + 0.5).floor() as u32);
         result.log_main.push_str(&format!(
             "To accommodate alignIntronMax={} redefined winBinNbits={}\n",
             p.align_intron_max, p.win_bin_nbits
