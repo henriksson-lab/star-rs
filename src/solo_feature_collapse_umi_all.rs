@@ -369,7 +369,12 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
             solo_feature.n_gene_per_cb[icb] += 1;
             solo_feature.n_umi_per_cb[icb] += solo_feature.count_cell_gene_umi
                 [rec_index + p_solo.umi_dedup.count_ind_main as usize];
-            solo_feature.count_cell_gene_umi_index[icb + 1] += solo_feature.count_mat_stride;
+            solo_feature.count_cell_gene_umi_index[icb + 1] = solo_feature.count_cell_gene_umi_index
+                [icb + 1]
+                .checked_add(solo_feature.count_mat_stride)
+                .ok_or_else(|| {
+                    "EXITING because of fatal ERROR: too many cell/gene entries for STARsolo (index exceeds 2^32)\n".to_string()
+                })?;
         }
 
         if !solo_feature.read_info.is_empty() {
@@ -446,7 +451,12 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
             solo_feature.count_cell_gene_umi[rec_index] = g_id[ig];
             solo_feature.count_cell_gene_umi
                 [rec_index + p_solo.umi_dedup.count_ind_i[UMI_DEDUP_CR] as usize] = gene_counts[ig];
-            solo_feature.count_cell_gene_umi_index[icb + 1] += solo_feature.count_mat_stride;
+            solo_feature.count_cell_gene_umi_index[icb + 1] = solo_feature.count_cell_gene_umi_index
+                [icb + 1]
+                .checked_add(solo_feature.count_mat_stride)
+                .ok_or_else(|| {
+                    "EXITING because of fatal ERROR: too many cell/gene entries for STARsolo (index exceeds 2^32)\n".to_string()
+                })?;
         }
 
         if !solo_feature.read_info.is_empty() {
@@ -601,9 +611,10 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                     if norm == 0.0 {
                         continue;
                     }
+                    let norm1 = 1.0 / norm; // C++ multiplies by the inverse (S-14)
                     for gg in ug.iter() {
                         g_erescue[ind_dedup][*gg as usize] +=
-                            (g_euniform[*gg as usize] + g_eu[*gg as usize]) / norm;
+                            (g_euniform[*gg as usize] + g_eu[*gg as usize]) * norm1;
                     }
                 }
             }
@@ -633,8 +644,9 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                             }
                         }
                     } else {
+                        let norm1 = 1.0 / norm;
                         for gg in ug.iter() {
-                            g_eprop_unique[ind_dedup][*gg as usize] += g_eu[*gg as usize] / norm;
+                            g_eprop_unique[ind_dedup][*gg as usize] += g_eu[*gg as usize] * norm1;
                         }
                     }
                 }
@@ -672,10 +684,12 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                     for ug in umi_genes.iter() {
                         let norm: f64 = ug.iter().map(|gg| g_em_old[*gg as usize]).sum();
                         if norm == 0.0 {
+                            // C++ divides by zero here (NaN); skip instead (S-21 of audit 5)
                             continue;
                         }
+                        let norm1 = 1.0 / norm;
                         for gg in ug.iter() {
-                            g_em_new[*gg as usize] += g_em_old[*gg as usize] / norm;
+                            g_em_new[*gg as usize] += g_em_old[*gg as usize] * norm1;
                         }
                     }
                     let mut max_abs_change = 0.0_f64;
@@ -735,8 +749,14 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
                         [ind1 + p_solo.multi_map.count_ind_i[MULTI_EM] as usize] =
                         g_eem[ind_dedup][*idx as usize];
                 }
-                solo_feature.count_mat_mult_i[icb + 1] += solo_feature.count_mat_mult_s;
             }
+            // C++ advances by s inside the dedup loop, so with several --soloUMIdedup types the
+            // gene blocks are misaligned (S-17); one s-sized block per gene holds all values.
+            solo_feature.count_mat_mult_i[icb + 1] = solo_feature.count_mat_mult_i[icb + 1]
+                .checked_add(solo_feature.count_mat_mult_s)
+                .ok_or_else(|| {
+                    "EXITING because of fatal ERROR: too many multimapping cell/gene entries for STARsolo (index exceeds 2^32)\n".to_string()
+                })?;
         }
     }
 

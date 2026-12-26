@@ -16,7 +16,6 @@ pub fn solofeature_collapseumi_graph_l16_solofeature_umiarraycorrect_graph(
 ) -> u32 {
     let stride = umi_array_stride as usize;
     let n_total = n_u0 as usize * stride;
-    let n_records = n_u0 as usize;
     let mut n_u1 = n_u0;
     let mut n_u2 = n_u0;
     let mut graph_n = 0_u32;
@@ -27,17 +26,7 @@ pub fn solofeature_collapseumi_graph_l16_solofeature_umiarraycorrect_graph(
         umi_arr[iu + 2] = u32::MAX;
     }
 
-    for i in 0..n_records {
-        for j in (i + 1)..n_records {
-            let a = i * stride;
-            let b = j * stride;
-            if umi_arr[a] > umi_arr[b] {
-                for k in 0..stride {
-                    umi_arr.swap(a + k, b + k);
-                }
-            }
-        }
-    }
+    solo_sort_records_by_first_word(&mut umi_arr[..n_total], stride);
 
     solofeature_collapseumi_graph_l80_collapseumiwith1mmlowhalf(
         umi_arr,
@@ -54,17 +43,7 @@ pub fn solofeature_collapseumi_graph_l16_solofeature_umiarraycorrect_graph(
         parameterssolo_l496_parameterssolo_umiswaphalves(p_solo, &mut umi_arr[iu]);
     }
 
-    for i in 0..n_records {
-        for j in (i + 1)..n_records {
-            let a = i * stride;
-            let b = j * stride;
-            if umi_arr[a] > umi_arr[b] {
-                for k in 0..stride {
-                    umi_arr.swap(a + k, b + k);
-                }
-            }
-        }
-    }
+    solo_sort_records_by_first_word(&mut umi_arr[..n_total], stride);
 
     solofeature_collapseumi_graph_l80_collapseumiwith1mmlowhalf(
         umi_arr,
@@ -229,4 +208,17 @@ pub fn solofeature_collapseumi_graph_l142_graphnumberofconnectedcomponents(
         }
     }
     n_conn_comp
+}
+
+/// C++ `qsort(umiArr, n, stride*4, funCompareNumbers<uint32>)`: order records by their first
+/// word (S-15: replaces an O(n^2) exchange sort). The UMIs are distinct, so the result does not
+/// depend on sort stability.
+pub fn solo_sort_records_by_first_word(arr: &mut [u32], stride: usize) {
+    if stride == 0 || arr.len() < 2 * stride {
+        return;
+    }
+    let mut records: Vec<&[u32]> = arr.chunks_exact(stride).collect();
+    records.sort_by_key(|r| r[0]);
+    let sorted: Vec<u32> = records.concat();
+    arr[..sorted.len()].copy_from_slice(&sorted);
 }

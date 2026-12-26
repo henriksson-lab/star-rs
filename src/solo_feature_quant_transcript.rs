@@ -109,7 +109,8 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         tr_dist_fun_cum[ii] += tr_dist_fun_cum[ii - 1];
     }
     for ii in 0..trans.n_tr as usize {
-        if trans.tr_len[ii] as usize <= tr_dist_fun_cum.len() && trans.tr_len[ii] > 0 {
+        // C++: trLen < size (S-13); trLen > 0 avoids the upstream trLen-1 underflow
+        if (trans.tr_len[ii] as usize) < tr_dist_fun_cum.len() && trans.tr_len[ii] > 0 {
             tr_dist_fun_tr_factor[ii] = -tr_dist_fun_cum[trans.tr_len[ii] as usize - 1].ln();
         }
     }

@@ -604,3 +604,117 @@ fn smartseq_counts_and_cell_read_stats_do_not_panic() {
         assert_eq!(read(&out.join("Solo.out/Gene/raw/umiDedup-NoDedup.mtx")), expected, "{label}");
     }
 }
+
+/// Genome with G3's exon duplicated on chr2 as G4: G3 reads become multigene multimappers.
+fn multimapper_genome() -> &'static str {
+    static GENOME: OnceLock<String> = OnceLock::new();
+    GENOME.get_or_init(|| {
+        let fx = fixture();
+        let dir = fx.dir.join("gen_mm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = genome_sequence();
+        // xorshift flank so the duplicate is embedded in unrelated sequence
+        let mut state = 0x1234_5678_9ABC_DEF1_u64;
+        let mut flank = || -> String {
+            (0..200)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    b"ACGT"[(state >> 62) as usize] as char
+                })
+                .collect()
+        };
+        let chr2 = format!(
+            "{}{}{}",
+            flank(),
+            std::str::from_utf8(&g[2000..2500]).unwrap(),
+            flank()
+        );
+        std::fs::write(
+            fx.dir.join("g_mm.fa"),
+            format!(">chr1\n{}\n>chr2\n{chr2}\n", std::str::from_utf8(&g).unwrap()),
+        )
+        .unwrap();
+        let mut gtf = read(&fx.dir.join("g.gtf"));
+        gtf.push_str("chr2\tt\texon\t201\t700\t.\t+\t.\tgene_id \"G4\"; transcript_id \"TG4\"; gene_name \"NG4\";\n");
+        std::fs::write(fx.dir.join("g_mm.gtf"), gtf).unwrap();
+        let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+        let r = run_cli(&args(&[
+            "--runMode",
+            "genomeGenerate",
+            "--genomeDir",
+            &d("gen_mm"),
+            "--genomeFastaFiles",
+            &d("g_mm.fa"),
+            "--sjdbGTFfile",
+            &d("g_mm.gtf"),
+            "--sjdbOverhang",
+            "49",
+            "--genomeSAindexNbases",
+            "5",
+            "--outFileNamePrefix",
+            &d("gen_mm_"),
+        ]))
+        .unwrap();
+        assert_eq!(r.exit_code, 0);
+        d("gen_mm")
+    })
+}
+
+#[test]
+fn multimapper_matrices_with_two_dedup_types() {
+    // S-17: with several --soloUMIdedup types the multimapper blocks were misaligned
+    // S-11: fractional UMIs per cell
+    let genome = multimapper_genome();
+    let fx = fixture();
+    let out = fx.dir.join("multi");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+    let prefix = format!("{}/", out.to_str().unwrap());
+    let r = run_cli(&args(&[
+        "--genomeDir",
+        genome,
+        "--readFilesIn",
+        &d("R2.fq"),
+        &d("R1.fq"),
+        "--soloType",
+        "CB_UMI_Simple",
+        "--soloCBwhitelist",
+        &d("wl.txt"),
+        "--soloUMIlen",
+        "12",
+        "--outSAMtype",
+        "None",
+        "--soloMultiMappers",
+        "Uniform",
+        "EM",
+        "--soloUMIdedup",
+        "1MM_All",
+        "Exact",
+        "--outFileNamePrefix",
+        &prefix,
+    ]))
+    .unwrap();
+    assert_eq!(r.exit_code, 0);
+    let raw = out.join("Solo.out/Gene/raw");
+    let real = "%%MatrixMarket matrix coordinate real general\n%\n";
+    for mult in ["Uniform", "EM"] {
+        assert_eq!(
+            read(&raw.join(format!("UniqueAndMult-{mult}_umiDedup-1MM_All.mtx"))),
+            format!("{real}4 3 6\n1 1 2\n2 1 2\n1 2 1\n3 2 0.5\n4 2 0.5\n2 3 2\n"),
+            "{mult}"
+        );
+        // Exact: U1 and U1-with-mismatch stay separate UMIs
+        assert_eq!(
+            read(&raw.join(format!("UniqueAndMult-{mult}_umiDedup-Exact.mtx"))),
+            format!("{real}4 3 6\n1 1 3\n2 1 2\n1 2 1\n3 2 0.5\n4 2 0.5\n2 3 2\n"),
+            "{mult}"
+        );
+    }
+    assert_eq!(
+        read(&raw.join("umiDedup-Exact.mtx")),
+        format!("{MTX_HEADER}4 3 4\n1 1 3\n2 1 2\n1 2 1\n2 3 2\n")
+    );
+}
