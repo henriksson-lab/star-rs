@@ -50,7 +50,10 @@ pub fn soloreadbarcode_getcbandumi_l9_soloreadbarcode_matchcbtowl(
         let pos_n_usize = pos_n as usize;
         let pos_n_shift = 2 * (cb_seq1.len() - 1 - pos_n_usize);
         let mut matched = false;
-        for jj in 0..4u64 {
+        // a4-9: CBs longer than 32 bases cannot be packed into u64 (C++ shift UB); no
+        // whitelist entry can match a base beyond bit 63.
+        let jj_max = if pos_n_shift >= 64 { 0 } else { 4u64 };
+        for jj in 0..jj_max {
             let cb_b11 = cb_b1 ^ (jj << pos_n_shift);
             let cb_i1 = if cb_wl.is_empty() {
                 -1
@@ -73,7 +76,7 @@ pub fn soloreadbarcode_getcbandumi_l9_soloreadbarcode_matchcbtowl(
             }
         }
     } else {
-        for ii in 0..cb_seq1.len() {
+        for ii in 0..cb_seq1.len().min(32) {
             for jj in 1..4u64 {
                 let cb_i1 = if cb_wl.is_empty() {
                     -1
@@ -603,4 +606,57 @@ fn soloreadbarcode_extract_simple_cb_umi(
     solo_read_barcode.umi_qual =
         solo_substr(&solo_read_barcode.b_qual, umi_s, umi_l, "UMI", read_name)?.to_string();
     Ok(())
+}
+
+/// a2-4: C++ prints `RA->soloRead->readBar->cbSeq/umiSeq` in Chimeric.out.junction, but
+/// getCBandUMI only runs later, in outputAlignments, so the columns hold the previous read's
+/// barcode (upstream bug). star-rs extracts the current read's barcode into a scratch
+/// SoloReadBarcode (statistics and quality histograms are discarded, so the counts done later in
+/// outputAlignments stay exactly as in C++) for the duration of chimeric detection.
+///
+/// Returns None when Chimeric.out.junction carries no CB/UMI columns.
+#[allow(clippy::too_many_arguments)]
+pub fn soloreadbarcode_current_for_chimeric_output(
+    real: Option<&crate::solo_read_barcode::SoloReadBarcode>,
+    p: &mut crate::parameters_chimeric::Parameters,
+    read_seq: &[String],
+    read_qual: &[String],
+    read_len: &[u64],
+    read_name_extra_in: &str,
+    read_files_index: u32,
+    read_name: &str,
+) -> Result<Option<crate::solo_read_barcode::SoloReadBarcode>, String> {
+    let Some(real) = real else {
+        return Ok(None);
+    };
+    if p.p_solo.solo_type == SOLO_TYPE_NONE
+        || p.p_ch.segment_min == 0
+        || !p.p_ch.out_junctions
+        || p.p_ch.multimap_nmax == 0
+    {
+        return Ok(None);
+    }
+    let mut scratch = crate::solo_read_barcode::SoloReadBarcode {
+        solo_type: real.solo_type,
+        cb_wl_yes: real.cb_wl_yes,
+        cb_wl_size: real.cb_wl_size,
+        umi_l: real.umi_l,
+        qual_hist: vec![0; real.qual_hist.len().max(256)],
+        stats: crate::solo_read_barcode_stats::SoloReadBarcodeStats {
+            names: Vec::new(),
+            v: vec![0; real.stats.v.len().max(SOLO_READ_BARCODE_N_STATS)],
+        },
+        ..Default::default()
+    };
+    soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
+        &mut scratch,
+        p,
+        read_seq,
+        read_qual,
+        read_len,
+        read_name_extra_in,
+        read_files_index,
+        read_name,
+    )?;
+    Ok(Some(scratch))
 }

@@ -76,11 +76,21 @@ where
         ""
     );
     solo_feature.output_prefix_filtered = format!("{}filtered/", solo_feature.output_prefix);
+    crate::solo_common::solo_mkdir(&solo_feature.output_prefix, p.run_dir_perm)?;
     result
         .created_directories
         .push(solo_feature.output_prefix.clone());
 
     if solo_feature.feature_type == SOLO_FEATURE_SJ && p.sj_all[0].is_empty() {
+        // C++ reads _STARtmp/SJ.start_gap.tsv, which only outputSJ writes; without it
+        // (--outSJtype None) ifstrOpen fails (a5-7).
+        let output_sj_ran = p.run_restart_type != 1 && p.out_sj;
+        if !output_sj_ran && sj_start_gap_rows.is_empty() {
+            return Err(format!(
+                "SoloFeature_processRecords.cpp:30:processRecords: exiting because of *INPUT FILE* error: could not open input file {}SJ.start_gap.tsv\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: re-run STAR\n",
+                p.out_file_tmp
+            ));
+        }
         p.sj_all[0].reserve(10_000_000);
         p.sj_all[1].reserve(10_000_000);
         for (start, gap) in sj_start_gap_rows {
@@ -211,10 +221,11 @@ where
         .read_feat_sum
         .as_ref()
         .ok_or_else(|| "SoloFeature::processRecords requires readFeatSum".to_string())?;
-    result.files.insert(
-        format!("{}Features.stats", solo_feature.output_prefix),
-        soloreadfeature_l56_soloreadfeature_statsout(read_feat_sum),
-    );
+    crate::solo_common::solo_write_file(
+        &format!("{}Features.stats", solo_feature.output_prefix),
+        soloreadfeature_l56_soloreadfeature_statsout(read_feat_sum).as_bytes(),
+        "SoloFeature_processRecords.cpp:64:processRecords",
+    )?;
 
     result.log_main.push_str(&format!(
         "{} ... Solo: writing raw matrix\n",
@@ -229,9 +240,8 @@ where
         trans,
         current_dir,
     )?;
+    result.log_main.push_str(&raw.log_main);
     result.created_directories.push(raw.created_directory);
-    result.files.extend(raw.files);
-    result.symlinks.extend(raw.symlinks);
 
     result.log_main.push_str(&format!(
         "{} ... Solo: cell filtering\n",
@@ -245,14 +255,13 @@ where
         trans,
         current_dir,
     )?;
+    result.log_main.push_str(&cell_filtering.log_main);
     if let Some(out) = &cell_filtering.output_results {
+        result.log_main.push_str(&out.log_main);
         result
             .created_directories
             .push(out.created_directory.clone());
-        result.files.extend(out.files.clone());
-        result.symlinks.extend(out.symlinks.clone());
     }
-    result.log_main.push_str(&cell_filtering.log_main);
     result.cell_filtering = Some(cell_filtering);
 
     let stats_output = solofeature_statsoutput_l6_solofeature_statsoutput(
@@ -262,8 +271,13 @@ where
         g_stats_all,
         ra_chunks,
     );
-    result.files.extend(stats_output.files.clone());
-    result.stats_output = Some(stats_output);
+    for (path, contents) in &stats_output.files {
+        crate::solo_common::solo_write_file(
+            path,
+            contents.as_bytes(),
+            crate::solo_common::solo_output_error_id(path),
+        )?;
+    }
 
     solofeature_l29_solofeature_clearlarge(solo_feature);
     result.log_main.push_str("RAM after completing solo:\n");

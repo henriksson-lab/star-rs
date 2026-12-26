@@ -212,7 +212,7 @@ pub fn gtf_transcriptgenesj_l23_gtf_transcriptgenesj(
         added,
         sjdb_loci.chr.len()
     ));
-    log_main.push_str(" ..... finished GTF processing\n\n");
+    log_main.push_str(&format!("{} ..... finished GTF processing\n\n", timefunctions_l4_timemonthdaytime()));
 
     out.n_junctions_added = added as u64;
     out

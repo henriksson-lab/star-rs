@@ -86,6 +86,30 @@ fn io_err(e: std::io::Error) -> String {
 const MATES_INCONSISTENT_ERR: &str = "EXITING because of FATAL ERROR: read files are not consistent, reached the end of the one before the other one\nSOLUTION: Check you your input files: they may be corrupted\n";
 
 /// First byte available in `reader`, or None at EOF.
+/// Consume lines that consist only of whitespace (a2-5). A line that starts
+/// with whitespace but has other content is an error.
+fn skip_blank_lines<R: std::io::BufRead + ?Sized>(reader: &mut R) -> Result<(), String> {
+    loop {
+        match peek_byte(reader)? {
+            Some(b'\n') => reader.consume(1),
+            Some(b' ' | b'\t' | b'\r') => {
+                let mut line = Vec::new();
+                reader.read_until(b'\n', &mut line).map_err(io_err)?;
+                if line.iter().any(|&b| !b.is_ascii_whitespace()) {
+                    return Err(crate::error_warning::fatal_error(
+                        crate::error_warning::EXIT_CODE_INPUT_FILES,
+                        format!(
+                            "EXITING because of FATAL ERROR in input reads: a line starts with a space:\n{}\nSOLUTION: verify and correct the input read files\n",
+                            String::from_utf8_lossy(&line).trim_end()
+                        ),
+                    ));
+                }
+            }
+            _ => return Ok(()),
+        }
+    }
+}
+
 fn peek_byte<R: std::io::BufRead + ?Sized>(reader: &mut R) -> Result<Option<u8>, String> {
     Ok(reader.fill_buf().map_err(io_err)?.first().copied())
 }
@@ -130,6 +154,8 @@ where
 
     let mut line = Vec::<u8>::new();
     let mut eof_logged = false;
+    // nextChar of a blank line at the very end of the input (a2-5)
+    let mut blank_at_eof: Option<u8> = None;
     let retain_chunk_inputs = real_context.is_none();
     while !chunk.no_reads_left {
         let mut stage2_stream_result = None;
@@ -141,6 +167,15 @@ where
 
             loop {
                 let next_char = match peek_byte(&mut *read_in[0])? {
+                    None if blank_at_eof.is_some() => {
+                        // STAR stops at the blank line and logs it each time
+                        result.log_main.push_str(&format!(
+                            "Thread #{} end of input stream, nextChar={}\n",
+                            chunk.i_thread,
+                            blank_at_eof.unwrap_or(b'\n') as i8
+                        ));
+                        break;
+                    }
                     None => {
                         // STAR: peek() at EOF returns -1 and logs once; afterwards
                         // the stream is !good() and the read loop is skipped.
@@ -425,11 +460,35 @@ where
                         chunk.chunk_in_size_bytes_total[imate] = chunk.chunk_in[imate].len() as u64;
                     }
                 } else if next_char == b' ' || next_char == b'\n' {
-                    result.log_main.push_str(&format!(
-                        "Thread #{} end of input stream, nextChar={}\n",
-                        chunk.i_thread, next_char as i8
-                    ));
-                    break;
+                    // STAR treats a blank line (or a line starting with a
+                    // space) as the end of all input and silently drops the
+                    // rest, including later files of a comma-separated list
+                    // (upstream bug). star-rs: blank lines at the end of a file
+                    // are skipped; reads after a blank line within a file are
+                    // a fatal error.
+                    skip_blank_lines(&mut *read_in[0])?;
+                    match peek_byte(&mut *read_in[0])? {
+                        None => {
+                            result.log_main.push_str(&format!(
+                                "Thread #{} end of input stream, nextChar={}\n",
+                                chunk.i_thread, next_char as i8
+                            ));
+                            blank_at_eof = Some(next_char);
+                            break;
+                        }
+                        Some(b'@' | b'>') => {
+                            return Err(crate::error_warning::fatal_error(
+                                crate::error_warning::EXIT_CODE_INPUT_FILES,
+                                format!(
+                                    "EXITING because of FATAL ERROR in input reads: blank line in the read file(s) before read # {}\nSOLUTION: remove blank lines from the read files\n",
+                                    p.i_read_all + 1
+                                ),
+                            ));
+                        }
+                        // next file marker ("FILE n") or a malformed line,
+                        // handled by the next iteration
+                        Some(_) => continue,
+                    }
                 } else {
                     line.clear();
                     read_in[0].read_until(b'\n', &mut line).map_err(io_err)?;
@@ -474,6 +533,10 @@ where
                             .log_main
                             .push_str(&format!("mate {}:   {}\n", imate + 1, file_name));
                         if imate > 0 && imate < n_real_streams {
+                            // blank lines at the end of the previous file (a2-5)
+                            if p.read_files_type_n != 10 {
+                                skip_blank_lines(&mut *read_in[imate])?;
+                            }
                             readalignchunk_processchunks_skipline(&mut *read_in[imate])
                                 .map_err(io_err)?;
                         }

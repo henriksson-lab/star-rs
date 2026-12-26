@@ -6,10 +6,22 @@ use crate::*;
 
 #[doc = "Original `genomeScanFastaFiles` at STAR/source/genomeScanFastaFiles.cpp:5. Args: P: Parameters, G: char, flagRun: bool, mapGen: Genome"]
 pub fn genomescanfastafiles_l5_genomescanfastafiles(
+    p: &crate::parameters_chimeric::Parameters,
+    g: &mut [u8],
+    flag_run: bool,
+    map_gen: &mut crate::genome::Genome,
+) -> Result<u64, String> {
+    genome_scan_fasta_files_logged(p, g, flag_run, map_gen, &mut String::new())
+}
+
+/// `genomeScanFastaFiles` with its Log.out lines (chromosome list and
+/// "Chromosome sequence lengths").
+pub fn genome_scan_fasta_files_logged(
     _p: &crate::parameters_chimeric::Parameters,
     g: &mut [u8],
     flag_run: bool,
     map_gen: &mut crate::genome::Genome,
+    log_main: &mut String,
 ) -> Result<u64, String> {
     let mut n: u64 = 0;
     if !flag_run && !map_gen.chr_length.is_empty() {
@@ -69,6 +81,13 @@ pub fn genomescanfastafiles_l5_genomescanfastafiles(
 
                 if !flag_run {
                     map_gen.chr_start.push(n);
+                    log_main.push_str(&format!(
+                        "{} : chr # {}  \"{}\" chrStart: {}\n",
+                        fasta_file,
+                        map_gen.chr_start.len() - 1,
+                        map_gen.chr_name.last().map(String::as_str).unwrap_or(""),
+                        n
+                    ));
                 }
             } else if flag_run {
                 let Some(dst) = g.get_mut(n as usize..) else {
@@ -104,10 +123,16 @@ pub fn genomescanfastafiles_l5_genomescanfastafiles(
     if !flag_run {
         map_gen.n_chr_real = map_gen.chr_start.len() as u32;
         map_gen.chr_start.push(n);
+        log_main.push_str("Chromosome sequence lengths: \n");
         for ii in 0..map_gen.n_chr_real as usize {
             map_gen
                 .chr_name_index
                 .insert(map_gen.chr_name[ii].clone(), ii as u64);
+            log_main.push_str(&format!(
+                "{}\t{}\n",
+                map_gen.chr_name.get(ii).map(String::as_str).unwrap_or(""),
+                map_gen.chr_length.get(ii).copied().unwrap_or(0)
+            ));
         }
     }
 

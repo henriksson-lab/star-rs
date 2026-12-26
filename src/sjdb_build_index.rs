@@ -8,6 +8,8 @@ use crate::*;
 pub fn sjdbbuildindex_l16_sjdbbuildindex(
     p: &crate::parameters_chimeric::Parameters,
     gsj: &mut Vec<u8>,
+    // Genome buffer that replaces `map_gen.g`; pass an empty Vec to insert
+    // in place.
     g: &mut Vec<u8>,
     map_gen: &mut crate::genome::Genome,
     map_gen1: &crate::genome::Genome,
@@ -144,7 +146,6 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
     });
     let n_ind = ind_array.len() as u32;
     result.n_ind = n_ind;
-    result.ind_array = ind_array.clone();
     result.log_main.push_str(&format!(
         "{}   Finished sorting SA indicesL nInd={}\n",
         timefunctions_l4_timemonthdaytime(),
@@ -369,11 +370,18 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
     map_gen.sa_insert.array_allocated = false;
     map_gen.n_sa_byte = map_gen.sa_packed.length_byte;
     map_gen.sj_gstart = map_gen.chr_start[map_gen.n_chr_real as usize];
+    drop(ind_array);
     let g_start = map_gen.chr_start[map_gen.n_chr_real as usize] as usize;
+    // A non-empty `g` replaces the genome (caller-supplied buffer); an empty
+    // `g` inserts the junction sequences into `map_gen.g` in place, like C++
+    // (no copy of the genome).
+    if !g.is_empty() {
+        map_gen.g = std::mem::take(g);
+    }
+    let g = &mut map_gen.g;
     if g.len() < g_start + n_gsj as usize {
         g.resize(g_start + n_gsj as usize, GENOME_SPACING_CHAR);
     }
     g[g_start..g_start + n_gsj as usize].copy_from_slice(&gsj[..n_gsj as usize]);
-    map_gen.g = std::mem::take(g);
     Ok(result)
 }

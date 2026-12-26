@@ -799,10 +799,22 @@ fn parameters_inputparameters_body(
                         "Gene" => SOLO_FEATURE_GENE as u32,
                         "VelocytoSimple" => SOLO_FEATURE_VELOCYTO_SIMPLE as u32,
                         "Velocyto" => SOLO_FEATURE_VELOCYTO as u32,
-                        other => {
-                            return Err(format!(
-                                "EXITING because of fatal PARAMETERS error: unrecognized option(s) in --soloFeatures {}\nSOLUTION: use allowed option: Gene",
-                                other
+                        _ => {
+                            // ParametersSolo.cpp:226-236 message (a4-7)
+                            let mut err = "EXITING because of fatal PARAMETERS error: unrecognized option(s) in --soloFeatures ".to_string();
+                            for fname in words(value) {
+                                err.push_str(&fname);
+                                err.push(' ');
+                            }
+                            err.push_str("\nSOLUTION: use allowed option: ");
+                            err.push_str(crate::solo_common::SOLO_FEATURE_TYPE_NAMES[0]);
+                            for fname in crate::solo_common::SOLO_FEATURE_TYPE_NAMES {
+                                err.push_str("   OR   ");
+                                err.push_str(fname);
+                            }
+                            return Err(crate::error_warning::fatal_error(
+                                crate::error_warning::EXIT_CODE_PARAMETER,
+                                err,
                             ));
                         }
                     });
@@ -928,6 +940,9 @@ fn parameters_inputparameters_body(
             ));
         }
     }
+    // C++ runs --runMode inputAlignmentsFromBAM here and exits
+    // (Parameters.cpp:582-606): nothing after this point is logged
+    let input_from_bam_log_len = state.log_main.len();
 
     p.out_sam_bool = false;
     p.out_bam_unsorted = false;
@@ -1003,17 +1018,6 @@ fn parameters_inputparameters_body(
         }
         p.shared_map_state.reset(); // bins not determined yet for this run
         p.out_bam_sort_tmp_dir = format!("{}/BAMsort/", p.out_file_tmp);
-        if p.limit_bam_sort_ram == 0 && p.p_ge.g_load != "NoSharedMemory" {
-            return Err(format!(
-                "EXITING because of fatal PARAMETERS error: limitBAMsortRAM=0 (default) cannot be used with --genomeLoad={}, or any other shared memory options\nSOLUTION: please use default --genomeLoad NoSharedMemory, \n        OR specify --limitBAMsortRAM the amount of RAM (bytes) that can be allocated for BAM sorting in addition to shared memory allocated for the genome.\n        --limitBAMsortRAM typically has to be > 10000000000 (i.e 10GB).\n",
-                p.p_ge.g_load
-            ));
-        }
-        if p.limit_bam_sort_ram == 0 {
-            state.log_main.push_str(
-                "WARNING: --limitBAMsortRAM=0, will use genome size as RAM limit for BAM sorting\n",
-            );
-        }
     }
     let run_mode_align = p
         .run_mode_in
@@ -1060,6 +1064,10 @@ fn parameters_inputparameters_body(
                 ),
             ));
         }
+    }
+    // Parameters.cpp:710-715
+    if out_filter_type == "BySJout" && p.out_sam_order == "PairedKeepInputOrder" {
+        return Err("EXITING: fatal input ERROR: --outFilterType=BySJout is not presently compatible with --outSAMorder=PairedKeepInputOrder\nSOLUTION: re-run STAR without setting one of those parameters.\n".to_string());
     }
     if !p.out_sam_bool && p.out_sam_order == "PairedKeepInputOrder" {
         return Err("EXITING: fatal input ERROR: --outSAMorder=PairedKeepInputOrder is presently only compatible with SAM output, i.e. default --outSMAtype SAM\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or with --outSAMorder=PairedKeepInputOrder --outSMAtype SAM .\n".to_string());
@@ -1236,11 +1244,17 @@ fn parameters_inputparameters_body(
     p.read_in_open = vec![true; p.read_files_in.len()];
     p.read_files_command_pid = vec![0; p.read_files_in.len()];
 
+    // C++ Parameters.cpp:960-963: pSolo.initialize before pClip.initialize, so clipping
+    // sees readNmates = readNends-1 when the barcode read is a separate file.
+    let solo_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let solo_log = parameterssolo_l10_parameterssolo_initialize(p, whitelist_contents, solo_time)?;
+    state.log_main.push_str(&solo_log);
+
     let parameters_for_clip = p.clone();
     parametersclip_initialize_l6_parametersclip_initialize(&mut p.p_clip, &parameters_for_clip)?;
-
-    let solo_log = parameterssolo_l10_parameterssolo_initialize(p, whitelist_contents, 0)?;
-    state.log_main.push_str(&solo_log);
 
     p.align_ends_type.ext = [[false; 2]; 2];
     match p.align_ends_type.in_.as_str() {
@@ -1261,9 +1275,11 @@ fn parameters_inputparameters_body(
     }
 
     p.genome_num_to_nt = b"ACGTN".to_vec();
-    p.sjdb_insert_yes = p.p_ge.sjdb_file_chr_start_end.first().map(|s| s.as_str()) != Some("-")
-        || p.p_ge.sjdb_gtf_file != "-"
-        || p.two_pass_yes;
+    // Parameters.cpp:1000-1009: pass1 = annotations at the mapping step,
+    // pass2 = 2-pass; yes = either
+    p.sjdb_insert_pass1 = p.p_ge.sjdb_file_chr_start_end.first().map(|s| s.as_str()) != Some("-")
+        || p.p_ge.sjdb_gtf_file != "-";
+    p.sjdb_insert_yes = p.sjdb_insert_pass1 || p.two_pass_yes;
     if p.p_ge.g_load != "NoSharedMemory" && p.sjdb_insert_yes {
         return Err(crate::error_warning::fatal_error(
             crate::error_warning::EXIT_CODE_PARAMETER,
@@ -1278,6 +1294,19 @@ fn parameters_inputparameters_body(
     }
     if p.sjdb_insert_yes {
         p.sjdb_insert_out_dir = format!("{}_STARgenome/", p.out_file_name_prefix);
+    }
+
+    // Parameters.cpp:1036-1045 (after the sjdb insertion setup, like C++)
+    if p.out_bam_coord && p.limit_bam_sort_ram == 0 {
+        if p.p_ge.g_load != "NoSharedMemory" {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: limitBAMsortRAM=0 (default) cannot be used with --genomeLoad={}, or any other shared memory options\nSOLUTION: please use default --genomeLoad NoSharedMemory, \n        OR specify --limitBAMsortRAM the amount of RAM (bytes) that can be allocated for BAM sorting in addition to shared memory allocated for the genome.\n        --limitBAMsortRAM typically has to be > 10000000000 (i.e 10GB).\n",
+                p.p_ge.g_load
+            ));
+        }
+        state.log_main.push_str(
+            "WARNING: --limitBAMsortRAM=0, will use genome size as RAM limit for BAM sorting\n",
+        );
     }
 
     p.read_name_separator_char.clear();
@@ -1401,9 +1430,6 @@ fn parameters_inputparameters_body(
         if !p.out_sj {
             return Err("EXITING because of FATAL input ERROR: --outFilterType BySJout requires --outSJtype Standard\nSOLUTION: --outFilterType Normal    OR   --outFilterType BySJout --outSJtype Standard\n".to_string());
         }
-        if p.out_sam_order == "PairedKeepInputOrder" {
-            return Err("EXITING: fatal input ERROR: --outFilterType=BySJout is not presently compatible with --outSAMorder=PairedKeepInputOrder\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or without --outFilterType=BySJout\n".to_string());
-        }
         p.out_filter_by_sjout_stage = 1;
     } else if !out_filter_type.is_empty() {
         return Err(format!(
@@ -1415,6 +1441,9 @@ fn parameters_inputparameters_body(
     state
         .log_main
         .push_str("Finished loading and checking parameters\n");
+    if p.run_mode_in.first().map(String::as_str) == Some("inputAlignmentsFromBAM") {
+        state.log_main.truncate(input_from_bam_log_len);
+    }
 
     p.p_ge.sjdb_overhang_input_level = state
         .par_array

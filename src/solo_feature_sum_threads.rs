@@ -82,7 +82,12 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
         let feature_pos = if read_index_yes { 3 } else { 1 };
         let feature_tokens = if solo_feature.feature_type == SOLO_FEATURE_SJ { 2 } else { 1 };
         for (read_feat_i, read_feat) in read_feat_all.iter().enumerate() {
-            for (line_i, line1) in read_feat.stream_reads.lines().enumerate() {
+            let mut reader = read_feat.stream_reads.reader()?;
+            let mut line1 = String::new();
+            let mut line_i = 0usize;
+            while reader.next_line(&mut line1)? {
+                line_i += 1;
+                let line_i = line_i - 1;
                 let tokens: Vec<&str> = line1.split_whitespace().collect();
                 let cb_pos = if tokens.get(feature_pos) == Some(&"-1") {
                     feature_pos + 2

@@ -921,6 +921,7 @@ where
     result
         .log_main
         .push_str(&std::mem::take(&mut p.bam_sorting_log));
+    result.log_main.push_str(&std::mem::take(&mut chunk.ra.log_main));
     if p.out_reads_unmapped == "Fastx" {
         for (imate, unmapped) in chunk_out_unmapped_reads_stream.iter_mut().enumerate() {
             if !unmapped.is_empty() && sinks.write_unmapped(imate, unmapped.as_bytes())? {
@@ -936,6 +937,13 @@ where
     }
 
     stats_l21_stats_addstats(stats_all, &chunk.ra.stats_ra);
-    result.progress_report = stats_l73_stats_progressreport(stats_all, time_current);
+    // C++ Stats::progressReport uses time(NULL); `time_current` is the
+    // mapping start time passed down by the callers
+    let time_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(0)
+        .max(time_current);
+    result.progress_report = stats_l73_stats_progressreport(stats_all, time_now);
     Ok(result)
 }

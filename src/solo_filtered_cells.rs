@@ -28,8 +28,11 @@ pub struct SoloFilteredCells {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoloOutputResults {
     pub created_directory: String,
+    /// Log.out lines (createDirectory)
+    pub log_main: String,
+    /// Always empty: the files are written directly to disk (as C++ does). Kept so callers that
+    /// still iterate it (cli.rs) compile.
     pub files: std::collections::BTreeMap<String, String>,
-    pub symlinks: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,10 +58,7 @@ pub struct SoloEmptyDropsCrResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoloFeatureProcessRecordsResult {
     pub created_directories: Vec<String>,
-    pub files: std::collections::BTreeMap<String, String>,
-    pub symlinks: Vec<(String, String)>,
     pub log_main: String,
-    pub stats_output: Option<SoloStatsOutput>,
     pub cell_filtering: Option<SoloCellFilteringResult>,
     pub returned_after_quant_transcript: bool,
     pub count_cb_gene_umi_called: bool,
@@ -67,6 +67,9 @@ pub struct SoloFeatureProcessRecordsResult {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoloProcessAndOutputResult {
+    /// `files`, `symlinks` and `created_directories` are always empty: STARsolo outputs are
+    /// written directly to disk during processing (as C++ does). Kept so callers that still
+    /// iterate them (cli.rs) compile.
     pub files: std::collections::BTreeMap<String, String>,
     pub symlinks: Vec<(String, String)>,
     pub created_directories: Vec<String>,

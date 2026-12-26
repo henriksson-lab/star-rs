@@ -280,6 +280,30 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         readalign_maponeread_l6_readalign_maponeread(read_align, map_gen, p)?;
     }
 
+    // a2-4: Chimeric.out.junction CB/UMI columns use the current read's barcode (C++ prints the
+    // previous read's); the real barcode object is swapped back before outputAlignments.
+    let chim_read_bar = {
+        let read_len: Vec<u64> = read_align
+            .read_length_original
+            .iter()
+            .map(|len| *len as u64)
+            .collect();
+        soloreadbarcode_current_for_chimeric_output(
+            read_align.solo_read.read_bar.as_ref(),
+            p,
+            &read0,
+            &qual0,
+            &read_len,
+            read_align.read_name_extra.first().map(String::as_str).unwrap_or(""),
+            read_align.read_files_index,
+            &read_align.read_name,
+        )?
+    };
+    let real_read_bar = match chim_read_bar {
+        Some(scratch) => Some(std::mem::replace(&mut read_align.solo_read.read_bar, Some(scratch))),
+        None => None,
+    };
+
     // C++ peOverlapMergeMap accesses ReadAlign::trInit via `this->trInit`; the
     // port has to pass it separately to avoid double-borrowing read_align.
     // Move it out temporarily (and put it back) instead of deep-cloning per read.
@@ -352,6 +376,10 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
                 map_gen,
                 chim_detector_result,
             )?);
+    }
+
+    if let Some(real) = real_read_bar {
+        read_align.solo_read.read_bar = real;
     }
 
     if p.p_ch.out_bam && read_align.chim_record {

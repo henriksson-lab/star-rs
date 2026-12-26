@@ -9,6 +9,7 @@ pub fn solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
     solo_feature: &mut crate::solo_feature::SoloFeature,
     p_solo: &crate::parameters_solo::ParametersSolo,
     run_thread_n: i32,
+    out_file_tmp: &str,
 ) -> Result<String, String> {
     let read_feat_sum = solo_feature
         .read_feat_sum
@@ -48,9 +49,21 @@ pub fn solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
         solo_feature.redistr_files_nreads.push(nreads);
     }
 
-    solo_feature
-        .redistr_files_streams
-        .resize(solo_feature.redistr_files_nreads.len(), String::new());
+    // C++: fstrOpen(P.outFileTmp + "solo"+Names[featureType]+"_redistr_"+ii)
+    let feature_name = usize::try_from(solo_feature.feature_type)
+        .ok()
+        .and_then(|ft| crate::solo_common::SOLO_FEATURE_TYPE_NAMES.get(ft))
+        .copied()
+        .unwrap_or("");
+    solo_feature.redistr_files_streams = (0..solo_feature.redistr_files_nreads.len())
+        .map(|ii| {
+            crate::solo_common::SoloRecordStream::new(if out_file_tmp.is_empty() {
+                None
+            } else {
+                Some(format!("{out_file_tmp}solo{feature_name}_redistr_{ii}"))
+            })
+        })
+        .collect();
 
     // Record layout: umi [iRead flag] feature(SJ: start gap) cbMatch cb. C++ always assumes
     // there is no read index (S-19: wrong field with --soloCellReadStats Standard).
@@ -63,7 +76,10 @@ pub fn solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
     let cb_pos = feature_pos + feature_tokens + 1;
 
     for ii in 0..(run_thread_n.max(0) as usize).min(solo_feature.read_feat_all.len()) {
-        for line1 in solo_feature.read_feat_all[ii].stream_reads.lines() {
+        let mut reader = solo_feature.read_feat_all[ii].stream_reads.reader()?;
+        let mut line1 = String::new();
+        while reader.next_line(&mut line1)? {
+            let line1 = line1.as_str();
             if line1.is_empty() {
                 break;
             }
@@ -87,6 +103,9 @@ pub fn solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
             solo_feature.redistr_files_streams[file_index].push_str(line1);
             solo_feature.redistr_files_streams[file_index].push('\n');
         }
+    }
+    for stream in solo_feature.redistr_files_streams.iter_mut() {
+        stream.finish()?;
     }
 
     Ok(log_main)

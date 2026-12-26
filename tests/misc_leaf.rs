@@ -4353,13 +4353,13 @@ fn solo_feature_load_raw_matrix_sorts_counts_and_loads_side_files() {
     let mut sf = SoloFeature::default();
     let matrix = "%%MatrixMarket matrix coordinate integer general\n%\n4 3 4\n3 2 1.2\n1 1 2.6\n2 2 4.5\n1 3 1.0\n";
 
-    solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
+    solofeature_loadrawmatrix_from_readers(
         &mut sf,
         &p,
         &mut p_solo,
-        matrix,
-        "CB1\nCB2\nCB3\n",
-        "geneA\tGene A\n",
+        matrix.as_bytes(),
+        "/raw/matrix/matrix.mtx",
+        || Ok("CB1\nCB2\nCB3\n".as_bytes()),
     )
     .unwrap();
 
@@ -4378,7 +4378,6 @@ fn solo_feature_load_raw_matrix_sorts_counts_and_loads_side_files() {
         vec![0, 3, 3, 1, 5, 5, 2, 1, 1, 0, 1, 1]
     );
     assert_eq!(p_solo.cb_wl_str, vec!["CB1", "CB2", "CB3"]);
-    assert_eq!(sf.copied_features_tsv, "geneA\tGene A\n");
 }
 
 #[test]
@@ -4389,15 +4388,8 @@ fn solo_feature_load_raw_matrix_reports_missing_parameters_and_empty_matrix() {
     };
     let mut p_solo = ParametersSolo::default();
     let mut sf = SoloFeature::default();
-    let err = solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
-        &mut sf,
-        &p,
-        &mut p_solo,
-        "",
-        "",
-        "",
-    )
-    .unwrap_err();
+    let err = solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(&mut sf, &p, &mut p_solo)
+        .unwrap_err();
     assert!(err.contains("--runMode soloCellFiltering"));
 
     let p = Parameters {
@@ -4417,13 +4409,13 @@ fn solo_feature_load_raw_matrix_reports_missing_parameters_and_empty_matrix() {
         ],
         ..Default::default()
     };
-    let err = solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
+    let err = solofeature_loadrawmatrix_from_readers(
         &mut sf,
         &p,
         &mut p_solo,
-        "4 3 0\n",
-        "",
-        "",
+        "4 3 0\n".as_bytes(),
+        "in/matrix.mtx",
+        || Ok("".as_bytes()),
     )
     .unwrap_err();
     assert!(err.contains("no counts detected"));
@@ -4474,30 +4466,37 @@ fn solo_feature_output_results_writes_gene_barcodes_and_filtered_matrix() {
         ..Default::default()
     };
 
+    let dir = solo_test_dir("output-results");
+    let out_dir = format!("{}/out/", dir.to_string_lossy());
+    let flt_dir = format!("{}/flt/", dir.to_string_lossy());
+    let read = |path: String| std::fs::read_to_string(path).unwrap();
     let unfiltered = solofeature_outputresults_l12_solofeature_outputresults(
-        &mut sf, false, "out/", &p, &p_solo, &trans, "/cwd",
+        &mut sf, false, &out_dir, &p, &p_solo, &trans, "/cwd",
     )
     .unwrap();
-    assert_eq!(unfiltered.created_directory, "out/");
+    assert_eq!(unfiltered.created_directory, out_dir);
+    assert!(unfiltered.log_main.contains("Solo output directory directory created: "));
     assert_eq!(
-        unfiltered.files["out/features.tsv"],
+        read(format!("{out_dir}features.tsv")),
         "g1\tGene1\tGene Expression\ng2\tg2\tGene Expression\n"
     );
-    assert_eq!(unfiltered.files["out/barcodes.tsv"], "CBA\nCBB\nCBC\n");
+    assert_eq!(read(format!("{out_dir}barcodes.tsv")), "CBA\nCBB\nCBC\n");
     assert_eq!(
-        unfiltered.files["out/matrix.mtx"],
+        read(format!("{out_dir}matrix.mtx")),
         "%%MatrixMarket matrix coordinate integer general\n%\n2 3 3\n1 1 5\n2 1 2\n2 3 7\n"
     );
 
     let filtered = solofeature_outputresults_l12_solofeature_outputresults(
-        &mut sf, true, "flt/", &p, &p_solo, &trans, "/cwd",
+        &mut sf, true, &flt_dir, &p, &p_solo, &trans, "/cwd",
     )
     .unwrap();
-    assert_eq!(filtered.files["flt/barcodes.tsv"], "CBC\n");
+    assert!(filtered.files.is_empty());
+    assert_eq!(read(format!("{flt_dir}barcodes.tsv")), "CBC\n");
     assert_eq!(
-        filtered.files["flt/matrix.mtx"],
+        read(format!("{flt_dir}matrix.mtx")),
         "%%MatrixMarket matrix coordinate integer general\n%\n2 1 1\n2 1 7\n"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4548,10 +4547,12 @@ fn solo_feature_output_results_merges_unique_and_multimapper_counts() {
         ..Default::default()
     };
 
-    let out = solofeature_outputresults_l12_solofeature_outputresults(
+    let dir = solo_test_dir("output-results-multi");
+    let multi_dir = format!("{}/multi/", dir.to_string_lossy());
+    solofeature_outputresults_l12_solofeature_outputresults(
         &mut sf,
         false,
-        "multi/",
+        &multi_dir,
         &Parameters::default(),
         &p_solo,
         &trans,
@@ -4560,11 +4561,12 @@ fn solo_feature_output_results_merges_unique_and_multimapper_counts() {
     .unwrap();
 
     assert_eq!(
-        out.files["multi/UniqueAndMult-Uniform.mtx"],
+        std::fs::read_to_string(format!("{multi_dir}UniqueAndMult-Uniform.mtx")).unwrap(),
         "%%MatrixMarket matrix coordinate real general\n%\n3 1 3\n1 1 6.5\n2 1 4\n3 1 1\n"
     );
     assert_eq!(sf.n_umi_per_cb_multi, vec![5.5]);
     assert_eq!(sf.n_gene_per_cb_multi, vec![1]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4612,9 +4614,11 @@ fn solo_feature_cell_filtering_top_cells_computes_stats_and_outputs_filtered_mat
         count_cell_gene_umi_index: vec![0, 4, 6],
         count_mat_stride: 2,
         count_cell_gene_umi: vec![0, 5, 1, 7, 2, 8, 1, 3],
-        output_prefix_filtered: "flt/".to_string(),
         ..Default::default()
     };
+    let dir = solo_test_dir("cellfilt");
+    let flt_dir = format!("{}/flt/", dir.to_string_lossy());
+    sf.output_prefix_filtered = flt_dir.clone();
 
     let result = solofeature_cellfiltering_l5_solofeature_cellfiltering(
         &mut sf, &p_solo, None, &p, &trans, "/cwd",
@@ -4639,12 +4643,16 @@ fn solo_feature_cell_filtering_top_cells_computes_stats_and_outputs_filtered_mat
     assert_eq!(sf.filtered_cells.n_gene_in_cells, 3);
     assert_eq!(sf.filtered_cells.mean_gene_per_cell, 1);
     assert_eq!(sf.filtered_cells.median_gene_per_cell, 2);
-    let out = result.output_results.unwrap();
-    assert_eq!(out.files["flt/barcodes.tsv"], "CB1\nCB2\n");
+    assert!(result.output_results.is_some());
     assert_eq!(
-        out.files["flt/matrix.mtx"],
+        std::fs::read_to_string(format!("{flt_dir}barcodes.tsv")).unwrap(),
+        "CB1\nCB2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{flt_dir}matrix.mtx")).unwrap(),
         "%%MatrixMarket matrix coordinate integer general\n%\n3 2 3\n1 1 5\n2 1 7\n3 2 8\n"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4696,9 +4704,11 @@ fn solo_feature_cell_filtering_knee_and_emptydrops_request_follow_simple_filter(
         count_cell_gene_umi_index: vec![0, 2, 4],
         count_mat_stride: 2,
         count_cell_gene_umi: vec![0, 10, 0, 4, 0, 1],
-        output_prefix_filtered: "flt/".to_string(),
         ..Default::default()
     };
+    let dir = solo_test_dir("cellfilt");
+    let flt_dir = format!("{}/flt/", dir.to_string_lossy());
+    sf.output_prefix_filtered = flt_dir.clone();
 
     let result = solofeature_cellfiltering_l5_solofeature_cellfiltering(
         &mut sf, &p_solo, None, &p, &trans, "/cwd",
@@ -4718,6 +4728,7 @@ fn solo_feature_cell_filtering_knee_and_emptydrops_request_follow_simple_filter(
             .contains("emptyDrops_CR filtering: total number of cells: nCB=3 is smaller")
     );
     assert_eq!(sf.filtered_cells.filt_vec_bool, vec![true, true, false]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -4913,7 +4924,7 @@ fn solo_feature_sum_threads_restart_recounts_stream_cb_column() {
         cb_wl_yes: true,
         cb_wl_size: 3,
         cb_read_count: vec![0, 0, 0],
-        stream_reads: "9 8 7 6 1\n4 3 2 1 2\n".to_string(),
+        stream_reads: crate_stream("9 8 7 6 1\n4 3 2 1 2\n".to_string()),
         ..Default::default()
     }];
     let mut read_bar_sum = SoloReadBarcode::default();
@@ -4960,7 +4971,7 @@ fn solo_feature_sum_threads_restart_reports_malformed_records_without_panic() {
         ..Default::default()
     };
     let read_feat_all = vec![SoloReadFeature {
-        stream_reads: "9 8 7 not_a_cb\n".to_string(),
+        stream_reads: "9 8 7 not_a_cb\n".into(),
         cb_wl_yes: true,
         cb_wl_size: 1,
         cb_read_count: vec![0],
@@ -5642,7 +5653,7 @@ fn output_read_cb_matches_gene_sj_transcript_and_read_info_formats() {
         ..Default::default()
     };
 
-    let mut out = String::new();
+    let mut out = star_rs::SoloRecordStream::default();
     assert_eq!(
         soloreadfeature_record_l206_outputreadcb(
             &mut out,
@@ -5765,7 +5776,7 @@ fn output_read_cb_smartseq_replaces_umi_with_extended_alignment_locus() {
         ..Default::default()
     };
     let expected_umi = transcript_l53_transcript_chrstartlengthextended(&align);
-    let mut out = String::new();
+    let mut out = star_rs::SoloRecordStream::default();
 
     soloreadfeature_record_l206_outputreadcb(
         &mut out,
@@ -6461,12 +6472,12 @@ fn solo_cell_filtering_constructor_loads_matrix_filters_and_reports_exit() {
         ge_name: vec![String::new(), String::new()],
         ..Default::default()
     };
+    let dir = solo_test_dir("cellfilt-ctor");
+    std::fs::create_dir_all(dir.join("raw")).unwrap();
+    let raw = dir.join("raw").to_string_lossy().into_owned();
+    let filtered = format!("{}/filtered", dir.to_string_lossy());
     let p = Parameters {
-        run_mode_in: vec![
-            "soloCellFiltering".to_string(),
-            "/raw".to_string(),
-            "/filtered".to_string(),
-        ],
+        run_mode_in: vec!["soloCellFiltering".to_string(), raw.clone(), filtered.clone()],
         p_solo: ParametersSolo {
             out_file_names: vec![
                 "unused0".to_string(),
@@ -6491,8 +6502,10 @@ fn solo_cell_filtering_constructor_loads_matrix_filters_and_reports_exit() {
     let matrix =
         "%%MatrixMarket matrix coordinate integer general\n%\n2 2 3\n1 1 5\n2 1 2\n2 2 1\n";
 
-    let result =
-        solo_l23_solo_solo(&p, &trans, matrix, "CB1\nCB2\n", "g1\tG1\ng2\tG2\n", "/cwd").unwrap();
+    std::fs::write(format!("{raw}/matrix.mtx"), matrix).unwrap();
+    std::fs::write(format!("{raw}/barcodes.tsv"), "CB1\nCB2\n").unwrap();
+    std::fs::write(format!("{raw}/features.tsv"), "g1\tG1\ng2\tG2\n").unwrap();
+    let result = solo_l23_solo_solo(&p, &trans, "/cwd").unwrap();
 
     assert!(result.exited);
     assert!(
@@ -6511,17 +6524,30 @@ fn solo_cell_filtering_constructor_loads_matrix_filters_and_reports_exit() {
         vec![true, false]
     );
     assert_eq!(result.solo.solo_feat[0].filtered_cells.n_cells, 1);
+    assert!(result.cell_filtering.as_ref().unwrap().output_results.is_some());
     assert_eq!(
-        result
-            .cell_filtering
-            .as_ref()
-            .unwrap()
-            .output_results
-            .as_ref()
-            .unwrap()
-            .files["/filteredmatrix.mtx"],
+        std::fs::read_to_string(format!("{filtered}matrix.mtx")).unwrap(),
         "%%MatrixMarket matrix coordinate integer general\n%\n2 1 2\n1 1 5\n2 1 2\n"
     );
+    // a5-2: features.tsv is copied like C++
+    assert_eq!(
+        std::fs::read_to_string(format!("{filtered}features.tsv")).unwrap(),
+        "g1\tG1\ng2\tG2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{filtered}barcodes.tsv")).unwrap(),
+        "CB1\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn solo_test_dir(tag: &str) -> std::path::PathBuf {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("star-rs-solo-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 #[test]
@@ -7191,8 +7217,11 @@ fn read_align_chimeric_detection_old_rejects_nonunique_and_near_linear_pairs() {
 
 #[test]
 fn solo_feature_process_records_orchestrates_standard_counting_and_outputs() {
+    let dir = solo_test_dir("process-records");
+    std::fs::create_dir_all(dir.join("Solo.out")).unwrap();
+    let prefix = format!("{}/", dir.to_string_lossy());
     let mut p = Parameters {
-        out_file_name_prefix: "/tmp/star-solo/".to_string(),
+        out_file_name_prefix: prefix.clone(),
         run_thread_n: 1,
         read_nmates: 1,
         read_quality_score_base: 33,
@@ -7310,32 +7339,34 @@ fn solo_feature_process_records_orchestrates_standard_counting_and_outputs() {
 
     assert!(result.count_cb_gene_umi_called);
     assert!(!result.quant_transcript_called);
-    assert_eq!(solo_feature.output_prefix, "/tmp/star-solo/Solo.out/Gene/");
-    assert!(
-        result
-            .created_directories
-            .contains(&"/tmp/star-solo/Solo.out/Gene/".to_string())
-    );
+    let gene_dir = format!("{prefix}Solo.out/Gene/");
+    assert_eq!(solo_feature.output_prefix, gene_dir);
+    assert!(result.created_directories.contains(&gene_dir));
     assert_eq!(
-        result.files["/tmp/star-solo/Solo.out/Gene//raw/matrix.mtx"],
+        std::fs::read_to_string(format!("{gene_dir}/raw/matrix.mtx")).unwrap(),
         "%%MatrixMarket matrix coordinate integer general\n%\n2 1 1\n1 1 5\n"
     );
-    assert!(result.files["/tmp/star-solo/Solo.out/Gene/Features.stats"].contains("stat8"));
     assert!(
-        result
-            .files
-            .contains_key("/tmp/star-solo/Solo.out/Gene/Summary.csv")
+        std::fs::read_to_string(format!("{gene_dir}Features.stats"))
+            .unwrap()
+            .contains("stat8")
     );
+    assert!(std::path::Path::new(&format!("{gene_dir}Summary.csv")).exists());
+    assert!(result.log_main.contains("Solo output directory directory created: "));
     assert!(result.log_main.contains("Starting Solo post-map for Gene"));
     assert!(result.log_main.contains("counted"));
     assert!(result.log_main.ends_with("RAM"));
     assert!(solo_feature.count_cell_gene_umi.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript() {
+    let dir = solo_test_dir("process-records-sj");
+    std::fs::create_dir_all(dir.join("Solo.out")).unwrap();
+    let prefix = format!("{}/", dir.to_string_lossy());
     let mut p = Parameters {
-        out_file_name_prefix: "out/".to_string(),
+        out_file_name_prefix: prefix.clone(),
         ..Default::default()
     };
     let mut p_solo = ParametersSolo {
@@ -7399,11 +7430,7 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
     assert!(result.quant_transcript_called);
     assert!(!result.count_cb_gene_umi_called);
     assert_eq!(solo_feature.n_reads_mapped, 42);
-    assert!(
-        !result
-            .files
-            .contains_key("out/Solo.out/Transcript3p/Features.stats")
-    );
+    assert!(!std::path::Path::new(&format!("{prefix}Solo.out/Transcript3p/Features.stats")).exists());
 
     solo_feature.feature_type = SOLO_FEATURE_SJ;
     solo_feature.read_bar_sum = Some(SoloReadBarcode {
@@ -7473,12 +7500,16 @@ fn solo_feature_process_records_loads_sj_rows_and_returns_after_quant_transcript
             .log_main
             .contains("Read splice junctions for Solo SJ feature: 1")
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn solo_process_and_output_collects_barcodes_and_dispatches_features() {
+    let dir = solo_test_dir("process-and-output");
+    std::fs::create_dir_all(dir.join("Solo.out")).unwrap();
+    let prefix = format!("{}/", dir.to_string_lossy());
     let mut p = Parameters {
-        out_file_name_prefix: "/tmp/star-solo/".to_string(),
+        out_file_name_prefix: prefix.clone(),
         run_thread_n: 1,
         read_nmates: 1,
         read_quality_score_base: 33,
@@ -7639,7 +7670,14 @@ fn solo_process_and_output_collects_barcodes_and_dispatches_features() {
     let read_bar = solo.read_bar_sum.as_ref().unwrap();
     assert_eq!(read_bar.cb_read_count_exact, vec![8]);
     assert!(ra_chunks[0].ra.solo_read.read_bar.is_none());
-    assert!(result.files["/tmp/star-solo/Solo.out/Barcodes.stats"].contains("bc0"));
+    assert!(
+        std::fs::read_to_string(format!("{prefix}Solo.out/Barcodes.stats"))
+            .unwrap()
+            .contains("bc0")
+    );
+    // the feature's outputs are written during processing
+    assert!(std::path::Path::new(&format!("{prefix}Solo.out/Gene/raw/matrix.mtx")).exists()
+        || std::path::Path::new(&format!("{prefix}Solo.out/Gene//raw/matrix.mtx")).exists());
     assert_eq!(result.feature_results.len(), 1);
     assert!(result.feature_results[0].count_cb_gene_umi_called);
     assert!(
@@ -7653,12 +7691,16 @@ fn solo_process_and_output_collects_barcodes_and_dispatches_features() {
             .contains("t-finish ..... finished Solo counting")
     );
     assert!(result.log_main.contains("feature-count"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn solo_process_and_output_returns_after_barcode_stats_for_cb_sam_tag_out() {
+    let dir = solo_test_dir("samtagout-stats");
+    std::fs::create_dir_all(dir.join("Solo.out")).unwrap();
+    let prefix = format!("{}/", dir.to_string_lossy());
     let mut p = Parameters {
-        out_file_name_prefix: "out/".to_string(),
+        out_file_name_prefix: prefix.clone(),
         run_thread_n: 1,
         ..Default::default()
     };
@@ -7704,9 +7746,10 @@ fn solo_process_and_output_returns_after_barcode_stats_for_cb_sam_tag_out() {
     assert!(result.returned_after_barcode_output);
     assert!(result.feature_results.is_empty());
     assert_eq!(
-        result.files["out/Solo.out/Barcodes.stats"],
+        std::fs::read_to_string(format!("{prefix}Solo.out/Barcodes.stats")).unwrap(),
         format!("{:>50}{:>15}\n", "ok", 7)
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -7726,7 +7769,7 @@ fn solo_feature_quant_transcript_builds_cluster_expression_matrix() {
             ..Default::default()
         }),
         read_feat_all: vec![SoloReadFeature {
-            stream_reads: ["0 7 2 0 10 1 10", "0 7 2 0 10 1 2000", "1 9 1 1 10"].join("\n"),
+            stream_reads: crate_stream(["0 7 2 0 10 1 10", "0 7 2 0 10 1 2000", "1 9 1 1 10"].join("\n")),
             ..Default::default()
         }],
         ..Default::default()
@@ -7761,7 +7804,8 @@ fn solo_feature_quant_transcript_builds_cluster_expression_matrix() {
         "t-input",
         "t-cluster",
         "t-done",
-    );
+    )
+    .unwrap();
 
     assert!(!result.returned_no_cluster_file);
     assert!(
@@ -7808,7 +7852,8 @@ fn solo_feature_quant_transcript_returns_without_cluster_file() {
         "input",
         "cluster",
         "done",
-    );
+    )
+    .unwrap();
     assert!(result.returned_no_cluster_file);
     assert!(result.files.is_empty());
 }
@@ -12102,14 +12147,14 @@ fn solo_read_feature_input_records_counts_exact_rescued_and_rejected_records() {
         feature_type: SOLO_FEATURE_GENE,
         read_info_yes: true,
         read_index_yes: true,
-        stream_reads: [
+        stream_reads: crate_stream([
             format!("101 0 {} 7 0 0", 1_u32 << SOLO_READ_FLAG_FEATURE_U),
             format!("102 1 {} 8 1 1", 1_u32 << SOLO_READ_FLAG_FEATURE_M),
             format!("103 2 {} 9 2 0 I 2 !", 1_u32 << SOLO_READ_FLAG_FEATURE_U),
             format!("104 3 {} 10 2 0 ! 2 !", 1_u32 << SOLO_READ_FLAG_FEATURE_U),
             "105 4 0 4294967295 0 0".to_string(),
         ]
-        .join("\n"),
+        .join("\n")),
         stats: star_rs::SoloReadFeatureStats {
             v: vec![0; SOLO_READ_FEATURE_N_STATS],
             ..Default::default()
@@ -12186,7 +12231,7 @@ fn solo_read_feature_input_records_reports_malformed_cb_without_panic() {
         feature_type: SOLO_FEATURE_GENE,
         read_info_yes: true,
         read_index_yes: true,
-        stream_reads: "101 0 0 7 0 not_a_cb".to_string(),
+        stream_reads: crate_stream("101 0 0 7 0 not_a_cb".to_string()),
         stats: star_rs::SoloReadFeatureStats {
             v: vec![0; SOLO_READ_FEATURE_N_STATS],
             ..Default::default()
@@ -12273,14 +12318,14 @@ fn solo_feature_count_cbgene_umi_reads_records_and_collapses_exact_umis() {
         feature_type: SOLO_FEATURE_GENE,
         read_info_yes: true,
         read_index_yes: true,
-        stream_reads: [
+        stream_reads: crate_stream([
             format!("101 0 {} 7 0 0", read_flag_unique),
             format!("101 1 {} 7 0 0", read_flag_unique),
             format!("102 2 {} 8 0 0", read_flag_unique),
             format!("201 3 {} 9 0 1", read_flag_unique),
             format!("202 4 {} 9 0 1", read_flag_unique),
         ]
-        .join("\n"),
+        .join("\n")),
         stats: star_rs::SoloReadFeatureStats {
             v: vec![0; SOLO_READ_FEATURE_N_STATS],
             ..Default::default()
@@ -12366,11 +12411,11 @@ fn solo_feature_redistribute_reads_by_cb_partitions_raw_records() {
         }),
         read_feat_all: vec![
             SoloReadFeature {
-                stream_reads: "100 7 9 0\n101 8 9 2\n".to_string(),
+                stream_reads: crate_stream("100 7 9 0\n101 8 9 2\n".to_string()),
                 ..Default::default()
             },
             SoloReadFeature {
-                stream_reads: "102 9 9 4\n103 10 9 0\n".to_string(),
+                stream_reads: crate_stream("102 9 9 4\n103 10 9 0\n".to_string()),
                 ..Default::default()
             },
         ],
@@ -12385,6 +12430,7 @@ fn solo_feature_redistribute_reads_by_cb_partitions_raw_records() {
         &mut solo_feature,
         &p_solo,
         2,
+        "",
     )
     .unwrap();
 
@@ -12409,13 +12455,14 @@ fn solo_feature_redistribute_reads_by_cb_partitions_raw_records() {
     solo_feature.redistr_files_nreads.clear();
     solo_feature.redistr_files_streams.clear();
     solo_feature.read_feat_all = vec![SoloReadFeature {
-        stream_reads: "200 1 2 3 4\n201 1 2 3 0\n".to_string(),
+        stream_reads: crate_stream("200 1 2 3 4\n201 1 2 3 0\n".to_string()),
         ..Default::default()
     }];
     solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
         &mut solo_feature,
         &p_solo,
         1,
+        "",
     )
     .unwrap();
     assert_eq!(
@@ -12626,7 +12673,7 @@ fn solo_feature_count_velocyto_intersects_umis_and_classifies_counts() {
             ..Default::default()
         }),
         read_feat_all: vec![SoloReadFeature {
-            stream_reads: [
+            stream_reads: crate_stream([
                 format!("0 1 0 {}", 1_u8 << ALIGN_VS_TRANSCRIPT_CONCORDANT as u32),
                 format!("0 1 0 {}", 1_u8 << ALIGN_VS_TRANSCRIPT_CONCORDANT as u32),
                 format!("1 1 1 {}", 1_u8 << ALIGN_VS_TRANSCRIPT_INTRON as u32),
@@ -12642,7 +12689,7 @@ fn solo_feature_count_velocyto_intersects_umis_and_classifies_counts() {
                 ),
                 format!("4 1 0 {}", 1_u8 << ALIGN_VS_TRANSCRIPT_CONCORDANT as u32),
             ]
-            .join("\n"),
+            .join("\n")),
             ..Default::default()
         }],
         ..Default::default()
@@ -12710,7 +12757,7 @@ fn solo_feature_count_velocyto_reports_malformed_records_without_panic() {
             ..Default::default()
         }),
         read_feat_all: vec![SoloReadFeature {
-            stream_reads: "0 1 9 1\n".to_string(),
+            stream_reads: crate_stream("0 1 9 1\n".to_string()),
             ..Default::default()
         }],
         ..Default::default()
@@ -12766,8 +12813,8 @@ fn solo_feature_count_smartseq_collapses_feature_umis_per_cell() {
     };
     let read_feat_all = vec![
         SoloReadFeature {
-            stream_reads: concat!("10 5 0 0\n", "10 5 0 0\n", "11 5 0 0\n", "20 3 0 0\n",)
-                .to_string(),
+            stream_reads: crate_stream(concat!("10 5 0 0\n", "10 5 0 0\n", "11 5 0 0\n", "20 3 0 0\n",)
+                .to_string()),
             stats: star_rs::SoloReadFeatureStats {
                 names: vec![],
                 v: {
@@ -12779,7 +12826,7 @@ fn solo_feature_count_smartseq_collapses_feature_umis_per_cell() {
             ..Default::default()
         },
         SoloReadFeature {
-            stream_reads: concat!("30 5 0 1\n", "30 5 0 1\n").to_string(),
+            stream_reads: crate_stream(concat!("30 5 0 1\n", "30 5 0 1\n").to_string()),
             stats: star_rs::SoloReadFeatureStats {
                 names: vec![],
                 v: {
@@ -12866,7 +12913,7 @@ fn solo_feature_count_smartseq_reports_malformed_cb_without_panic() {
         ind_cb_wl: vec![0],
         read_feat_sum: Some(read_feat_sum),
         read_feat_all: vec![SoloReadFeature {
-            stream_reads: "10 5 0 not_a_cb\n".to_string(),
+            stream_reads: crate_stream("10 5 0 not_a_cb\n".to_string()),
             stats: star_rs::SoloReadFeatureStats {
                 names: vec![],
                 v: vec![0; SOLO_READ_FEATURE_N_STATS],
@@ -13192,4 +13239,8 @@ fn gtf_constructor_parses_exons_attributes_and_warnings() {
     assert!(log.contains("exon end = 101 is larger"));
     assert!(log.contains("no transcript_id"));
     assert!(log.contains("no gene_id"));
+}
+
+fn crate_stream<T: Into<star_rs::SoloRecordStream>>(records: T) -> star_rs::SoloRecordStream {
+    records.into()
 }

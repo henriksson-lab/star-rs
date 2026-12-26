@@ -126,6 +126,14 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
                 Ok(log_main)
             },
         )?);
+    // Stats::progressReport lines of the 1st pass (ReadAlignChunk_mapChunk.cpp:126)
+    if let Some(process) = &process_result {
+        for map_chunk in &process.map_chunks {
+            if let Some(line) = &map_chunk.progress_report {
+                result.log_progress.push_str(line);
+            }
+        }
+    }
     if process_result.is_some()
         && let Some(chunk) = pass1_chunks.first()
     {
@@ -157,14 +165,25 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     stats_all.time_finish_map = raw_time_finish;
     result.log_final_out = stats_l99_stats_reportfinal(&mut stats_all, raw_time_finish);
 
-    std::fs::create_dir_all(&p.two_pass_dir).map_err(|e| e.to_string())?;
+    let output_file_error = |file_name: &str| {
+        // ofstrOpen (streamFuns.cpp:91)
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_FILE_OPEN,
+            format!(
+                "outputSJ: exiting because of *OUTPUT FILE* error: could not create output file {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check ulimit -n and increase it to allow more open files.\n",
+                file_name
+            ),
+        )
+    };
+    std::fs::create_dir_all(&p.two_pass_dir).map_err(|_| output_file_error(&p.two_pass_dir))?;
     let _ = std::fs::write(
         format!("{}/Log.final.out", p.two_pass_dir),
         &result.log_final_out,
     );
     p.two_pass_pass2 = true;
     p.two_pass_pass1sj_file = format!("{}/SJ.out.tab", p.two_pass_dir);
-    std::fs::write(&p.two_pass_pass1sj_file, &output_sj.sj_out_tab).map_err(|e| e.to_string())?;
+    std::fs::write(&p.two_pass_pass1sj_file, &output_sj.sj_out_tab)
+        .map_err(|_| output_file_error(&p.two_pass_pass1sj_file))?;
     result.pass1_sj_file = p.two_pass_pass1sj_file.clone();
 
     let sjdb_insert =

@@ -23,7 +23,24 @@ pub fn sjdbloadfromfiles_l6_sjdbloadfromfiles(
                 )
             })?;
 
-            sjdbloadfromstream_l2_sjdbloadfromstream(&contents, sjdb_loci);
+            let mut loaded = crate::sjdb_class::SjdbClass::default();
+            sjdbloadfromstream_l2_sjdbloadfromstream(&contents, &mut loaded);
+            for ii in 0..loaded.chr.len() {
+                // C++ keeps such junctions; uint arithmetic then wraps and
+                // sjdbPrepare reads outside the genome (segfault for start 0
+                // on the - strand). Skip them, like invalid GTF exons (CORE-D11).
+                if loaded.start[ii] == 0 || loaded.end[ii] < loaded.start[ii] {
+                    log_main.push_str(&crate::error_warning::warning_message_stderr(&format!(
+                        "while processing pGe.sjdbFileChrStartEnd={}: junction {} {} {} {} does not have valid 1-based coordinates (start>=1, end>=start), will skip this junction\n",
+                        file_name, loaded.chr[ii], loaded.start[ii], loaded.end[ii], loaded.str_[ii]
+                    )));
+                    continue;
+                }
+                sjdb_loci.chr.push(std::mem::take(&mut loaded.chr[ii]));
+                sjdb_loci.start.push(loaded.start[ii]);
+                sjdb_loci.end.push(loaded.end[ii]);
+                sjdb_loci.str_.push(loaded.str_[ii]);
+            }
             sjdb_loci.priority.resize(sjdb_loci.chr.len(), 10);
 
             let raw_time = std::time::SystemTime::now()

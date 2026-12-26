@@ -105,17 +105,21 @@ pub fn star_l58_main_with_output(
         .unwrap_or("alignReads")
         .to_string();
 
-    result
-        .log_stdout
-        .push_str(&format!("\t{}\n", p.command_line));
-    result.log_stdout.push_str(&format!(
-        "\tSTAR version: {}   compiled: {}\n",
-        "2.7.11b", "COMPILATION_TIME_PLACE"
-    ));
-    result.log_stdout.push_str(&format!(
-        "{} ..... started STAR run\n",
-        timefunctions_l14_timemonthdaytime(raw_time_start)
-    ));
+    // STAR.cpp:77-79; inputAlignmentsFromBAM exits inside
+    // Parameters::inputParameters before this header (a6-5)
+    if run_mode != "inputAlignmentsFromBAM" {
+        result
+            .log_stdout
+            .push_str(&format!("\t{}\n", p.command_line));
+        result.log_stdout.push_str(&format!(
+            "\tSTAR version: {}   compiled: {}\n",
+            "2.7.11b", "COMPILATION_TIME_PLACE"
+        ));
+        result.log_stdout.push_str(&format!(
+            "{} ..... started STAR run\n",
+            timefunctions_l14_timemonthdaytime(raw_time_start)
+        ));
+    }
 
     if run_mode == "genomeGenerate" {
         let gtf_contents = if p.p_ge.sjdb_gtf_file != "-" && p.p_ge.sjdb_overhang > 0 {
@@ -512,65 +516,12 @@ pub fn star_l58_main_with_output(
         result.parameters = p;
         return Ok(result);
     } else if run_mode == "soloCellFiltering" {
-        let input_prefix = p.run_mode_in.get(1).cloned().unwrap_or_default();
-        let input_prefix = format!("{}/", input_prefix);
-        let matrix_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(3)
-                .cloned()
-                .unwrap_or_else(|| "matrix.mtx".to_string())
-        );
-        let barcodes_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(2)
-                .cloned()
-                .unwrap_or_else(|| "barcodes.tsv".to_string())
-        );
-        let features_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(1)
-                .cloned()
-                .unwrap_or_else(|| "features.tsv".to_string())
-        );
-        let matrix_contents = std::fs::read_to_string(&matrix_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                matrix_file, err
-            )
-        })?;
-        let barcodes_contents = std::fs::read_to_string(&barcodes_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                barcodes_file, err
-            )
-        })?;
-        let features_contents = std::fs::read_to_string(&features_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                features_file, err
-            )
-        })?;
         let transcriptome_main = transcriptome_main_in.unwrap_or_default();
         let current_dir = std::env::current_dir()
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_else(|_| ".".to_string());
-        let solo_result = solo_l23_solo_solo(
-            &p,
-            &transcriptome_main,
-            &matrix_contents,
-            &barcodes_contents,
-            &features_contents,
-            &current_dir,
-        )?;
+        // a5-2/a5-4: the matrix is parsed while streaming, features.tsv is copied to the output
+        let solo_result = solo_l23_solo_solo(&p, &transcriptome_main, &current_dir)?;
         result.log_stdout.push_str(&solo_result.log_stdout);
         result.log_main.push_str(&solo_result.log_main);
         result.solo_cell_filtering = Some(solo_result);
@@ -588,7 +539,8 @@ pub fn star_l58_main_with_output(
         return Ok(result);
     }
 
-    let mut transcriptome_main = transcriptome_main_in.unwrap_or_default();
+    // C++ transcriptomeMain is NULL until after the 1st pass (STAR.cpp:132-175)
+    let transcriptome_placeholder = crate::transcriptome::Transcriptome::default();
     let mut genome_main = if let Some(genome_main) = genome_main_in {
         genome_main
     } else {
@@ -606,7 +558,7 @@ pub fn star_l58_main_with_output(
         result.log_stdout.push_str(&log_stdout);
     }
 
-    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_main, "", "", "", ".")?;
+    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_placeholder, ".")?;
     result.log_stdout.push_str(&solo_cell_filter.log_stdout);
     result.log_main.push_str(&solo_cell_filter.log_main);
     if solo_cell_filter.exited {
@@ -617,7 +569,9 @@ pub fn star_l58_main_with_output(
     }
 
     let mut sjdb_loci = crate::sjdb_class::SjdbClass::default();
-    if p.sjdb_insert_yes {
+    // STAR.cpp:147: insert before mapping only for annotations given at the
+    // mapping step (sjdbInsert.pass1), not for 2-pass alone (a6-3)
+    if p.sjdb_insert_pass1 {
         let genome_main1 = genome_sjdb_insert_snapshot(&genome_main);
         let sjdb = sjdbinsertjunctions_l11_sjdbinsertjunctions(
             &mut p,
@@ -639,7 +593,7 @@ pub fn star_l58_main_with_output(
     let two_pass = twopassrunpass1_l9_twopassrunpass1(
         &mut p,
         &mut genome_main,
-        Some(&transcriptome_main),
+        transcriptome_main_in.as_ref(),
         &mut sjdb_loci,
         pass1_chunks_in,
         existing_read_files,
@@ -650,6 +604,14 @@ pub fn star_l58_main_with_output(
     if two_pass.sjdb_insert.is_some() || !two_pass.log_progress.is_empty() {
         result.two_pass = Some(two_pass);
     }
+
+    // STAR.cpp:172-175: load the transcriptome only now, after junction
+    // insertion and the 1st pass wrote the annotation tables (a6-1)
+    let mut transcriptome_main = match transcriptome_main_in {
+        Some(transcriptome) => transcriptome,
+        None if p.quant_yes => crate::cli::load_transcriptome_from_parameters(&p)?,
+        None => crate::transcriptome::Transcriptome::default(),
+    };
 
     let mut stats_all = crate::stats::Stats::default();
     stats_l4_stats_resetn(&mut stats_all);
@@ -681,7 +643,8 @@ pub fn star_l58_main_with_output(
     // Parameters_openReadsFiles.cpp:106-108: @PG/@CO/@RG/... header lines of
     // input SAM reads are copied to the output header
     if p.read_files_type_n == 10 && p.sam_header_extra.is_empty() {
-        p.sam_header_extra = star_read_input_sam_header(&p)?;
+        p.sam_header_extra =
+            crate::parameters_read_sam_header::parameters_read_input_sam_header(&p)?;
     }
     samheaders_l5_samheaders(
         &mut p,
@@ -792,6 +755,10 @@ pub fn star_l58_main_with_output(
             }
             for map_chunk in &mut process.map_chunks {
                 collected_signal_records.append(&mut map_chunk.signal_records);
+                // ReadAlignChunk_mapChunk.cpp: progress report after each chunk
+                if let Some(line) = &map_chunk.progress_report {
+                    result.log_progress.push_str(line);
+                }
             }
             // (a2-12) mapChunk already added each chunk's stats to stats_all.
             result.process_chunks.push(process);
@@ -844,6 +811,9 @@ pub fn star_l58_main_with_output(
                     }
                     for map_chunk in &mut process.map_chunks {
                         collected_signal_records.append(&mut map_chunk.signal_records);
+                        if let Some(line) = &map_chunk.progress_report {
+                            result.log_progress.push_str(line);
+                        }
                     }
                     result.process_chunks.push(process);
                     Ok(log_main)
@@ -869,12 +839,18 @@ pub fn star_l58_main_with_output(
         timefunctions_l14_timemonthdaytime(raw_time_finish_map)
     ));
     result.log_main.push_str(&format!(
-        "{} ..... finished mapping\nRAM after mapping:\n{}\n",
+        "{} ..... finished mapping\nRAM after mapping:\n{}",
         timefunctions_l14_timemonthdaytime(raw_time_finish_map),
         systemfunctions_l6_linuxprocmemory()
     ));
 
-    genome_l33_genome_freememory(&mut genome_main);
+    if genome_l33_genome_freememory(&mut genome_main) {
+        // Genome.cpp:42
+        result.log_main.push_str(&format!(
+            "RAM after freeing genome index memory:\n{}",
+            systemfunctions_l6_linuxprocmemory()
+        ));
+    }
 
     if p.run_restart_type != 1 && p.out_sj {
         let sj = outputsj_l20_outputsj(&ra_chunks, &mut p, &genome_main)?;
@@ -964,7 +940,22 @@ pub fn star_l58_main_with_output(
                     &time_quant,
                     &time_quant,
                     &time_quant,
-                );
+                )?;
+                // a5-1: C++ writes transcriptEndDistanceDistribution.txt, matrix.mtx and
+                // features.tsv, and prints the EM iterations to cout
+                for (path, contents) in &quant.files {
+                    crate::solo_common::solo_write_file(
+                        path,
+                        contents.as_bytes(),
+                        crate::solo_common::solo_output_error_id(path),
+                    )?;
+                }
+                if !quant.stdout.is_empty() {
+                    use std::io::Write as _;
+                    let mut stdout = std::io::stdout().lock();
+                    let _ = stdout.write_all(quant.stdout.as_bytes());
+                    let _ = stdout.flush();
+                }
                 Ok(quant.log_main)
             },
         )?;
@@ -1129,7 +1120,12 @@ pub fn star_l58_main_with_output(
         }
     }
 
-    if let Some(progress) = stats_l73_stats_progressreport(&mut stats_all, raw_time_finish_map + 60)
+    // STAR.cpp:287: final progress report with the current time (a6-7)
+    let raw_time_progress = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as libc::time_t)
+        .unwrap_or(raw_time_finish_map);
+    if let Some(progress) = stats_l73_stats_progressreport(&mut stats_all, raw_time_progress)
     {
         result.log_progress.push_str(&progress);
     }
@@ -1300,69 +1296,4 @@ fn star_read_extra_references(g_dir: &str) -> Result<String, String> {
         }
     }
     Ok(contents)
-}
-
-/// Header lines (except @HD/@SQ) of the input SAM read files
-/// (Parameters_readSAMheader.cpp).
-fn star_read_input_sam_header(
-    p: &crate::parameters_chimeric::Parameters,
-) -> Result<String, String> {
-    let mut extra = String::new();
-    let Some(files) = p.read_files_names.first() else {
-        return Ok(extra);
-    };
-    let mut add_header = |text: &str| {
-        for line in text.lines() {
-            if !line.starts_with('@') {
-                break;
-            }
-            if line.get(1..3) != Some("HD") && line.get(1..3) != Some("SQ") {
-                extra.push_str(line);
-                extra.push('\n');
-            }
-        }
-    };
-    let plain = p.read_files_command_string.is_empty()
-        || (p.read_files_command.first().map(String::as_str) == Some("-"));
-    if plain {
-        // C++ reads the header of the first input stream only
-        if let Some(file_name) = files.first() {
-            let mut reader = crate::io_utils::open_bufread_auto_gzip(file_name).map_err(|_| {
-                format!(
-                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                    file_name
-                )
-            })?;
-            let mut header = String::new();
-            loop {
-                let buf = std::io::BufRead::fill_buf(&mut reader).map_err(|e| e.to_string())?;
-                if buf.first() != Some(&b'@') {
-                    break;
-                }
-                let mut line = Vec::new();
-                std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
-                    .map_err(|e| e.to_string())?;
-                header.push_str(&String::from_utf8_lossy(&line));
-            }
-            add_header(&header);
-        }
-    } else {
-        for file_name in files {
-            let command_words = &p.read_files_command;
-            let output = std::process::Command::new(&command_words[0])
-                .args(&command_words[1..])
-                .arg(file_name)
-                .output()
-                .map_err(|e| {
-                    format!(
-                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
-                        command_words.join(" "),
-                        file_name,
-                        e
-                    )
-                })?;
-            add_header(&String::from_utf8_lossy(&output.stdout));
-        }
-    }
-    Ok(extra)
 }

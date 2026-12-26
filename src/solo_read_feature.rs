@@ -11,7 +11,7 @@ pub struct SoloReadFeature {
     pub read_info_yes: bool,
     pub read_index_yes: bool,
     pub stream_reads_path: Option<String>,
-    pub stream_reads: String,
+    pub stream_reads: crate::solo_common::SoloRecordStream,
     pub cb_wl_yes: bool,
     pub cb_wl_size: u32,
     pub cb_read_count: Vec<u32>,
@@ -66,6 +66,11 @@ pub fn soloreadfeature_l5_soloreadfeature_soloreadfeature(
         ];
         let name = names.get(feature_type as usize).copied().unwrap_or("");
         rf.stream_reads_path = Some(format!("{}/solo{}_{}", p.out_file_tmp, name, i_chunk));
+        // records go to the temporary file (C++ fstrOpen); in memory without a temp directory
+        if !p.out_file_tmp.is_empty() {
+            rf.stream_reads =
+                crate::solo_common::SoloRecordStream::new(rf.stream_reads_path.clone());
+        }
     }
     if feature_type == SOLO_FEATURE_TRANSCRIPT3P {
         rf.transcript_dist_count.resize(10000, 0);

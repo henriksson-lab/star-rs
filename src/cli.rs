@@ -249,10 +249,14 @@ fn run_cli_impl(
     let manifest_contents = if manifest_name == "-" {
         None
     } else {
+        // ifstrOpen in Parameters_readFilesInit.cpp:98
         Some(std::fs::read_to_string(&manifest_name).map_err(|_| {
-            format!(
-                "EXITING because of FATAL INPUT FILE error: could not open readFileManifest file {}",
-                manifest_name
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_FILE_OPEN,
+                format!(
+                    "Parameters_readFilesInit.cpp:98:readFilesInit: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: check the path and permissions for readFilesManifest = {}\n",
+                    manifest_name, manifest_name
+                ),
             )
         })?)
     };
@@ -300,6 +304,9 @@ fn run_cli_impl(
         }
     };
     ctx.log_main = scan_state.log_main.clone();
+    if let Some(path) = &ctx.log_out_path {
+        parameters.out_log_file_name = path.clone();
+    }
 
     let run_mode = parameters
         .run_mode_in
@@ -310,6 +317,13 @@ fn run_cli_impl(
 
     if write_files {
         prepare_run_directories(&mut parameters, &scan_state, align_reads_mode)?;
+    }
+
+    // C++ opens the read files in Parameters::inputParameters, i.e. before
+    // the genome is loaded (a6-8). Only stat them here: opening and closing a
+    // FIFO would discard data.
+    if align_reads_mode && parameters.run_restart_type != 1 {
+        check_read_files_exist(&parameters, &mut ctx.log_main)?;
     }
 
     let mut genome_load_stdout = String::new();
@@ -360,72 +374,39 @@ fn run_cli_impl(
 
     let existing_read_files = existing_read_files_from_args(args, Some(&parameters));
 
-    let transcriptome = if parameters.quant_yes && align_reads_mode {
-        let tr_info_dir = if parameters.p_ge.sjdb_gtf_file == "-" {
-            parameters.p_ge.g_dir.clone()
-        } else {
-            parameters.sjdb_insert_out_dir.clone()
-        };
-        let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
-        let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
-            crate::error_warning::fatal_error(
-                crate::error_warning::EXIT_CODE_FILE_OPEN,
-                format!(
-                    "Transcriptome.cpp:18:Transcriptome: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: utilize --sjdbGTFfile /path/to/annotations.gtf option at the genome generation step or mapping step\n",
-                    gene_info_path
-                ),
-            )
-        })?;
-        let transcript_info =
-            std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
-        let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
-        let exon_ge_tr_info =
-            std::fs::read_to_string(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
-        let (mut transcriptome, _, _log) = transcriptome_l7_transcriptome_transcriptome(
-            parameters.quant_yes,
-            parameters.p_ge.transform.out_quant,
-            &parameters.p_ge.sjdb_gtf_file,
-            &parameters.p_ge.g_dir,
-            &parameters.sjdb_insert_out_dir,
-            &parameters.p_ge.g_dir,
-            // C++ Transcriptome.cpp:32 loads transcript/exon info for trSAM, gene and Ex50pAS
-            parameters.quant_tr_sam_yes
-                || parameters.quant_gene_yes
-                || parameters.quant_gene_full_ex50p_as_yes,
-            parameters.quant_ge_count_yes || parameters.quant_gene_yes,
-            parameters.quant_gene_full_yes
-                || parameters.quant_gene_full_exon_over_intron_yes
-                || parameters.quant_gene_full_ex50p_as_yes,
-            &gene_info,
-            transcript_info.as_deref(),
-            exon_info.as_deref(),
-            exon_ge_tr_info.as_deref(),
-        )?;
-        if parameters.quant_ge_count_yes {
-            crate::transcriptome_l150_transcriptome_quantsallocate(
-                &mut transcriptome,
-                true,
-            );
-        }
-        Some(transcriptome)
-    } else {
-        Some(Transcriptome::default())
-    };
-
+    // genomeGenerate moves Log.out into --genomeDir (Genome_genomeGenerate.cpp:103-111);
+    // a later fatal error is then written there
+    let moved_log_path = (run_mode == "genomeGenerate")
+        .then(|| format!("{}Log.out", parameters.p_ge.g_dir));
     let output_mode = cli_output_mode(binary, write_files);
-    let mut result = crate::star::star_l58_main_with_output(
+    let result = crate::star::star_l58_main_with_output(
         args,
         parameters,
         PARAMETERS_DEFAULT.as_bytes(),
         genome,
-        transcriptome,
+        // The transcriptome is loaded inside star_l58_main after junction
+        // insertion and the 1st pass (STAR.cpp:172-175), see
+        // `load_transcriptome_from_parameters`.
+        None,
         None,
         None,
         &existing_read_files,
         &[],
         &[],
         output_mode,
-    )?;
+    );
+    let mut result = match result {
+        Ok(result) => result,
+        Err(err) => {
+            if let (Some(old), Some(moved)) = (&ctx.log_out_path, &moved_log_path)
+                && !Path::new(old).exists()
+                && Path::new(moved).exists()
+            {
+                ctx.log_out_path = Some(moved.clone());
+            }
+            return Err(err);
+        }
+    };
 
     // Log.out: parameter and genome-loading log, then the run log
     let mut log_main = ctx.log_main.clone();
@@ -448,6 +429,125 @@ fn run_cli_impl(
     }
 
     Ok(result)
+}
+
+/// Missing read files give the upstream error before any genome I/O
+/// (Parameters_openReadsFiles.cpp:14-18, 52-62).
+fn check_read_files_exist(parameters: &Parameters, log_main: &mut String) -> Result<(), String> {
+    // Parameters.cpp:827: reads are opened only for alignReads without
+    // --genomeLoad Remove/LoadAndExit
+    if parameters.run_mode_in.first().map(String::as_str) != Some("alignReads")
+        || parameters.p_ge.g_load == "Remove"
+        || parameters.p_ge.g_load == "LoadAndExit"
+    {
+        return Ok(());
+    }
+    if parameters.read_files_command_string.is_empty() {
+        // same file names as the stream opener (parameters_open_read_input_streams);
+        // a one-line --readFilesManifest uses its file, not readFilesIn
+        // (upstream opens the default readFilesIn "Read1" there, see UPSTREAM_BUGS)
+        let n_streams = if parameters.read_files_names.is_empty() {
+            parameters.read_files_in.len()
+        } else {
+            parameters.read_files_names.len()
+        };
+        for ii in 0..n_streams {
+            let rf_name = parameters
+                .read_files_names
+                .get(ii)
+                .and_then(|v| v.first())
+                .cloned()
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}{}",
+                        parameters.read_files_prefix_final,
+                        parameters.read_files_in.get(ii).cloned().unwrap_or_default()
+                    )
+                });
+            if std::fs::metadata(&rf_name).is_err() {
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
+                        rf_name
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    for files in &parameters.read_files_names {
+        for file_name in files.iter().take(parameters.read_files_n as usize) {
+            if std::fs::metadata(file_name).is_err() {
+                log_main.push_str(&crate::error_warning::warning_message_stderr(&format!(
+                    " Could not ls {}",
+                    file_name
+                )));
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
+                        file_name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Transcriptome for --quantMode / STARsolo (C++ `new Transcriptome(P)`,
+/// STAR.cpp:172-175). Must be called after on-the-fly junction insertion and
+/// the 2-pass 1st pass, which write the annotation tables to
+/// `sjdbInsert.outDir` when --sjdbGTFfile is given at the mapping step.
+pub fn load_transcriptome_from_parameters(parameters: &Parameters) -> Result<Transcriptome, String> {
+    let tr_info_dir = if parameters.p_ge.sjdb_gtf_file == "-" {
+        parameters.p_ge.g_dir.clone()
+    } else {
+        parameters.sjdb_insert_out_dir.clone()
+    };
+    let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
+    let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_FILE_OPEN,
+            format!(
+                "Transcriptome.cpp:18:Transcriptome: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: utilize --sjdbGTFfile /path/to/annotations.gtf option at the genome generation step or mapping step\n",
+                gene_info_path
+            ),
+        )
+    })?;
+    let transcript_info =
+        std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
+    let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
+    let exon_ge_tr_info =
+        std::fs::read_to_string(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
+    let (mut transcriptome, _, _log) = transcriptome_l7_transcriptome_transcriptome(
+        parameters.quant_yes,
+        parameters.p_ge.transform.out_quant,
+        &parameters.p_ge.sjdb_gtf_file,
+        &parameters.p_ge.g_dir,
+        &parameters.sjdb_insert_out_dir,
+        &parameters.p_ge.g_dir,
+        // C++ Transcriptome.cpp:32 loads transcript/exon info for trSAM, gene and Ex50pAS
+        parameters.quant_tr_sam_yes
+            || parameters.quant_gene_yes
+            || parameters.quant_gene_full_ex50p_as_yes,
+        parameters.quant_ge_count_yes || parameters.quant_gene_yes,
+        parameters.quant_gene_full_yes
+            || parameters.quant_gene_full_exon_over_intron_yes
+            || parameters.quant_gene_full_ex50p_as_yes,
+        &gene_info,
+        transcript_info.as_deref(),
+        exon_info.as_deref(),
+        exon_ge_tr_info.as_deref(),
+    )?;
+    if parameters.quant_ge_count_yes {
+        crate::transcriptome_l150_transcriptome_quantsallocate(
+            &mut transcriptome,
+            true,
+        );
+    }
+    Ok(transcriptome)
 }
 
 /// Temporary and run-time directories, created during parameter processing in
@@ -482,7 +582,11 @@ fn write_log_out(result: &StarMainResult) -> Result<(), String> {
     if prefix.is_empty() || prefix == "-" {
         return Ok(());
     }
-    let path = format!("{}Log.out", prefix);
+    let path = if result.parameters.out_log_file_name.is_empty() {
+        format!("{}Log.out", prefix)
+    } else {
+        result.parameters.out_log_file_name.clone()
+    };
     std::fs::write(&path, &result.log_main).map_err(|e| {
         crate::error_warning::fatal_error(
             crate::error_warning::EXIT_CODE_FILE_WRITE,

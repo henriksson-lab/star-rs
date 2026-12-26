@@ -141,25 +141,24 @@ pub fn parameters_readfilesinit_l8_parameters_readfilesinit(
         p.read_files_names = vec![Vec::new(), Vec::new()];
         p.out_sam_attr_rgline_split.clear();
         p.out_sam_attr_rg.clear();
-        for line in manifest.lines() {
+        // getline: split on '\n' only
+        for line in manifest.split('\n') {
             if line.find(|c| c != ' ' && c != '\t').is_none() {
                 continue;
             }
-            let mut fields = line.split('\t');
+            // C++ needs two tabs; the read-group column may be empty (a2-8)
+            let mut fields = line.splitn(3, '\t');
             let f0 = fields.next().unwrap_or("");
-            let f1 = fields.next().ok_or_else(|| {
-                format!(
-                    "EXITING because of FATAL INPUT FILE error: readFileManifest file {} has to contain at least 3 tab separated columns\nSOLUTION: fix the formatting of the readFileManifest file: Read1 <tab> Read2 <tab> ReadGroup. For single-end reads, use - in the 2nd column.\n",
-                    manifest_name
-                )
-            })?;
-            let rg_rest = fields.collect::<Vec<_>>().join("\t");
-            if rg_rest.is_empty() {
-                return Err(format!(
-                    "EXITING because of FATAL INPUT FILE error: readFileManifest file {} has to contain at least 3 tab separated columns\nSOLUTION: fix the formatting of the readFileManifest file: Read1 <tab> Read2 <tab> ReadGroup. For single-end reads, use - in the 2nd column.\n",
-                    manifest_name
+            let (Some(f1), Some(rg_rest)) = (fields.next(), fields.next()) else {
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_INPUT_FILES,
+                    format!(
+                        "EXITING because of FATAL INPUT FILE error: readFileManifest file {} has to contain at least 3 tab separated columns\nSOLUTION: fix the formatting of the readFileManifest file: Read1 <tab> Read2 <tab> ReadGroup. For single-end reads, use - in the 2nd column.\n",
+                        manifest_name
+                    ),
                 ));
-            }
+            };
+            let rg_rest = rg_rest.to_string();
 
             p.read_files_names[0].push(format!("{}{}", p.read_files_prefix_final, f0));
             p.read_files_names[1].push(format!("{}{}", p.read_files_prefix_final, f1));

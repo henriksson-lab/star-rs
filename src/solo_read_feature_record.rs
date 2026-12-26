@@ -217,11 +217,9 @@ pub fn soloreadfeature_record_l20_soloreadfeature_record(
                 } else {
                     let mut tr_velocyto_type = read_annot.tr_velocyto_type.clone();
                     tr_velocyto_type.sort_by_key(|tt| tt.tr);
-                    rf.stream_reads
-                        .push_str(&format!("{} {}", i_read, tr_velocyto_type.len()));
+                    let _ = std::fmt::Write::write_fmt(&mut rf.stream_reads, format_args!("{} {}", i_read, tr_velocyto_type.len()));
                     for tt in &tr_velocyto_type {
-                        rf.stream_reads
-                            .push_str(&format!(" {} {}", tt.tr, tt.type_ as u32));
+                        let _ = std::fmt::Write::write_fmt(&mut rf.stream_reads, format_args!(" {} {}", tt.tr, tt.type_ as u32));
                     }
                     rf.stream_reads.push('\n');
                     n_feat = 1;
@@ -262,7 +260,7 @@ pub fn soloreadfeature_record_l20_soloreadfeature_record(
 
 #[doc = "Original `outputReadCB` at STAR/source/SoloReadFeature_record.cpp:206. Args: streamOut: fstream, iRead: uint64, featureType: int32, soloBar: SoloReadBarcode, reFe: ReadSoloFeatures, readAnnot: ReadAnnotations, readFlag: SoloReadFlagClass"]
 pub fn soloreadfeature_record_l206_outputreadcb(
-    stream_out: &mut String,
+    stream_out: &mut crate::solo_common::SoloRecordStream,
     i_read: u64,
     feature_type: i32,
     solo_bar: &mut crate::solo_read_barcode::SoloReadBarcode,
@@ -281,7 +279,7 @@ pub fn soloreadfeature_record_l206_outputreadcb(
 
     match feature_type {
         -1 => {
-            stream_out.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(
                 "{} {} {} -1 {} {}\n",
                 solo_bar.umi_b, i_read, read_flag.flag, solo_bar.cb_match, solo_bar.cb_match_string
             ));
@@ -291,17 +289,17 @@ pub fn soloreadfeature_record_l206_outputreadcb(
         | SOLO_FEATURE_GENE_FULL_EX50P_AS
         | SOLO_FEATURE_GENE_FULL_EXON_OVER_INTRON => {
             if re_fe.gene_mult.is_empty() {
-                stream_out.push_str(&format!("{} ", solo_bar.umi_b));
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!("{} ", solo_bar.umi_b));
                 if i_read != u64::MAX {
-                    stream_out.push_str(&format!("{} {} ", i_read, read_flag.flag));
+                    let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!("{} {} ", i_read, read_flag.flag));
                 }
-                stream_out.push_str(&format!(
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(
                     "{} {} {}\n",
                     re_fe.gene, solo_bar.cb_match, solo_bar.cb_match_string
                 ));
             } else {
                 for g in &re_fe.gene_mult {
-                    stream_out.push_str(&format!(
+                    let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(
                         "{} {} {} {} {} {}\n",
                         solo_bar.umi_b,
                         i_read,
@@ -316,11 +314,11 @@ pub fn soloreadfeature_record_l206_outputreadcb(
         }
         SOLO_FEATURE_SJ => {
             for sj in &re_fe.sj {
-                stream_out.push_str(&format!("{} ", solo_bar.umi_b));
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!("{} ", solo_bar.umi_b));
                 if i_read != u64::MAX {
-                    stream_out.push_str(&format!("{} {} ", i_read, read_flag.flag));
+                    let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!("{} {} ", i_read, read_flag.flag));
                 }
-                stream_out.push_str(&format!(
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(
                     "{} {} {} {}\n",
                     sj[0], sj[1], solo_bar.cb_match, solo_bar.cb_match_string
                 ));
@@ -328,17 +326,17 @@ pub fn soloreadfeature_record_l206_outputreadcb(
             nout = re_fe.sj.len() as u32;
         }
         SOLO_FEATURE_TRANSCRIPT3P => {
-            stream_out.push_str(&format!(
+            let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(
                 "{} {} {}",
                 solo_bar.cb_match_string,
                 solo_bar.umi_b,
                 read_annot.transcript_concordant.len()
             ));
             for tt in &read_annot.transcript_concordant {
-                stream_out.push_str(&format!(" {} {}", tt[0], tt[1]));
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(" {} {}", tt[0], tt[1]));
             }
             if i_read != u64::MAX {
-                stream_out.push_str(&format!(" {}", i_read));
+                let _ = std::fmt::Write::write_fmt(&mut *stream_out, format_args!(" {}", i_read));
             }
             stream_out.push('\n');
             nout = 1;

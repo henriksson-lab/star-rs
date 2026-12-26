@@ -224,6 +224,10 @@ pub struct Parameters {
     pub sj_novel_start: Vec<u64>,
     pub sj_novel_end: Vec<u64>,
     pub sjdb_insert_yes: bool,
+    /// C++ sjdbInsert.pass1: annotations given at the mapping step
+    pub sjdb_insert_pass1: bool,
+    /// C++ P.outLogFileName: Log.out path (moved into --genomeDir by genomeGenerate)
+    pub out_log_file_name: String,
     pub sjdb_insert_out_dir: String,
     pub wasp_output_mode: String,
     pub wasp_sam_tag: bool,
@@ -280,7 +284,6 @@ pub struct SjdbBuildIndexResult {
     pub n_gsj: u64,
     pub sj_new: u64,
     pub n_ind: u32,
-    pub ind_array: Vec<[u64; 2]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

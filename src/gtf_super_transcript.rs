@@ -166,7 +166,7 @@ pub fn gtf_supertranscript_l9_gtf_supertranscript(
             .push_str(&format!(">{}\n", gtf.transcript_id[ii]));
         for &base in &gtf.transcript_seq[ii] {
             out.transcript_sequences_fasta
-                .push(num_to_char[base as usize]);
+                .push(num_to_char.get(base as usize).copied().unwrap_or('N'));
         }
         out.transcript_sequences_fasta.push('\n');
     }
@@ -175,7 +175,7 @@ pub fn gtf_supertranscript_l9_gtf_supertranscript(
             .push_str(&format!(">st{}\n", ii));
         for &base in &gtf.super_trome.seq[ii] {
             out.super_transcript_sequences_fasta
-                .push(num_to_char[base as usize]);
+                .push(num_to_char.get(base as usize).copied().unwrap_or('N'));
         }
         out.super_transcript_sequences_fasta.push('\n');
     }
