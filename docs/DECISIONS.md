@@ -347,3 +347,14 @@ check the genome, exit 0 with a WARNING that nothing is kept in RAM (keeps
 pipelines that pre-load genomes working; later LoadAndKeep runs load a private
 copy). `LoadAndKeep`/`LoadAndRemove`: private copy + warning. Revisit if real
 shared-memory support is added.
+
+## D4. No runnable upstream reference for --quantMode / STARsolo on macOS
+
+The vendored Mac binary hits upstream bug U01 (uninitialized
+`transform.outQuant`) on every quant/solo run. A local rebuild of upstream with
+U01 patched (clang++ `-arch x86_64`, libc++, OpenMP pragmas stubbed) builds but
+reads zero input reads (cause not investigated; likely libc++ vs libstdc++
+stream behavior). So solo/quant behavior is verified by reading the C++ source
+and by hand-derived expected outputs in tests/fix_solo.rs. Revisit on Linux,
+where the vendored static binary (built with libstdc++) can be patched/rebuilt
+or `STAR_RS_ORIGINAL_STAR` can point at a working build.
