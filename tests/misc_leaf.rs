@@ -10784,7 +10784,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
 
     assert_eq!(tr_mult[0].haplo_type, 1);
@@ -10808,7 +10808,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
     assert_eq!(no_conversion.al_best, tr_mult[0]);
     assert_eq!(no_conversion.al_n, 0);

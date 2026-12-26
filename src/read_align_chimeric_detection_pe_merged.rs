@@ -22,8 +22,7 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
         result.mult_map_select_requested = true;
         result.mapped_filter_requested = true;
         if detector_result.is_none() {
-            let rng_snapshot = se_ra.rng_uniform_real_0_to_1;
-            readalign_multmapselect_inner(
+            se_ra.tr_mult_best_index = readalign_multmapselect_inner(
                 &mut se_ra.n_tr,
                 &mut se_ra.tr_best,
                 se_ra.l_read,
@@ -36,7 +35,7 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
                 p.out_multimapper_order_random,
                 p.out_sam_mult_nmax_is_limited,
                 &p.out_sam_primary_flag,
-                &rng_snapshot,
+                &mut se_ra.rng_mult_order,
                 &mut se_ra.tr_mult,
             )?;
             readalign_mappedfilter_l3_readalign_mappedfilter(
