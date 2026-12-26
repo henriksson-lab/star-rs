@@ -72,8 +72,15 @@ pub fn cli_args() -> Vec<String> {
 /// and paths as UTF-8, so a non-UTF-8 argument is a fatal parameter error
 /// (instead of the panic of `std::env::args`).
 pub fn cli_args_os() -> Result<Vec<String>, String> {
+    args_from_os(std::env::args_os())
+}
+
+/// Convert OS arguments to UTF-8 strings (see [`cli_args_os`]).
+pub fn args_from_os(
+    args_os: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
-    for arg in std::env::args_os() {
+    for arg in args_os {
         match arg.into_string() {
             Ok(arg) => args.push(arg),
             Err(arg) => {
