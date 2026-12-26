@@ -282,6 +282,10 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
 
     // a2-4: Chimeric.out.junction CB/UMI columns use the current read's barcode (C++ prints the
     // previous read's); the real barcode object is swapped back before outputAlignments.
+    // r3solo: the read's input position orders --soloCBtype String barcodes (first-seen order)
+    if let Some(read_bar) = read_align.solo_read.read_bar.as_mut() {
+        read_bar.i_read_all = read_align.i_read_all;
+    }
     let chim_read_bar = {
         let read_len: Vec<u64> = read_align
             .read_length_original

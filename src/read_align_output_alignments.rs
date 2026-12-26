@@ -129,6 +129,7 @@ pub fn readalign_outputalignments_l5_readalign_outputalignments(
         }
 
         if let Some(read_bar) = solo_read.read_bar.as_mut() {
+            read_bar.i_read_all = read_align.i_read_all;
             let read_len: Vec<u64> = read_align
                 .read_length_original
                 .iter()

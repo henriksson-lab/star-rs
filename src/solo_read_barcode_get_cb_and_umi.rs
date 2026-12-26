@@ -377,24 +377,16 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
             }
             solo_read_barcode.cb_seq = solo_read_barcode.b_strings[0].clone();
             solo_read_barcode.umi_seq = solo_read_barcode.b_strings[1].clone();
-            // shared between all mapping chunks (C++ strMap under strMtx)
-            let known = p
-                .p_solo
-                .shared
-                .lock()
-                .cb_type_str_map
-                .get(&solo_read_barcode.cb_seq)
-                .copied();
-            let cb1 = match known {
-                Some(cb1) => cb1,
-                None => {
-                    // a new string gets the next index: with several mapping threads, wait
-                    // until every read before this one (input order) was processed, so the
-                    // indices are first-seen order as with one thread (deterministic)
-                    crate::map_threads_spawn::chunk_turn_wait();
-                    p.p_solo.shared.cb_string_index(&solo_read_barcode.cb_seq)
-                }
-            };
+            // shared between all mapping chunks (C++ strMap under strMtx). The index is
+            // provisional (thread timing order); it is renumbered to first-seen input order after
+            // mapping (parameterssolo_sync_shared_state), so no thread waits for another here.
+            let cb1 = p.p_solo.shared.cb_string_index(
+                &solo_read_barcode.cb_seq,
+                crate::parameters_solo::solo_cb_string_position(
+                    p.out_filter_by_sjout_stage,
+                    solo_read_barcode.i_read_all,
+                ),
+            )?;
             solo_read_barcode.cb_match_ind.push(cb1 as u64);
             solo_read_barcode.cb_match_string = cb1.to_string();
             solo_read_barcode.cb_match = 0;
@@ -666,6 +658,7 @@ pub fn soloreadbarcode_current_for_chimeric_output(
         cb_wl_yes: real.cb_wl_yes,
         cb_wl_size: real.cb_wl_size,
         umi_l: real.umi_l,
+        i_read_all: real.i_read_all,
         qual_hist: vec![0; real.qual_hist.len().max(256)],
         stats: crate::solo_read_barcode_stats::SoloReadBarcodeStats {
             names: Vec::new(),
