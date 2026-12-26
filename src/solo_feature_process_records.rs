@@ -264,20 +264,8 @@ where
     }
     result.cell_filtering = Some(cell_filtering);
 
-    let stats_output = solofeature_statsoutput_l6_solofeature_statsoutput(
-        solo_feature,
-        p,
-        p_solo,
-        g_stats_all,
-        ra_chunks,
-    );
-    for (path, contents) in &stats_output.files {
-        crate::solo_common::solo_write_file(
-            path,
-            contents.as_bytes(),
-            crate::solo_common::solo_output_error_id(path),
-        )?;
-    }
+    // a5-5: streamed to the files, not assembled in memory
+    solofeature_statsoutput_write_files(solo_feature, p, p_solo, g_stats_all, ra_chunks)?;
 
     solofeature_l29_solofeature_clearlarge(solo_feature);
     result.log_main.push_str("RAM after completing solo:\n");

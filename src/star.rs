@@ -751,6 +751,15 @@ pub fn star_l58_main_with_output(
             let mut out = crate::in_out_streams::OutStream::create_file(&path)?;
             out.write_all(sj.sj_out_tab.as_bytes())?;
             out.flush()?;
+            // outputSJ.cpp:128 also writes _STARtmp/SJ.start_gap.tsv (read back by the solo SJ
+            // feature; star-rs passes the rows in memory). Kept with --outTmpKeep All (a4-4);
+            // like the unchecked C++ ofstream, a failure to write it is not an error.
+            if !p.out_file_tmp.is_empty() {
+                let _ = std::fs::write(
+                    format!("{}SJ.start_gap.tsv", p.out_file_tmp),
+                    sj.sj_start_gap_tsv.as_bytes(),
+                );
+            }
         }
         result.output_sj = Some(sj);
     }
