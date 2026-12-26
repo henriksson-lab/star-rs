@@ -305,7 +305,11 @@ pub fn readalign_outputalignments_l90_readalign_outfilterbysjout(
         for im in 0..read_nends as usize {
             chunk_out_filter_by_sjout_files[im].push_str(&format!(
                 "{} {} {} {}",
-                read_name_mates[im], i_read_all, read_filter, read_files_index
+                read_name_mates[im],
+                i_read_all,
+                // STAR: `char readFilter`
+                read_filter as u8 as char,
+                read_files_index
             ));
             if !read_name_extra[im].is_empty() {
                 chunk_out_filter_by_sjout_files[im].push(' ');
@@ -605,8 +609,10 @@ pub fn readalign_outputalignments_l259_readalign_outreadsunmapped(
     if out_reads_unmapped == "Fastx" {
         for im in 0..read_nends as usize {
             chunk_out_unmapped_reads_stream[im].push_str(&read_name_mates[im]);
-            chunk_out_unmapped_reads_stream[im]
-                .push_str(&format!(" {}:{}: {}", im, read_filter, read_name_extra[im]));
+            chunk_out_unmapped_reads_stream[im].push_str(&format!(
+                " {}:{}: {}",
+                im, read_filter as u8 as char, read_name_extra[im]
+            ));
             if read_nmates > 1 {
                 chunk_out_unmapped_reads_stream[im].push_str(&format!(
                     " {}{}",

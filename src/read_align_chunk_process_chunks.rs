@@ -23,9 +23,9 @@ where
 {
     use std::io::BufRead;
 
-    let mut read_in: Vec<Box<dyn BufRead + '_>> = input_mates
+    let mut read_in: Vec<Box<dyn BufRead + Send + '_>> = input_mates
         .iter()
-        .map(|s| Box::new(std::io::Cursor::new(s.as_bytes())) as Box<dyn BufRead + '_>)
+        .map(|s| Box::new(std::io::Cursor::new(s.as_bytes())) as Box<dyn BufRead + Send + '_>)
         .collect();
     readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
         chunk,
@@ -39,13 +39,64 @@ where
     )
 }
 
+/// C/C++ `isspace` in the "C" locale (what `istream >>` skips).
+#[inline]
+fn is_cspace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// Byte ranges of the whitespace-separated tokens of `line` (as `>>` splits).
+fn token_ranges(line: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut ii = 0;
+    while ii < line.len() {
+        while ii < line.len() && is_cspace(line[ii]) {
+            ii += 1;
+        }
+        if ii >= line.len() {
+            break;
+        }
+        let start = ii;
+        while ii < line.len() && !is_cspace(line[ii]) {
+            ii += 1;
+        }
+        out.push((start, ii));
+    }
+    out
+}
+
+fn strip_newline(line: &mut Vec<u8>) {
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+}
+
+fn io_err(e: std::io::Error) -> String {
+    let msg = e.to_string();
+    if msg.starts_with("EXITING") {
+        msg
+    } else {
+        format!(
+            "EXITING because of FATAL ERROR in input reads: could not read input read file: {}\n",
+            msg
+        )
+    }
+}
+
+const MATES_INCONSISTENT_ERR: &str = "EXITING because of FATAL ERROR: read files are not consistent, reached the end of the one before the other one\nSOLUTION: Check you your input files: they may be corrupted\n";
+
+/// First byte available in `reader`, or None at EOF.
+fn peek_byte<R: std::io::BufRead + ?Sized>(reader: &mut R) -> Result<Option<u8>, String> {
+    Ok(reader.fill_buf().map_err(io_err)?.first().copied())
+}
+
 pub fn readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks<F>(
     chunk: &mut crate::read_align_chunk::ReadAlignChunk,
     p: &mut crate::parameters_chimeric::Parameters,
     thread_chunks: &mut crate::thread_control::ThreadControl,
     stats_all: &mut crate::stats::Stats,
     time_current: libc::time_t,
-    read_in: &mut Vec<Box<dyn std::io::BufRead + '_>>,
+    read_in: &mut Vec<Box<dyn std::io::BufRead + Send + '_>>,
     mut one_read: F,
     mut real_context: Option<(
         &crate::genome::Genome,
@@ -58,9 +109,10 @@ where
     let mut result = crate::read_align_chunk::ReadAlignChunkProcessChunksResult::default();
     chunk.no_reads_left = false;
     let mut new_file = false;
+    let n_real_streams = read_in.len();
     if read_in.len() < p.read_nends as usize {
         read_in.resize_with(p.read_nends as usize, || {
-            Box::new(std::io::Cursor::new(&[][..])) as Box<dyn std::io::BufRead + '_>
+            Box::new(std::io::Cursor::new(&[][..])) as Box<dyn std::io::BufRead + Send + '_>
         });
     }
     if chunk.chunk_in.len() < p.read_nends as usize {
@@ -71,7 +123,13 @@ where
             .chunk_in_size_bytes_total
             .resize(p.read_nends as usize, 0);
     }
+    // Mate streams are checked for consistent record counts (FASTQ/FASTA with
+    // one stream per mate). STAR stops at the first EOF of either stream and
+    // reads out of bounds; star-rs reports a clean error instead.
+    let check_mates = p.read_files_type_n != 10 && n_real_streams >= p.read_nends as usize;
 
+    let mut line = Vec::<u8>::new();
+    let mut eof_logged = false;
     let retain_chunk_inputs = real_context.is_none();
     while !chunk.no_reads_left {
         if p.out_filter_by_sjout_stage < 2 {
@@ -81,9 +139,27 @@ where
             }
 
             loop {
-                let next_char = match read_in[0].fill_buf().map_err(|e| e.to_string())? {
-                    [] => break,
-                    buf => buf[0],
+                let next_char = match peek_byte(&mut *read_in[0])? {
+                    None => {
+                        // STAR: peek() at EOF returns -1 and logs once; afterwards
+                        // the stream is !good() and the read loop is skipped.
+                        if !eof_logged {
+                            eof_logged = true;
+                            result.log_main.push_str(&format!(
+                                "Thread #{} end of input stream, nextChar=-1\n",
+                                chunk.i_thread
+                            ));
+                        }
+                        if check_mates && p.out_filter_by_sjout_stage != 2 {
+                            for imate in 1..p.read_nends as usize {
+                                if matches!(peek_byte(&mut *read_in[imate])?, Some(b'@' | b'>')) {
+                                    return Err(MATES_INCONSISTENT_ERR.to_string());
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    Some(byte) => byte,
                 };
                 let chunk_limit = p.chunk_in_size_bytes.max(1);
                 if chunk.chunk_in_size_bytes_total[0] >= chunk_limit
@@ -93,63 +169,77 @@ where
                 {
                     break;
                 }
-                if p.read_map_number != 0 && p.i_read_all == p.read_map_number {
+                if p.i_read_all == p.read_map_number {
                     break;
                 } else if p.read_files_type_n == 10 && p.out_filter_by_sjout_stage != 2 {
                     if next_char == b'@' {
-                        let mut discard = String::new();
-                        read_in[0]
-                            .read_line(&mut discard)
-                            .map_err(|e| e.to_string())?;
+                        readalignchunk_processchunks_skipline(&mut *read_in[0]).map_err(io_err)?;
                         continue;
                     }
 
-                    let mut lines = Vec::new();
-                    let mut line1 = String::new();
-                    if read_in[0]
-                        .read_line(&mut line1)
-                        .map_err(|e| e.to_string())?
-                        == 0
-                    {
+                    line.clear();
+                    if read_in[0].read_until(b'\n', &mut line).map_err(io_err)? == 0 {
                         break;
                     }
-                    if line1.trim_end() == "FILE" {
+                    strip_newline(&mut line);
+                    let toks = token_ranges(&line);
+                    if toks.is_empty() {
+                        // blank line: `>>` in STAR skips it
+                        continue;
+                    }
+                    if &line[toks[0].0..toks[0].1] == b"FILE" {
                         new_file = true;
+                        if let Some(&(a, b)) = toks.get(1) {
+                            if let Some(v) = std::str::from_utf8(&line[a..b])
+                                .ok()
+                                .and_then(|v| v.parse::<u32>().ok())
+                            {
+                                p.read_files_index = v;
+                            }
+                        }
                     } else {
-                        lines.push(line1);
                         p.i_read_all += 1;
+                        let mut lines = vec![std::mem::take(&mut line)];
                         for _ in 1..p.read_nmates {
-                            let mut line = String::new();
-                            read_in[0].read_line(&mut line).map_err(|e| e.to_string())?;
-                            lines.push(line);
+                            let mut mate_line = Vec::new();
+                            read_in[0]
+                                .read_until(b'\n', &mut mate_line)
+                                .map_err(io_err)?;
+                            strip_newline(&mut mate_line);
+                            lines.push(mate_line);
                         }
 
-                        let mut first_name = String::new();
+                        let mut first_name: Vec<u8> = Vec::new();
                         let mut first_flag = 0u64;
                         let mut imate1 = 0usize;
-                        for (imate, line) in lines.iter().enumerate() {
-                            let fields: Vec<&str> = line.split_whitespace().collect();
-                            if fields.len() < 11 {
+                        for (imate, sam_line) in lines.iter().enumerate() {
+                            let toks = token_ranges(sam_line);
+                            if toks.len() < 11 {
                                 return Err(format!(
                                     "EXITING because of FATAL ERROR in input reads: wrong SAM line format for read # {}\n",
                                     p.i_read_all
                                 ));
                             }
-                            let str1 = fields[0].to_string();
-                            let flag1 = fields[1].parse::<u64>().map_err(|_| {
-                                format!(
-                                    "EXITING because of FATAL ERROR in input BAM file: could not parse FLAG for read {}\n",
-                                    str1
-                                )
-                            })?;
+                            let field = |k: usize| &sam_line[toks[k].0..toks[k].1];
+                            let str1 = field(0);
+                            let flag1 = std::str::from_utf8(field(1))
+                                .ok()
+                                .and_then(|v| v.parse::<u64>().ok())
+                                .ok_or_else(|| {
+                                    format!(
+                                        "EXITING because of FATAL ERROR in input BAM file: could not parse FLAG for read {}\n",
+                                        String::from_utf8_lossy(str1)
+                                    )
+                                })?;
                             if imate == 0 {
-                                first_name = str1.clone();
+                                first_name = str1.to_vec();
                                 first_flag = flag1;
                             } else {
                                 if first_name != str1 {
                                     return Err(format!(
                                         "EXITING because of FATAL ERROR in input BAM file: the consecutive lines in paired-end BAM have different read IDs:\n{}   vs   {}\n\n SOLUTION: fix BAM file formatting. Paired-end reads should be always consecutive lines, with exactly 2 lines per paired-end read",
-                                        first_name, str1
+                                        String::from_utf8_lossy(&first_name),
+                                        String::from_utf8_lossy(str1)
                                     ));
                                 }
                                 if !(((first_flag & 0x40) != 0 && (flag1 & 0x80) != 0)
@@ -157,7 +247,10 @@ where
                                 {
                                     return Err(format!(
                                         "EXITING because of FATAL ERROR in input BAM file: the consecutive lines in paired-end BAM have wrong mate FLAG bits:\n{}   {}   vs   {}   {}\n\n SOLUTION: fix BAM file formatting. Paired-end reads should be always consecutive lines, with exactly 2 lines per paired-end read. Mate1 should have 0x40 bit set in the FLAG, Mate2 should have 0x80 bit set in the FLAG",
-                                        first_name, first_flag, str1, flag1
+                                        String::from_utf8_lossy(&first_name),
+                                        first_flag,
+                                        String::from_utf8_lossy(str1),
+                                        flag1
                                     ));
                                 }
                             }
@@ -169,52 +262,71 @@ where
                             } else {
                                 imate1 = 0;
                             }
-                            let read_id = if p.out_sam_read_id == "Number" {
-                                format!("@{}", p.i_read_all)
+                            let out = &mut chunk.chunk_in[imate1];
+                            out.push(b'@');
+                            if p.out_sam_read_id == "Number" {
+                                out.extend_from_slice(p.i_read_all.to_string().as_bytes());
                             } else {
-                                format!("@{}", str1)
-                            };
-                            chunk.chunk_in[imate1].extend_from_slice(
+                                out.extend_from_slice(str1);
+                            }
+                            out.extend_from_slice(
                                 format!(
-                                    "{} {} {} {}",
-                                    read_id, p.i_read_all, pass_filter_illumina, p.read_files_index
+                                    " {} {} {}",
+                                    p.i_read_all, pass_filter_illumina, p.read_files_index as i32
                                 )
                                 .as_bytes(),
                             );
-                            let mut seq1 = fields[9].to_string();
-                            let mut qual1 = fields[10].to_string();
+                            let seq_raw = field(9);
+                            let qual_raw = field(10);
+                            // rest of the SAM line after QUAL, verbatim (STAR: getline)
+                            let attrs = &sam_line[toks[10].1..];
+                            out.extend_from_slice(attrs);
+                            out.push(b'\n');
                             if (flag1 & 0x10) != 0 {
-                                sequencefuns_l56_revcomplementnucleotides(&mut seq1);
-                                qual1 = qual1.chars().rev().collect();
-                            }
-                            let attrs = if fields.len() > 11 {
-                                format!(" {}", fields[11..].join(" "))
+                                let start = out.len();
+                                out.resize(start + seq_raw.len(), 0);
+                                sequencefuns_l16_revcomplementnucleotides(
+                                    seq_raw,
+                                    &mut out[start..],
+                                    seq_raw.len() as u64,
+                                );
+                                out.extend_from_slice(b"\n+\n");
+                                out.extend(qual_raw.iter().rev());
                             } else {
-                                String::new()
-                            };
-                            chunk.chunk_in[imate1].extend_from_slice(
-                                format!("{}\n{}\n+\n{}\n", attrs, seq1, qual1).as_bytes(),
-                            );
+                                out.extend_from_slice(seq_raw);
+                                out.extend_from_slice(b"\n+\n");
+                                out.extend_from_slice(qual_raw);
+                            }
+                            out.push(b'\n');
                             chunk.chunk_in_size_bytes_total[imate1] =
                                 chunk.chunk_in[imate1].len() as u64;
                         }
                     }
                 } else if next_char == b'@' {
                     p.i_read_all += 1;
+                    if check_mates {
+                        for imate in 1..p.read_nends as usize {
+                            if peek_byte(&mut *read_in[imate])?.is_none() {
+                                return Err(MATES_INCONSISTENT_ERR.to_string());
+                            }
+                        }
+                    }
                     if p.out_filter_by_sjout_stage != 2 {
-                        let mut name_line = String::new();
-                        read_in[0]
-                            .read_line(&mut name_line)
-                            .map_err(|e| e.to_string())?;
-                        let mut fields = name_line.split_whitespace();
-                        let mut read_id = fields.next().unwrap_or_default().to_string();
-                        readalignchunk_processchunks_l298_removestringendcontrol(&mut read_id);
+                        line.clear();
+                        read_in[0].read_until(b'\n', &mut line).map_err(io_err)?;
+                        strip_newline(&mut line);
+                        let toks = token_ranges(&line);
+                        let mut read_id: Vec<u8> = toks
+                            .first()
+                            .map(|&(a, b)| line[a..b].to_vec())
+                            .unwrap_or_default();
+                        readalignchunk_processchunks_removestringendcontrol_bytes(&mut read_id);
                         if p.out_sam_read_id_number {
-                            read_id = format!("@{}", p.i_read_all);
+                            read_id = format!("@{}", p.i_read_all).into_bytes();
                         }
                         let mut pass_filter_illumina = 'N';
-                        if let Some(field2) = fields.next() {
-                            let bytes = field2.as_bytes();
+                        if let Some(&(a, b)) = toks.get(1) {
+                            let bytes = &line[a..b];
                             if bytes.len() >= 4
                                 && bytes[1] == b':'
                                 && bytes[2] == b'Y'
@@ -223,16 +335,19 @@ where
                                 pass_filter_illumina = 'Y';
                             }
                         }
-                        read_id.push_str(&format!(
-                            " {} {} {}",
-                            p.i_read_all, pass_filter_illumina, p.read_files_index
-                        ));
+                        read_id.extend_from_slice(
+                            format!(
+                                " {} {} {}",
+                                p.i_read_all, pass_filter_illumina, p.read_files_index as i32
+                            )
+                            .as_bytes(),
+                        );
                         for imate in 1..p.read_nends as usize {
                             readalignchunk_processchunks_skipline(&mut *read_in[imate])
-                                .map_err(|e| e.to_string())?;
+                                .map_err(io_err)?;
                         }
                         for imate in 0..p.read_nends as usize {
-                            chunk.chunk_in[imate].extend_from_slice(read_id.as_bytes());
+                            chunk.chunk_in[imate].extend_from_slice(&read_id);
                             chunk.chunk_in[imate].push(b'\n');
                         }
                     }
@@ -242,66 +357,67 @@ where
                                 &mut *read_in[imate],
                                 &mut chunk.chunk_in[imate],
                             )
-                            .map_err(|e| e.to_string())?;
+                            .map_err(io_err)?;
                         }
                         readalignchunk_processchunks_fastqreadonelineappend(
                             &mut *read_in[imate],
                             &mut chunk.chunk_in[imate],
                         )
-                        .map_err(|e| e.to_string())?;
+                        .map_err(io_err)?;
                         readalignchunk_processchunks_skipline(&mut *read_in[imate])
-                            .map_err(|e| e.to_string())?;
+                            .map_err(io_err)?;
                         chunk.chunk_in[imate].extend_from_slice(b"+\n");
                         readalignchunk_processchunks_fastqreadonelineappend(
                             &mut *read_in[imate],
                             &mut chunk.chunk_in[imate],
                         )
-                        .map_err(|e| e.to_string())?;
+                        .map_err(io_err)?;
                         chunk.chunk_in_size_bytes_total[imate] = chunk.chunk_in[imate].len() as u64;
                     }
                 } else if next_char == b'>' {
                     p.i_read_all += 1;
+                    if check_mates {
+                        for imate in 1..p.read_nends as usize {
+                            if peek_byte(&mut *read_in[imate])?.is_none() {
+                                return Err(MATES_INCONSISTENT_ERR.to_string());
+                            }
+                        }
+                    }
                     for imate in 0..p.read_nends as usize {
                         if p.out_filter_by_sjout_stage != 2 {
-                            let mut header = String::new();
+                            line.clear();
                             read_in[imate]
-                                .read_line(&mut header)
-                                .map_err(|e| e.to_string())?;
-                            let head_word = header.split_whitespace().next().unwrap_or_default();
-                            let read_id = if p.out_sam_read_id == "Number" {
-                                format!(">{}", p.i_read_all)
-                            } else {
-                                head_word.to_string()
-                            };
-                            chunk.chunk_in[imate].extend_from_slice(
+                                .read_until(b'\n', &mut line)
+                                .map_err(io_err)?;
+                            strip_newline(&mut line);
+                            let out = &mut chunk.chunk_in[imate];
+                            if p.out_sam_read_id == "Number" {
+                                out.extend_from_slice(format!(">{}", p.i_read_all).as_bytes());
+                            } else if let Some(&(a, b)) = token_ranges(&line).first() {
+                                out.extend_from_slice(&line[a..b]);
+                            }
+                            out.extend_from_slice(
                                 format!(
-                                    "{} {} {} {} \n",
-                                    read_id, p.i_read_all, 'N', p.read_files_index
+                                    " {} {} {} \n",
+                                    p.i_read_all, 'N', p.read_files_index as i32
                                 )
                                 .as_bytes(),
                             );
                         }
+                        // multi-line FASTA is converted to a single line
                         loop {
-                            let fasta_next =
-                                match read_in[imate].fill_buf().map_err(|e| e.to_string())? {
-                                    [] => break,
-                                    buf => buf[0],
-                                };
-                            if matches!(fasta_next, b'@' | b'>' | b' ' | b'\n') {
-                                break;
+                            match peek_byte(&mut *read_in[imate])? {
+                                None | Some(b'@' | b'>' | b' ' | b'\n') => break,
+                                Some(_) => {}
                             }
-                            let start = chunk.chunk_in[imate].len();
-                            read_in[imate]
-                                .read_until(b'\n', &mut chunk.chunk_in[imate])
-                                .map_err(|e| e.to_string())?;
-                            while chunk.chunk_in[imate]
-                                .last()
-                                .is_some_and(|&byte| byte == b'\n' || byte < 33)
-                            {
-                                chunk.chunk_in[imate].pop();
+                            let out = &mut chunk.chunk_in[imate];
+                            read_in[imate].read_until(b'\n', out).map_err(io_err)?;
+                            if out.last() == Some(&b'\n') {
+                                out.pop();
                             }
-                            if chunk.chunk_in[imate].len() == start {
-                                break;
+                            // remove one control char at the end if present (STAR)
+                            if out.last().is_some_and(|&byte| byte < 33) {
+                                out.pop();
                             }
                         }
                         chunk.chunk_in[imate].push(b'\n');
@@ -310,29 +426,36 @@ where
                 } else if next_char == b' ' || next_char == b'\n' {
                     result.log_main.push_str(&format!(
                         "Thread #{} end of input stream, nextChar={}\n",
-                        chunk.i_thread, next_char
+                        chunk.i_thread, next_char as i8
                     ));
                     break;
                 } else {
-                    let mut marker_line = String::new();
-                    read_in[0]
-                        .read_line(&mut marker_line)
-                        .map_err(|e| e.to_string())?;
-                    let mut parts = marker_line.splitn(2, char::is_whitespace);
-                    let word1 = parts.next().unwrap_or_default();
-                    if word1 == "FILE" {
+                    line.clear();
+                    read_in[0].read_until(b'\n', &mut line).map_err(io_err)?;
+                    strip_newline(&mut line);
+                    let toks = token_ranges(&line);
+                    let word1: &[u8] = toks.first().map(|&(a, b)| &line[a..b]).unwrap_or(b"");
+                    if word1 == b"FILE" {
                         new_file = true;
-                        p.read_files_index = parts
-                            .next()
-                            .and_then(|v| v.split_whitespace().next())
-                            .and_then(|v| v.parse::<u32>().ok())
-                            .unwrap_or(p.read_files_index);
+                        if let Some(&(a, b)) = toks.get(1) {
+                            if let Some(v) = std::str::from_utf8(&line[a..b])
+                                .ok()
+                                .and_then(|v| v.parse::<u32>().ok())
+                            {
+                                p.read_files_index = v;
+                            }
+                        }
                     } else {
+                        let rest_start = toks.first().map(|&(_, b)| b).unwrap_or(0);
+                        let mut rest = &line[rest_start..];
+                        if rest.first().is_some_and(|&b| is_cspace(b)) {
+                            rest = &rest[1..];
+                        }
                         return Err(format!(
                             "EXITING because of FATAL ERROR in input reads: wrong read ID line format: the read ID lines should start with @ or > \nOffending line for read # {}\n{} {}\nSOLUTION: verify and correct the input read files\n",
                             p.i_read_all + 1,
-                            word1,
-                            parts.next().unwrap_or_default()
+                            String::from_utf8_lossy(word1),
+                            String::from_utf8_lossy(rest)
                         ));
                     }
                 }
@@ -349,18 +472,9 @@ where
                         result
                             .log_main
                             .push_str(&format!("mate {}:   {}\n", imate + 1, file_name));
-                        if imate > 0 && imate < read_in.len() {
-                            let mut marker_line = String::new();
-                            read_in[imate]
-                                .read_line(&mut marker_line)
-                                .map_err(|e| e.to_string())?;
-                            let mut parts = marker_line.split_whitespace();
-                            if parts.next() == Some("FILE") {
-                                p.read_files_index = parts
-                                    .next()
-                                    .and_then(|v| v.parse::<u32>().ok())
-                                    .unwrap_or(p.read_files_index);
-                            }
+                        if imate > 0 && imate < n_real_streams {
+                            readalignchunk_processchunks_skipline(&mut *read_in[imate])
+                                .map_err(io_err)?;
                         }
                     }
                     new_file = false;
@@ -496,6 +610,12 @@ pub fn readalignchunk_processchunks_skipline<R: std::io::BufRead + ?Sized>(
         if done {
             return Ok(());
         }
+    }
+}
+
+pub fn readalignchunk_processchunks_removestringendcontrol_bytes(str_: &mut Vec<u8>) {
+    if str_.last().is_some_and(|&byte| byte < 33) {
+        str_.pop();
     }
 }
 

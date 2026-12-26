@@ -35,27 +35,18 @@ where
         )?;
     }
 
-    let chunk_inputs: Vec<&[u8]> = chunk
-        .chunk_in
-        .iter()
-        .map(|input| {
-            let ptr = input.as_ptr();
-            let len = input.len();
-            // SAFETY: the cursors below only read from chunk_in while mapChunk
-            // mutates disjoint output/alignment fields. The existing STAR chunk
-            // input buffers are not resized or written after this point.
-            unsafe { std::slice::from_raw_parts(ptr, len) }
-        })
-        .collect();
+    // Move the input buffers out of `chunk` while it is mutably borrowed by the
+    // mapping code (no aliasing, no unsafe), and put them back afterwards.
+    let chunk_inputs = std::mem::take(&mut chunk.chunk_in);
     let mut real_read_inputs: Vec<std::io::Cursor<&[u8]>> = chunk_inputs
         .iter()
-        .map(|input| std::io::Cursor::new(*input))
+        .map(|input| std::io::Cursor::new(input.as_slice()))
         .collect();
     let mut read_streams: Vec<&mut dyn std::io::BufRead> = real_read_inputs
         .iter_mut()
         .map(|input| input as &mut dyn std::io::BufRead)
         .collect();
-    readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams(
+    let result = readalignchunk_mapchunk_l7_readalignchunk_mapchunk_with_read_streams(
         chunk,
         p,
         stats_all,
@@ -63,7 +54,11 @@ where
         one_read,
         real_context,
         &mut read_streams,
-    )
+    );
+    drop(read_streams);
+    drop(real_read_inputs);
+    chunk.chunk_in = chunk_inputs;
+    result
 }
 
 #[doc = "STAR direct API helper: map a chunk using caller-supplied FASTQ-like read streams instead of chunk_in buffers."]
@@ -211,46 +206,50 @@ where
                                     request.is_best_chim_align,
                                     &p_one_read,
                                 );
-                            for bam_request in &chim_bam.bam_requests {
-                                let bam = readalign_alignbam_l47_readalign_alignbam(
-                                    &mut chunk.ra,
-                                    &p_one_read,
-                                    map_gen,
-                                    &bam_request.transcript,
-                                    bam_request.n_tr_out,
-                                    bam_request.i_tr_out,
-                                    bam_request.tr_chr_start,
-                                    bam_request.mate_chr,
-                                    bam_request.mate_start,
-                                    bam_request.mate_strand,
-                                    bam_request.align_type,
-                                    bam_request.mate_map,
-                                    &p_one_read.out_sam_attr_order,
-                                )?;
-                                for iline in 0..bam.n_lines as usize {
-                                    let bam_size = bam.record_sizes[iline] as u64;
-                                    if bam_size == 0 {
-                                        continue;
-                                    }
-                                    if let Some(out_bam_unsorted) =
-                                        chunk.chunk_out_bam_unsorted.as_mut()
-                                    {
-                                        bamoutput_l52_bamoutput_unsortedonealign(
-                                            out_bam_unsorted,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            bam_size,
-                                        )?;
-                                    }
-                                    if p_one_read.out_bam_coord {
-                                        bamoutput_l77_bamoutput_coordonealign(
-                                            &mut chunk.chunk_out_bam_coord,
-                                            &mut p_one_read,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            chunk.ra.i_read_all,
-                                        )?;
-                                    }
+                            let chim_records = chimericalign_chimericbamoutput_records(
+                                &chim_bam,
+                                &map_gen.chr_name,
+                                |bam_request| {
+                                    readalign_alignbam_l47_readalign_alignbam(
+                                        &mut chunk.ra,
+                                        &p_one_read,
+                                        map_gen,
+                                        &bam_request.transcript,
+                                        bam_request.n_tr_out,
+                                        bam_request.i_tr_out,
+                                        bam_request.tr_chr_start,
+                                        bam_request.mate_chr,
+                                        bam_request.mate_start,
+                                        bam_request.mate_strand,
+                                        bam_request.align_type,
+                                        bam_request.mate_map,
+                                        &p_one_read.out_sam_attr_order,
+                                    )
+                                },
+                            )?;
+                            for record in &chim_records {
+                                let bam_size = record.len() as u64;
+                                if bam_size == 0 {
+                                    continue;
+                                }
+                                if let Some(out_bam_unsorted) =
+                                    chunk.chunk_out_bam_unsorted.as_mut()
+                                {
+                                    bamoutput_l52_bamoutput_unsortedonealign(
+                                        out_bam_unsorted,
+                                        record,
+                                        bam_size,
+                                        bam_size,
+                                    )?;
+                                }
+                                if p_one_read.out_bam_coord {
+                                    bamoutput_l77_bamoutput_coordonealign(
+                                        &mut chunk.chunk_out_bam_coord,
+                                        &mut p_one_read,
+                                        record,
+                                        bam_size,
+                                        chunk.ra.i_read_all,
+                                    )?;
                                 }
                             }
                         }
@@ -260,46 +259,50 @@ where
                             .chimeric_junction_output
                             .push_str(&mult_output.chim_junction);
                         for chim_bam in &mult_output.bam_outputs {
-                            for bam_request in &chim_bam.bam_requests {
-                                let bam = readalign_alignbam_l47_readalign_alignbam(
-                                    &mut chunk.ra,
-                                    &p_one_read,
-                                    map_gen,
-                                    &bam_request.transcript,
-                                    bam_request.n_tr_out,
-                                    bam_request.i_tr_out,
-                                    bam_request.tr_chr_start,
-                                    bam_request.mate_chr,
-                                    bam_request.mate_start,
-                                    bam_request.mate_strand,
-                                    bam_request.align_type,
-                                    bam_request.mate_map,
-                                    &p_one_read.out_sam_attr_order,
-                                )?;
-                                for iline in 0..bam.n_lines as usize {
-                                    let bam_size = bam.record_sizes[iline] as u64;
-                                    if bam_size == 0 {
-                                        continue;
-                                    }
-                                    if let Some(out_bam_unsorted) =
-                                        chunk.chunk_out_bam_unsorted.as_mut()
-                                    {
-                                        bamoutput_l52_bamoutput_unsortedonealign(
-                                            out_bam_unsorted,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            bam_size,
-                                        )?;
-                                    }
-                                    if p_one_read.out_bam_coord {
-                                        bamoutput_l77_bamoutput_coordonealign(
-                                            &mut chunk.chunk_out_bam_coord,
-                                            &mut p_one_read,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            chunk.ra.i_read_all,
-                                        )?;
-                                    }
+                            let chim_records = chimericalign_chimericbamoutput_records(
+                                &chim_bam,
+                                &map_gen.chr_name,
+                                |bam_request| {
+                                    readalign_alignbam_l47_readalign_alignbam(
+                                        &mut chunk.ra,
+                                        &p_one_read,
+                                        map_gen,
+                                        &bam_request.transcript,
+                                        bam_request.n_tr_out,
+                                        bam_request.i_tr_out,
+                                        bam_request.tr_chr_start,
+                                        bam_request.mate_chr,
+                                        bam_request.mate_start,
+                                        bam_request.mate_strand,
+                                        bam_request.align_type,
+                                        bam_request.mate_map,
+                                        &p_one_read.out_sam_attr_order,
+                                    )
+                                },
+                            )?;
+                            for record in &chim_records {
+                                let bam_size = record.len() as u64;
+                                if bam_size == 0 {
+                                    continue;
+                                }
+                                if let Some(out_bam_unsorted) =
+                                    chunk.chunk_out_bam_unsorted.as_mut()
+                                {
+                                    bamoutput_l52_bamoutput_unsortedonealign(
+                                        out_bam_unsorted,
+                                        record,
+                                        bam_size,
+                                        bam_size,
+                                    )?;
+                                }
+                                if p_one_read.out_bam_coord {
+                                    bamoutput_l77_bamoutput_coordonealign(
+                                        &mut chunk.chunk_out_bam_coord,
+                                        &mut p_one_read,
+                                        record,
+                                        bam_size,
+                                        chunk.ra.i_read_all,
+                                    )?;
                                 }
                             }
                         }
@@ -323,46 +326,50 @@ where
                                     request.is_best_chim_align,
                                     &p_one_read,
                                 );
-                            for bam_request in &chim_bam.bam_requests {
-                                let bam = readalign_alignbam_l47_readalign_alignbam(
-                                    &mut chunk.ra,
-                                    &p_one_read,
-                                    map_gen,
-                                    &bam_request.transcript,
-                                    bam_request.n_tr_out,
-                                    bam_request.i_tr_out,
-                                    bam_request.tr_chr_start,
-                                    bam_request.mate_chr,
-                                    bam_request.mate_start,
-                                    bam_request.mate_strand,
-                                    bam_request.align_type,
-                                    bam_request.mate_map,
-                                    &p_one_read.out_sam_attr_order,
-                                )?;
-                                for iline in 0..bam.n_lines as usize {
-                                    let bam_size = bam.record_sizes[iline] as u64;
-                                    if bam_size == 0 {
-                                        continue;
-                                    }
-                                    if let Some(out_bam_unsorted) =
-                                        chunk.chunk_out_bam_unsorted.as_mut()
-                                    {
-                                        bamoutput_l52_bamoutput_unsortedonealign(
-                                            out_bam_unsorted,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            bam_size,
-                                        )?;
-                                    }
-                                    if p_one_read.out_bam_coord {
-                                        bamoutput_l77_bamoutput_coordonealign(
-                                            &mut chunk.chunk_out_bam_coord,
-                                            &mut p_one_read,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            chunk.ra.i_read_all,
-                                        )?;
-                                    }
+                            let chim_records = chimericalign_chimericbamoutput_records(
+                                &chim_bam,
+                                &map_gen.chr_name,
+                                |bam_request| {
+                                    readalign_alignbam_l47_readalign_alignbam(
+                                        &mut chunk.ra,
+                                        &p_one_read,
+                                        map_gen,
+                                        &bam_request.transcript,
+                                        bam_request.n_tr_out,
+                                        bam_request.i_tr_out,
+                                        bam_request.tr_chr_start,
+                                        bam_request.mate_chr,
+                                        bam_request.mate_start,
+                                        bam_request.mate_strand,
+                                        bam_request.align_type,
+                                        bam_request.mate_map,
+                                        &p_one_read.out_sam_attr_order,
+                                    )
+                                },
+                            )?;
+                            for record in &chim_records {
+                                let bam_size = record.len() as u64;
+                                if bam_size == 0 {
+                                    continue;
+                                }
+                                if let Some(out_bam_unsorted) =
+                                    chunk.chunk_out_bam_unsorted.as_mut()
+                                {
+                                    bamoutput_l52_bamoutput_unsortedonealign(
+                                        out_bam_unsorted,
+                                        record,
+                                        bam_size,
+                                        bam_size,
+                                    )?;
+                                }
+                                if p_one_read.out_bam_coord {
+                                    bamoutput_l77_bamoutput_coordonealign(
+                                        &mut chunk.chunk_out_bam_coord,
+                                        &mut p_one_read,
+                                        record,
+                                        bam_size,
+                                        chunk.ra.i_read_all,
+                                    )?;
                                 }
                             }
                         }
@@ -372,46 +379,50 @@ where
                             .chimeric_junction_output
                             .push_str(&mult_output.chim_junction);
                         for chim_bam in &mult_output.bam_outputs {
-                            for bam_request in &chim_bam.bam_requests {
-                                let bam = readalign_alignbam_l47_readalign_alignbam(
-                                    &mut chunk.ra,
-                                    &p_one_read,
-                                    map_gen,
-                                    &bam_request.transcript,
-                                    bam_request.n_tr_out,
-                                    bam_request.i_tr_out,
-                                    bam_request.tr_chr_start,
-                                    bam_request.mate_chr,
-                                    bam_request.mate_start,
-                                    bam_request.mate_strand,
-                                    bam_request.align_type,
-                                    bam_request.mate_map,
-                                    &p_one_read.out_sam_attr_order,
-                                )?;
-                                for iline in 0..bam.n_lines as usize {
-                                    let bam_size = bam.record_sizes[iline] as u64;
-                                    if bam_size == 0 {
-                                        continue;
-                                    }
-                                    if let Some(out_bam_unsorted) =
-                                        chunk.chunk_out_bam_unsorted.as_mut()
-                                    {
-                                        bamoutput_l52_bamoutput_unsortedonealign(
-                                            out_bam_unsorted,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            bam_size,
-                                        )?;
-                                    }
-                                    if p_one_read.out_bam_coord {
-                                        bamoutput_l77_bamoutput_coordonealign(
-                                            &mut chunk.chunk_out_bam_coord,
-                                            &mut p_one_read,
-                                            &bam.records[iline],
-                                            bam_size,
-                                            chunk.ra.i_read_all,
-                                        )?;
-                                    }
+                            let chim_records = chimericalign_chimericbamoutput_records(
+                                &chim_bam,
+                                &map_gen.chr_name,
+                                |bam_request| {
+                                    readalign_alignbam_l47_readalign_alignbam(
+                                        &mut chunk.ra,
+                                        &p_one_read,
+                                        map_gen,
+                                        &bam_request.transcript,
+                                        bam_request.n_tr_out,
+                                        bam_request.i_tr_out,
+                                        bam_request.tr_chr_start,
+                                        bam_request.mate_chr,
+                                        bam_request.mate_start,
+                                        bam_request.mate_strand,
+                                        bam_request.align_type,
+                                        bam_request.mate_map,
+                                        &p_one_read.out_sam_attr_order,
+                                    )
+                                },
+                            )?;
+                            for record in &chim_records {
+                                let bam_size = record.len() as u64;
+                                if bam_size == 0 {
+                                    continue;
+                                }
+                                if let Some(out_bam_unsorted) =
+                                    chunk.chunk_out_bam_unsorted.as_mut()
+                                {
+                                    bamoutput_l52_bamoutput_unsortedonealign(
+                                        out_bam_unsorted,
+                                        record,
+                                        bam_size,
+                                        bam_size,
+                                    )?;
+                                }
+                                if p_one_read.out_bam_coord {
+                                    bamoutput_l77_bamoutput_coordonealign(
+                                        &mut chunk.chunk_out_bam_coord,
+                                        &mut p_one_read,
+                                        record,
+                                        bam_size,
+                                        chunk.ra.i_read_all,
+                                    )?;
                                 }
                             }
                         }
@@ -555,18 +566,23 @@ where
         }
 
         if p.out_filter_by_sjout_stage == 1 {
-            if chunk.chunk_out_sj1.n > chunk.chunk_out_sj.n_store {
+            // STAR tests chunkOutSJ1->N against chunkOutSJ->Nstore and grows
+            // chunkOutSJ, so chunkOutSJ1 (fixed at limitOutSJcollapsed) can
+            // overflow its array (upstream bug). Here sj1 is tested against and
+            // grown by its own capacity; the collapsed result is the same.
+            if chunk.chunk_out_sj1.n > chunk.chunk_out_sj1.n_store {
                 return Err("EXITING because of fatal error: buffer size for SJ output is too small\nSolution: increase input parameter --limitOutSJoneRead\n".to_string());
-            } else if chunk.chunk_out_sj1.n + p.limit_out_sj_one_read > chunk.chunk_out_sj.n_store
+            } else if chunk.chunk_out_sj1.n + p.limit_out_sj_one_read > chunk.chunk_out_sj1.n_store
                 || (read_status == -1 && chunk.no_reads_left)
             {
                 outsj_l36_outsj_collapsesj(&mut chunk.chunk_out_sj1)?;
-                if chunk.chunk_out_sj1.n + 2 * p.limit_out_sj_one_read > chunk.chunk_out_sj.n_store
+                if chunk.chunk_out_sj1.n + 2 * p.limit_out_sj_one_read
+                    > chunk.chunk_out_sj1.n_store
                 {
-                    outsj_l62_outsj_datasizeincrease(&mut chunk.chunk_out_sj);
+                    outsj_l62_outsj_datasizeincrease(&mut chunk.chunk_out_sj1);
                     result.log_main.push_str(&format!(
                         "Increased the size of chunkOutSJ to {}\n",
-                        chunk.chunk_out_sj.n_store
+                        chunk.chunk_out_sj1.n_store
                     ));
                 }
             }

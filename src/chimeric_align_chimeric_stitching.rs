@@ -39,12 +39,12 @@ pub fn chimericalign_chimericstitching_l3_chimericalign_chimericstitching(
     if chim.al1.exons[ex1][EX_IFRAG] < chim.al2.exons[ex2][EX_IFRAG] {
         chim.chim_motif = -1;
         chim.chim_j1 = if chim.al1.str_ == 1 {
-            chim.al1.exons[ex1][EX_G] - 1
+            chim.al1.exons[ex1][EX_G].wrapping_sub(1)
         } else {
             chim.al1.exons[ex1][EX_G] + chim.al1.exons[ex1][EX_L]
         };
         chim.chim_j2 = if chim.al2.str_ == 0 {
-            chim.al2.exons[ex2][EX_G] - 1
+            chim.al2.exons[ex2][EX_G].wrapping_sub(1)
         } else {
             chim.al2.exons[ex2][EX_G] + chim.al2.exons[ex2][EX_L]
         };
@@ -80,21 +80,34 @@ pub fn chimericalign_chimericstitching_l3_chimericalign_chimericstitching(
             let mut b0;
             let mut b1;
             if chim.al1.str_ == 0 {
-                b0 = gen_seq[(chim.al1.exons[ex1][EX_G] + j_r) as usize];
+                b0 = genome_base_padded(gen_seq, chim.al1.exons[ex1][EX_G] as i64 + j_r as i64);
             } else {
-                b0 = gen_seq
-                    [(chim.al1.exons[ex1][EX_G] + chim.al1.exons[ex1][EX_L] - 1 - j_r) as usize];
+                b0 = genome_base_padded(
+                    gen_seq,
+                    chim.al1.exons[ex1][EX_G] as i64 + chim.al1.exons[ex1][EX_L] as i64
+                        - 1
+                        - j_r as i64,
+                );
                 if b0 < 4 {
                     b0 = 3 - b0;
                 }
             }
 
             if chim.al2.str_ == 0 {
-                b1 = gen_seq[(chim.al2.exons[ex2][EX_G] - ro_start1 + ro_start0 + j_r) as usize];
+                b1 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64,
+                );
             } else {
-                b1 = gen_seq[(chim.al2.exons[ex2][EX_G] + chim.al2.exons[ex2][EX_L] - 1 + ro_start1
-                    - ro_start0
-                    - j_r) as usize];
+                b1 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 + chim.al2.exons[ex2][EX_L] as i64 - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64,
+                );
                 if b1 < 4 {
                     b1 = 3 - b1;
                 }
@@ -110,37 +123,65 @@ pub fn chimericalign_chimericstitching_l3_chimericalign_chimericstitching(
             let mut b11;
             let mut b12;
             if chim.al1.str_ == 0 {
-                b01 = gen_seq[(chim.al1.exons[ex1][EX_G] + j_r + 1) as usize];
-                b02 = gen_seq[(chim.al1.exons[ex1][EX_G] + j_r + 2) as usize];
+                b01 =
+                    genome_base_padded(gen_seq, chim.al1.exons[ex1][EX_G] as i64 + j_r as i64 + 1);
+                b02 =
+                    genome_base_padded(gen_seq, chim.al1.exons[ex1][EX_G] as i64 + j_r as i64 + 2);
             } else {
-                b01 = gen_seq[(chim.al1.exons[ex1][EX_G] + chim.al1.exons[ex1][EX_L] - 1 - j_r - 1)
-                    as usize];
+                b01 = genome_base_padded(
+                    gen_seq,
+                    chim.al1.exons[ex1][EX_G] as i64 + chim.al1.exons[ex1][EX_L] as i64
+                        - 1
+                        - j_r as i64
+                        - 1,
+                );
                 if b01 < 4 {
                     b01 = 3 - b01;
                 }
-                b02 = gen_seq[(chim.al1.exons[ex1][EX_G] + chim.al1.exons[ex1][EX_L] - 1 - j_r - 2)
-                    as usize];
+                b02 = genome_base_padded(
+                    gen_seq,
+                    chim.al1.exons[ex1][EX_G] as i64 + chim.al1.exons[ex1][EX_L] as i64
+                        - 1
+                        - j_r as i64
+                        - 2,
+                );
                 if b02 < 4 {
                     b02 = 3 - b02;
                 }
             }
             if chim.al2.str_ == 0 {
-                b11 =
-                    gen_seq[(chim.al2.exons[ex2][EX_G] - ro_start1 + ro_start0 + j_r - 1) as usize];
-                b12 = gen_seq[(chim.al2.exons[ex2][EX_G] - ro_start1 + ro_start0 + j_r) as usize];
+                b11 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64
+                        - 1,
+                );
+                b12 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 - ro_start1 as i64
+                        + ro_start0 as i64
+                        + j_r as i64,
+                );
             } else {
-                b11 = gen_seq[(chim.al2.exons[ex2][EX_G] + chim.al2.exons[ex2][EX_L] - 1
-                    + ro_start1
-                    - ro_start0
-                    - j_r
-                    + 1) as usize];
+                b11 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 + chim.al2.exons[ex2][EX_L] as i64 - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64
+                        + 1,
+                );
                 if b11 < 4 {
                     b11 = 3 - b11;
                 }
-                b12 = gen_seq[(chim.al2.exons[ex2][EX_G] + chim.al2.exons[ex2][EX_L] - 1
-                    + ro_start1
-                    - ro_start0
-                    - j_r) as usize];
+                b12 = genome_base_padded(
+                    gen_seq,
+                    chim.al2.exons[ex2][EX_G] as i64 + chim.al2.exons[ex2][EX_L] as i64 - 1
+                        + ro_start1 as i64
+                        - ro_start0 as i64
+                        - j_r as i64,
+                );
                 if b12 < 4 {
                     b12 = 3 - b12;
                 }
@@ -176,41 +217,45 @@ pub fn chimericalign_chimericstitching_l3_chimericalign_chimericstitching(
         }
 
         if chim.al1.str_ == 1 {
-            chim.al1.exons[ex1][EX_R] += chim.al1.exons[ex1][EX_L] - j_rbest - 1;
-            chim.al1.exons[ex1][EX_G] += chim.al1.exons[ex1][EX_L] - j_rbest - 1;
+            chim.al1.exons[ex1][EX_R] = chim.al1.exons[ex1][EX_R]
+                .wrapping_add(chim.al1.exons[ex1][EX_L].wrapping_sub(j_rbest + 1));
+            chim.al1.exons[ex1][EX_G] = chim.al1.exons[ex1][EX_G]
+                .wrapping_add(chim.al1.exons[ex1][EX_L].wrapping_sub(j_rbest + 1));
             chim.al1.exons[ex1][EX_L] = j_rbest + 1;
-            chim.chim_j1 = chim.al1.exons[ex1][EX_G] - 1;
+            chim.chim_j1 = chim.al1.exons[ex1][EX_G].wrapping_sub(1);
         } else {
             chim.al1.exons[ex1][EX_L] = j_rbest + 1;
             chim.chim_j1 = chim.al1.exons[ex1][EX_G] + chim.al1.exons[ex1][EX_L];
         }
 
         if chim.al2.str_ == 0 {
-            chim.al2.exons[ex2][EX_R] += ro_start0 + j_rbest + 1 - ro_start1;
-            chim.al2.exons[ex2][EX_G] += ro_start0 + j_rbest + 1 - ro_start1;
+            chim.al2.exons[ex2][EX_R] = chim.al2.exons[ex2][EX_R]
+                .wrapping_add((ro_start0 + j_rbest + 1).wrapping_sub(ro_start1));
+            chim.al2.exons[ex2][EX_G] = chim.al2.exons[ex2][EX_G]
+                .wrapping_add((ro_start0 + j_rbest + 1).wrapping_sub(ro_start1));
             chim.al2.exons[ex2][EX_L] =
-                ro_start1 + chim.al2.exons[ex2][EX_L] - ro_start0 - j_rbest - 1;
-            chim.chim_j2 = chim.al2.exons[ex2][EX_G] - 1;
+                (ro_start1 + chim.al2.exons[ex2][EX_L]).wrapping_sub(ro_start0 + j_rbest + 1);
+            chim.chim_j2 = chim.al2.exons[ex2][EX_G].wrapping_sub(1);
         } else {
             chim.al2.exons[ex2][EX_L] =
-                ro_start1 + chim.al2.exons[ex2][EX_L] - ro_start0 - j_rbest - 1;
+                (ro_start1 + chim.al2.exons[ex2][EX_L]).wrapping_sub(ro_start0 + j_rbest + 1);
             chim.chim_j2 = chim.al2.exons[ex2][EX_G] + chim.al2.exons[ex2][EX_L];
         }
 
         let mut repeat = 0_u64;
         while repeat < 100 {
             let mut b0 = if chim.al1.str_ == 0 {
-                gen_seq[(chim.chim_j1 as u64 + repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j1 as u64) as i64 + repeat as i64)
             } else {
-                gen_seq[(chim.chim_j1 as u64 - repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j1 as u64) as i64 - repeat as i64)
             };
             if chim.al1.str_ != 0 && b0 < 4 {
                 b0 = 3 - b0;
             }
             let mut b1 = if chim.al2.str_ == 0 {
-                gen_seq[(chim.chim_j2 as u64 + 1 + repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j2 as u64) as i64 + 1 + repeat as i64)
             } else {
-                gen_seq[(chim.chim_j2 as u64 - 1 - repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j2 as u64) as i64 - 1 - repeat as i64)
             };
             if chim.al2.str_ != 0 && b1 < 4 {
                 b1 = 3 - b1;
@@ -225,17 +270,17 @@ pub fn chimericalign_chimericstitching_l3_chimericalign_chimericstitching(
         repeat = 0;
         while repeat < 100 {
             let mut b0 = if chim.al1.str_ == 0 {
-                gen_seq[(chim.chim_j1 as u64 - 1 - repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j1 as u64) as i64 - 1 - repeat as i64)
             } else {
-                gen_seq[(chim.chim_j1 as u64 + 1 + repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j1 as u64) as i64 + 1 + repeat as i64)
             };
             if chim.al1.str_ != 0 && b0 < 4 {
                 b0 = 3 - b0;
             }
             let mut b1 = if chim.al2.str_ == 0 {
-                gen_seq[(chim.chim_j2 as u64 - repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j2 as u64) as i64 - repeat as i64)
             } else {
-                gen_seq[(chim.chim_j2 as u64 + repeat) as usize]
+                genome_base_padded(gen_seq, (chim.chim_j2 as u64) as i64 + repeat as i64)
             };
             if chim.al2.str_ != 0 && b1 < 4 {
                 b1 = 3 - b1;

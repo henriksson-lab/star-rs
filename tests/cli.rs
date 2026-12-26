@@ -1686,6 +1686,7 @@ fn cli_align_reads_writes_unmapped_fastx_output() {
     let unmapped = std::fs::read_to_string(dir.join("unmapped_out/Unmapped.out.mate1")).unwrap();
     assert!(unmapped.starts_with("@r_un 0:"));
     assert!(unmapped.contains("\nTTTTTTTT\n+\nFFFFFFFF\n"));
+    // STAR 2.7.11b classifies this read as "too short" (verified with the binary)
     assert!(aligned
         .log_final_out
         .contains("Number of reads unmapped: too short |\t1")); // matches upstream STAR 2.7.11b

@@ -816,100 +816,15 @@ pub fn star_l58_main(
     let mut thread_chunks = crate::thread_control::ThreadControl::default();
 
     if p.run_restart_type != 1 {
-        let (input_mates, mut input_readers) = if map_chunks_injected {
-            (Vec::new(), None)
-        } else if !p.read_files_command_string.is_empty() {
-            let mut input_mates = vec![String::new(); p.read_nends as usize];
-            for imate in 0..p.read_nends as usize {
-                for ifile in 0..p.read_files_n as usize {
-                    let file_name = p
-                        .read_files_names
-                        .get(imate)
-                        .and_then(|v| v.get(ifile))
-                        .ok_or_else(|| {
-                            "EXITING: because of fatal INPUT file error: could not open read file: \nSOLUTION: check that this file exists and has read permision.\n".to_string()
-                        })?;
-                    input_mates[imate].push_str(&format!("FILE {}\n", ifile));
-                    let contents = if p.read_files_command.first().map(|s| s.as_str()) == Some("-")
-                        && p.read_files_command_string.trim() == "cat"
-                    {
-                        crate::io_utils::read_to_string_auto_gzip(file_name).map_err(|_| {
-                            format!(
-                                "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
-                                file_name
-                            )
-                        })?
-                    } else {
-                        let command_words = if p.read_files_command.first().map(|s| s.as_str())
-                            == Some("-")
-                            && p.read_files_command_string.trim() == "cat"
-                        {
-                            vec!["cat".to_string()]
-                        } else {
-                            p.read_files_command.clone()
-                        };
-                        if command_words.is_empty() {
-                            crate::io_utils::read_to_string_auto_gzip(file_name).map_err(|_| {
-                                format!(
-                                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                                    file_name
-                                )
-                            })?
-                        } else {
-                            let output = std::process::Command::new(&command_words[0])
-                                .args(&command_words[1..])
-                                .arg(file_name)
-                                .output()
-                                .map_err(|e| {
-                                    format!(
-                                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
-                                        command_words.join(" "),
-                                        file_name,
-                                        e
-                                    )
-                                })?;
-                            if !output.status.success() {
-                                return Err(format!(
-                                    "EXITING: because of fatal EXECUTION error: readFilesCommand {} failed for {}\n",
-                                    command_words.join(" "),
-                                    file_name
-                                ));
-                            }
-                            String::from_utf8_lossy(&output.stdout).into_owned()
-                        }
-                    };
-                    input_mates[imate].push_str(&contents);
-                    if !contents.ends_with('\n') {
-                        input_mates[imate].push('\n');
-                    }
-                }
-            }
-            (input_mates, None)
+        // Streaming read input (STAR: Parameters::openReadsFiles): files are
+        // read chunk by chunk; readFilesCommand output is streamed from a pipe.
+        let mut input_readers = if map_chunks_injected {
+            None
         } else {
-            let mut input_readers = Vec::new();
-            for imate in 0..p.read_nends as usize {
-                let rf_name = p
-                    .read_files_names
-                    .get(imate)
-                    .and_then(|v| v.first())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{}{}",
-                            p.read_files_prefix_final,
-                            p.read_files_in.get(imate).cloned().unwrap_or_default()
-                        )
-                    });
-                input_readers.push(
-                    crate::io_utils::open_bufread_auto_gzip(&rf_name).map_err(|_| {
-                        format!(
-                            "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                            rf_name
-                        )
-                    })?,
-                );
-            }
-            (Vec::new(), Some(input_readers))
+            let (streams, open_log) =
+                crate::parameters_open_reads_files::parameters_open_read_input_streams(&p)?;
+            result.log_main.push_str(&open_log);
+            Some(streams)
         };
         let mut process_chunks_result =
             Option::<crate::read_align_chunk::ReadAlignChunkProcessChunksResult>::None;
@@ -923,7 +838,10 @@ pub fn star_l58_main(
                     if map_chunks_injected || ra_chunks.is_empty() {
                         return Ok(String::new());
                     }
-                    let process = if let Some(readers) = input_readers.as_mut() {
+                    let Some(readers) = input_readers.as_mut() else {
+                        return Ok(String::new());
+                    };
+                    let process =
                         readalignchunk_processchunks_from_readers_l11_readalignchunk_processchunks(
                             &mut ra_chunks[0],
                             &mut p,
@@ -933,29 +851,24 @@ pub fn star_l58_main(
                             readers,
                             |_ra| -1,
                             Some((&genome_main, &mut transcriptome_main)),
-                        )?
-                    } else {
-                        readalignchunk_processchunks_l11_readalignchunk_processchunks(
-                            &mut ra_chunks[0],
-                            &mut p,
-                            &mut thread_chunks,
-                            &mut stats_all,
-                            raw_time_map,
-                            &input_mates,
-                            |_ra| -1,
-                            Some((&genome_main, &mut transcriptome_main)),
-                        )?
-                    };
+                        )?;
                     let log_main = process.log_main.clone();
                     process_chunks_result = Some(process);
                     Ok(log_main)
                 },
             )?);
-        if let Some(process) = process_chunks_result {
+        if let Some(mut process) = process_chunks_result {
             if p.out_sam_bool {
-                for map_chunk in &process.map_chunks {
-                    p.out_sam_contents
-                        .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                // move (not copy) the SAM text: keeps one copy in memory
+                for map_chunk in &mut process.map_chunks {
+                    let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                    match String::from_utf8(sam) {
+                        Ok(text) if p.out_sam_contents.is_empty() => p.out_sam_contents = text,
+                        Ok(text) => p.out_sam_contents.push_str(&text),
+                        Err(e) => p
+                            .out_sam_contents
+                            .push_str(&String::from_utf8_lossy(e.as_bytes())),
+                    }
                 }
             }
             for map_chunk in &process.map_chunks {
@@ -1010,11 +923,12 @@ pub fn star_l58_main(
                         |_ra| -1,
                         Some((&genome_main, &mut transcriptome_main)),
                     )?;
+                    let mut process = process;
                     let log_main = process.log_main.clone();
                     if p.out_sam_bool {
-                        for map_chunk in &process.map_chunks {
-                            p.out_sam_contents
-                                .push_str(&String::from_utf8_lossy(&map_chunk.direct_sam_output));
+                        for map_chunk in &mut process.map_chunks {
+                            let sam = std::mem::take(&mut map_chunk.direct_sam_output);
+                            p.out_sam_contents.push_str(&String::from_utf8_lossy(&sam));
                         }
                     }
                     for map_chunk in &process.map_chunks {

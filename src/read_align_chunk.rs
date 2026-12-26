@@ -90,12 +90,11 @@ pub fn readalignchunk_l5_readalignchunk_readalignchunk(
     let mut ra = readalign_l6_readalign_readalign(p, genome, chunk_tr.as_ref().or(tr_in), i_chunk);
     ra.i_read = 0;
 
-    // STAR allocates each chunkIn[ii] as a buffer of chunkInSizeBytesArray bytes
-    // and memset's it to '\n' so that empty/incomplete reads stream as blank lines.
-    let mut chunk_in = Vec::with_capacity(p.read_nends as usize);
-    for _ in 0..p.read_nends {
-        chunk_in.push(vec![b'\n'; p.chunk_in_size_bytes_array as usize]);
-    }
+    // STAR preallocates each chunkIn[ii] (chunkInSizeBytesArray bytes, memset to
+    // '\n'). star-rs grows the buffers on demand in processChunks (which always
+    // terminates a chunk with an extra '\n'), so idle per-thread chunks cost no
+    // memory.
+    let chunk_in = vec![Vec::new(); p.read_nends as usize];
 
     let mut chunk_out_bam = Vec::new();
     let mut chunk_out_bam_total = 0_u64;
@@ -170,13 +169,17 @@ pub fn readalignchunk_l5_readalignchunk_readalignchunk(
         let (_file, file_name, log) =
             readalignchunk_l116_readalignchunk_chunkfstreamopen(&prefix, i_chunk)?;
         log_main.push_str(&log);
-        chunk_out_filter_by_sjout_files.push(file_name);
+        // The temp file is created as in STAR, but the held-back stage-1 records
+        // are kept in this in-memory buffer, which must start empty.
+        let _ = file_name;
+        chunk_out_filter_by_sjout_files.push(String::new());
         if p.read_nends == 2 {
             let prefix = format!("{}/FilterBySJoutFiles.mate2.thread", p.out_file_tmp);
             let (_file, file_name, log) =
                 readalignchunk_l116_readalignchunk_chunkfstreamopen(&prefix, i_chunk)?;
             log_main.push_str(&log);
-            chunk_out_filter_by_sjout_files.push(file_name);
+            let _ = file_name;
+            chunk_out_filter_by_sjout_files.push(String::new());
         }
     }
 

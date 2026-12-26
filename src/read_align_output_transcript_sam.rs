@@ -325,12 +325,19 @@ pub fn readalign_outputtranscriptsam_l5_readalign_outputtranscriptsam(
                 &mut seq_mate,
                 read_length_original[mate as usize],
             );
-            let qual_mate: String = qual0[mate as usize]
-                .chars()
+            // byte-wise reversal as in STAR; readLoad guarantees ASCII, the
+            // lossy conversion only guards against panics on other callers.
+            let lro = read_length_original[mate as usize] as usize;
+            let qual_bytes = qual0[mate as usize].as_bytes();
+            let qual_rev: Vec<u8> = qual_bytes[..lro.min(qual_bytes.len())]
+                .iter()
                 .rev()
-                .take(read_length_original[mate as usize] as usize)
+                .copied()
                 .collect();
-            (String::from_utf8(seq_mate).unwrap(), qual_mate)
+            (
+                String::from_utf8_lossy(&seq_mate).into_owned(),
+                String::from_utf8_lossy(&qual_rev).into_owned(),
+            )
         };
 
         let mapq = if n_tr_out >= 5 {
