@@ -49,31 +49,39 @@ pub fn sjdbprepare_l5_sjdbprepare(
             chr_old = sjdb_loci.chr[ii].clone();
         }
 
-        sjdb_s[ii] = sjdb_loci.start[ii] + map_gen.chr_start[i_chr] - 1;
-        sjdb_e[ii] = sjdb_loci.end[ii] + map_gen.chr_start[i_chr] - 1;
+        // uint arithmetic in C++: wraps for a start of 0 on the first contig.
+        sjdb_s[ii] = sjdb_loci.start[ii]
+            .wrapping_add(map_gen.chr_start[i_chr])
+            .wrapping_sub(1);
+        sjdb_e[ii] = sjdb_loci.end[ii]
+            .wrapping_add(map_gen.chr_start[i_chr])
+            .wrapping_sub(1);
 
-        let s = sjdb_s[ii] as usize;
-        let e = sjdb_e[ii] as usize;
-        sjdb_motif[ii] = if g[s] == 2 && g[s + 1] == 3 && g[e - 1] == 0 && g[e] == 2 {
+        // C++ reads G with STAR's padding before/after the genome.
+        let gb = |i: u64| crate::suffix_array_funs::genome_base_padded(g, i as i64);
+        let s = sjdb_s[ii];
+        let e = sjdb_e[ii];
+        let (s0, s1, e0, e1) = (gb(s), gb(s.wrapping_add(1)), gb(e.wrapping_sub(1)), gb(e));
+        sjdb_motif[ii] = if s0 == 2 && s1 == 3 && e0 == 0 && e1 == 2 {
             1
-        } else if g[s] == 1 && g[s + 1] == 3 && g[e - 1] == 0 && g[e] == 1 {
+        } else if s0 == 1 && s1 == 3 && e0 == 0 && e1 == 1 {
             2
-        } else if g[s] == 2 && g[s + 1] == 1 && g[e - 1] == 0 && g[e] == 2 {
+        } else if s0 == 2 && s1 == 1 && e0 == 0 && e1 == 2 {
             3
-        } else if g[s] == 1 && g[s + 1] == 3 && g[e - 1] == 2 && g[e] == 1 {
+        } else if s0 == 1 && s1 == 3 && e0 == 2 && e1 == 1 {
             4
-        } else if g[s] == 0 && g[s + 1] == 3 && g[e - 1] == 0 && g[e] == 1 {
+        } else if s0 == 0 && s1 == 3 && e0 == 0 && e1 == 1 {
             5
-        } else if g[s] == 2 && g[s + 1] == 3 && g[e - 1] == 0 && g[e] == 3 {
+        } else if s0 == 2 && s1 == 3 && e0 == 0 && e1 == 3 {
             6
         } else {
             0
         };
 
         let mut jj_l = 0u64;
-        while jj_l <= sjdb_s[ii].saturating_sub(1)
-            && g[(sjdb_s[ii] - 1 - jj_l) as usize] == g[(sjdb_e[ii] - jj_l) as usize]
-            && g[(sjdb_s[ii] - 1 - jj_l) as usize] < 4
+        while jj_l <= s.wrapping_sub(1)
+            && gb(s.wrapping_sub(1 + jj_l)) == gb(e.wrapping_sub(jj_l))
+            && gb(s.wrapping_sub(1 + jj_l)) < 4
             && jj_l < 255
         {
             jj_l += 1;
@@ -81,9 +89,9 @@ pub fn sjdbprepare_l5_sjdbprepare(
         sjdb_shift_left[ii] = jj_l as u8;
 
         let mut jj_r = 0u64;
-        while sjdb_s[ii] + jj_r < n_genome_real
-            && g[(sjdb_s[ii] + jj_r) as usize] == g[(sjdb_e[ii] + 1 + jj_r) as usize]
-            && g[(sjdb_s[ii] + jj_r) as usize] < 4
+        while s.wrapping_add(jj_r) < n_genome_real
+            && gb(s.wrapping_add(jj_r)) == gb(e.wrapping_add(1 + jj_r))
+            && gb(s.wrapping_add(jj_r)) < 4
             && jj_r < 255
         {
             jj_r += 1;
@@ -95,15 +103,15 @@ pub fn sjdbprepare_l5_sjdbprepare(
                 "WARNING: long repeat for junction # {} : {} {} {}; left shift = {}; right shift = {}\n",
                 ii + 1,
                 sjdb_loci.chr[ii],
-                sjdb_s[ii] - map_gen.chr_start[i_chr] + 1,
-                sjdb_e[ii] - map_gen.chr_start[i_chr] + 1,
+                sjdb_s[ii].wrapping_sub(map_gen.chr_start[i_chr]).wrapping_add(1),
+                sjdb_e[ii].wrapping_sub(map_gen.chr_start[i_chr]).wrapping_add(1),
                 sjdb_shift_left[ii],
                 sjdb_shift_right[ii]
             ));
         }
 
-        sjdb_s[ii] -= sjdb_shift_left[ii] as u64;
-        sjdb_e[ii] -= sjdb_shift_left[ii] as u64;
+        sjdb_s[ii] = sjdb_s[ii].wrapping_sub(sjdb_shift_left[ii] as u64);
+        sjdb_e[ii] = sjdb_e[ii].wrapping_sub(sjdb_shift_left[ii] as u64);
     }
 
     let mut sjdb_sort = Vec::<[u64; 3]>::with_capacity(nsj_in);
@@ -147,8 +155,8 @@ pub fn sjdbprepare_l5_sjdbprepare(
             sjdb_shift_left[isj] as u64
         };
         sjdb_sort.push([
-            sjdb_s[isj] + left_restore,
-            sjdb_e[isj] + left_restore,
+            sjdb_s[isj].wrapping_add(left_restore),
+            sjdb_e[isj].wrapping_add(left_restore),
             isj as u64,
         ]);
     }
@@ -235,20 +243,30 @@ pub fn sjdbprepare_l5_sjdbprepare(
         GENOME_SPACING_CHAR,
     );
     for ii in 0..map_gen.sjdb_n as usize {
-        let mut d_start = map_gen.sjdb_start[ii] - map_gen.sjdb_overhang as u64;
-        let mut a_start = map_gen.sjdb_end[ii] + 1;
+        // uint arithmetic in C++ (wraps near the genome start); consumers add
+        // the offset back, so keep modular semantics.
+        let mut d_start = map_gen.sjdb_start[ii].wrapping_sub(map_gen.sjdb_overhang as u64);
+        let mut a_start = map_gen.sjdb_end[ii].wrapping_add(1);
         if map_gen.sjdb_motif[ii] == 0 {
-            d_start += map_gen.sjdb_shift_left[ii] as u64;
-            a_start += map_gen.sjdb_shift_left[ii] as u64;
+            d_start = d_start.wrapping_add(map_gen.sjdb_shift_left[ii] as u64);
+            a_start = a_start.wrapping_add(map_gen.sjdb_shift_left[ii] as u64);
         }
         map_gen.sj_dstart.push(d_start);
         map_gen.sj_astart.push(a_start);
 
+        // C++ memcpy reads STAR's genome padding when the flank runs off
+        // either end of the genome.
         let over = map_gen.sjdb_overhang as usize;
-        result.gsj[sj_gstart..sj_gstart + over]
-            .copy_from_slice(&g[d_start as usize..d_start as usize + over]);
-        result.gsj[sj_gstart + over..sj_gstart + 2 * over]
-            .copy_from_slice(&g[a_start as usize..a_start as usize + over]);
+        for k in 0..over {
+            result.gsj[sj_gstart + k] = crate::suffix_array_funs::genome_base_padded(
+                &map_gen.g,
+                d_start.wrapping_add(k as u64) as i64,
+            );
+            result.gsj[sj_gstart + over + k] = crate::suffix_array_funs::genome_base_padded(
+                &map_gen.g,
+                a_start.wrapping_add(k as u64) as i64,
+            );
+        }
         sj_gstart += map_gen.sjdb_length as usize;
         result.gsj[sj_gstart - 1] = GENOME_SPACING_CHAR;
 

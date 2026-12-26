@@ -7890,7 +7890,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(disabled.wasp_type, -1);
     assert_eq!(ra.wasp_type, -1);
 
@@ -7910,7 +7911,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(no_variant_result.wasp_type, -1);
 
     let mut multi = ReadAlign {
@@ -7929,7 +7931,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(multi_result.wasp_type, 2);
 
     let mut n_base = ReadAlign {
@@ -7948,7 +7951,8 @@ fn read_align_wasp_map_classifies_early_exit_cases() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(n_base_result.wasp_type, 3);
 }
 
@@ -8019,7 +8023,8 @@ fn read_align_wasp_map_generates_remap_requests_and_accepts_same_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 1);
     assert_eq!(ra.wasp_type, 1);
@@ -8090,7 +8095,8 @@ fn read_align_wasp_map_rejects_changed_remap_alignment() {
         None,
         None,
         &outcomes,
-    );
+    )
+    .unwrap();
 
     assert_eq!(result.wasp_type, 6);
     assert_eq!(ra.wasp_type, 6);
@@ -10795,7 +10801,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
 
     assert_eq!(tr_mult[0].haplo_type, 1);
@@ -10819,7 +10825,7 @@ fn read_align_transform_genome_converts_marks_primary_and_removes_diploid_duplic
         false,
         false,
         "",
-        &[],
+        &star_rs::std_random::Mt19937::default(),
     );
     assert_eq!(no_conversion.al_best, tr_mult[0]);
     assert_eq!(no_conversion.al_n, 0);
@@ -10927,10 +10933,10 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 100, 10, 0, 1, 0, 20, false, 0, 10, 3,
-    );
+    ).unwrap();
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 90, 5, 0, 1, 0, 5, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 2);
     assert_eq!(ra.wa[0][0][WA_R_START], 5);
     assert_eq!(ra.wa[0][1][WA_R_START], 20);
@@ -10938,7 +10944,7 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 102, 15, 0, 2, 0, 22, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 2);
     assert_eq!(ra.wa[0][1][WA_R_START], 22);
     assert_eq!(ra.wa[0][1][WA_LENGTH], 15);
@@ -10946,11 +10952,11 @@ fn read_align_assign_align_to_window_records_replaces_and_prunes_like_original()
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 130, 3, 0, 1, 0, 60, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.n_wa[0], 3);
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 150, 7, 0, 1, 0, 80, false, 0, 10, 3,
-    );
+    ).unwrap();
     assert_eq!(ra.wal_rec[0], 3);
     assert_eq!(ra.n_wa[0], 3);
     assert_eq!(ra.wa[0][0][WA_LENGTH], 5);
@@ -10979,7 +10985,7 @@ fn read_align_assign_align_to_window_prunes_all_anchor_overflow() {
 
     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
         &mut ra, 20, 7, 0, 1, 0, 3, true, 0, 10, 2,
-    );
+    ).unwrap();
     assert_eq!(ra.map_marker, MARKER_TOO_MANY_ANCHORS_PER_WINDOW);
     assert_eq!(ra.n_w, 0);
     assert_eq!(ra.n_wa[0], 2);

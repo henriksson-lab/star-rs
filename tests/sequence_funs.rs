@@ -71,7 +71,9 @@ fn sequence_base_number_conversion_round_trips_with_single_n_position() {
 }
 
 #[test]
-fn sequence_remove_controls_preserves_star_indexing_behavior() {
+fn sequence_remove_controls_writes_bases_compactly() {
+    // Upstream writes R1[jj] at the input index (bug, see core_upstream.md);
+    // star-rs writes the kept bases contiguously.
     let mut out = [99; 5];
     let kept = sequencefuns_l170_convertnucleotidestonumbersremovecontrols(
         &[b'A', 1, b'C', b'X', b'T'],
@@ -79,12 +81,12 @@ fn sequence_remove_controls_preserves_star_indexing_behavior() {
         5,
     );
     assert_eq!(kept, 4);
-    assert_eq!(out, [0, 99, 1, 4, 3]);
+    assert_eq!(out, [0, 1, 4, 3, 99]);
 
     let kept =
         sequencefuns_l170_convertnucleotidestonumbersremovecontrols(b"ACGT", &mut out[..2], 4);
     assert_eq!(kept, 2);
-    assert_eq!(out, [0, 1, 1, 4, 3]);
+    assert_eq!(out, [0, 1, 4, 3, 99]);
 }
 
 #[test]

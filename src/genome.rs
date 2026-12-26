@@ -19,7 +19,7 @@ pub struct Genome {
     pub n_sa: u64,
     pub n_sa_byte: u64,
     pub n_chr_real: u32,
-    pub genome_chr_bin_nbases: u32,
+    pub genome_chr_bin_nbases: u64,
     pub chr_bin_n: u32,
     pub gstrand_bit: u32,
     pub gstrand_mask: u64,
@@ -89,7 +89,7 @@ pub fn genome_l15_genome_genome(
     } else {
         p_ge.sjdb_overhang * 2 + 1
     };
-    let genome_chr_bin_nbases = 1_u32.checked_shl(p_ge.g_chr_bin_nbits).unwrap_or(0);
+    let genome_chr_bin_nbases = 1_u64.checked_shl(p_ge.g_chr_bin_nbits).unwrap_or(0);
     crate::genome::Genome {
         p_ge,
         genome_chr_bin_nbases,
@@ -116,10 +116,10 @@ pub fn genome_l33_genome_freememory(map_gen: &mut crate::genome::Genome) -> bool
 pub fn genome_l48_genome_openstream(
     map_gen: &crate::genome::Genome,
     name: &str,
-    size: u32,
+    size: u64,
     p: &crate::parameters_chimeric::Parameters,
     raw_time: libc::time_t,
-) -> Result<(std::fs::File, u32, String), crate::out_sj::ExitWithErrorResult> {
+) -> Result<(std::fs::File, u64, String), crate::out_sj::ExitWithErrorResult> {
     use std::io::{Seek, SeekFrom};
 
     let file_name = format!("{}/{}", map_gen.p_ge.g_dir, name);
@@ -158,7 +158,7 @@ pub fn genome_l48_genome_openstream(
                 &err_out, true, true, 1, p, raw_time,
             ));
         }
-        let size_out = size1 as u32;
+        let size_out = size1 as u64;
         let _ = stream.seek(SeekFrom::Start(0));
         Ok((
             stream,
@@ -359,10 +359,16 @@ pub fn genome_l209_genome_chrbinfill(map_gen: &mut crate::genome::Genome) {
         map_gen.n_chr_real
     };
     let genome_chr_bin_nbases = if map_gen.genome_chr_bin_nbases == 0 {
-        1_u32.checked_shl(map_gen.p_ge.g_chr_bin_nbits).unwrap_or(0)
+        1_u64.checked_shl(map_gen.p_ge.g_chr_bin_nbits).unwrap_or(0)
     } else {
         map_gen.genome_chr_bin_nbases
     };
+    if genome_chr_bin_nbases == 0 || map_gen.chr_start.len() <= n_chr_real as usize {
+        // Invalid gChrBinNbits (>=64) or chrStart; callers validate before.
+        map_gen.chr_bin_n = 0;
+        map_gen.chr_bin.clear();
+        return;
+    }
 
     map_gen.n_chr_real = n_chr_real;
     map_gen.genome_chr_bin_nbases = genome_chr_bin_nbases;

@@ -142,7 +142,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                                 read_align,
                                 map_gen,
                                 p,
-                                a1_d as u32,
+                                a1_d,
                                 a_str as u32,
                             );
                         if add_status == EXIT_CREATE_EXTEND_WINDOWS_WITH_ALIGN_TOO_MANY_WINDOWS {
@@ -153,7 +153,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                                 read_align,
                                 map_gen,
                                 p,
-                                a1_a as u32,
+                                a1_a,
                                 a_str as u32,
                             );
                         if add_status == EXIT_CREATE_EXTEND_WINDOWS_WITH_ALIGN_TOO_MANY_WINDOWS {
@@ -166,7 +166,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                             read_align,
                             map_gen,
                             p,
-                            a1 as u32,
+                            a1,
                             a_str as u32,
                         );
                     if add_status == EXIT_CREATE_EXTEND_WINDOWS_WITH_ALIGN_TOO_MANY_WINDOWS {
@@ -293,7 +293,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                         isj1,
                         p.win_bin_nbits,
                         p.seed_per_window_nmax,
-                    );
+                    )?;
                     readalign_assignaligntowindow_l6_readalign_assignaligntowindow(
                         read_align,
                         a1_a,
@@ -306,7 +306,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                         isj1,
                         p.win_bin_nbits,
                         p.seed_per_window_nmax,
-                    );
+                    )?;
                 } else {
                     continue;
                 }
@@ -323,7 +323,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
                     u64::MAX,
                     p.win_bin_nbits,
                     p.seed_per_window_nmax,
-                );
+                )?;
             }
         }
     }

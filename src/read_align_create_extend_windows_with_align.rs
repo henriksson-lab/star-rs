@@ -9,10 +9,11 @@ pub fn readalign_createextendwindowswithalign_l7_readalign_createextendwindowswi
     read_align: &mut crate::read_align::ReadAlign,
     map_gen: &crate::genome::Genome,
     p: &crate::parameters_chimeric::Parameters,
-    a1: u32,
+    a1: u64,
     a_str: u32,
 ) -> i32 {
-    let a_bin = a1 >> p.win_bin_nbits;
+    // C++ `uint a1` (64-bit). The bin index is < winBinN, which fits in u32.
+    let a_bin = (a1 >> p.win_bin_nbits) as u32;
     let mut i_bin_left = a_bin;
     let mut i_bin_right = a_bin;
     let strand = a_str as usize;

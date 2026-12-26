@@ -21,21 +21,24 @@ pub fn readalign_maxmappablelength2strands_l5_readalign_maxmappablelength2strand
     let mut nrep: u64 = 0;
     let mut ind_start_end = [0u64; 2];
     let sparse_d = (p_ge.g_sasparse_d as u64).min(piece_length_in);
-    // STAR uses VLAs sized by `gSAsparseD` (typically 1, occasionally up to a
-    // handful). Avoid the per-seed Vec allocations by using a stack-allocated
-    // fixed-size array. If a user ever sets gSAsparseD beyond this cap we
-    // would need to grow it (or fall back to a Vec); none of the STAR
-    // documentation suggests values anywhere near MAX_SA_SPARSE_D.
-    const MAX_SA_SPARSE_D: usize = 16;
-    if sparse_d as usize > MAX_SA_SPARSE_D {
-        return Err(format!(
-            "EXITING because of FATAL ERROR: --genomeSAsparseD={} exceeds compiled MAX_SA_SPARSE_D={}\nSOLUTION: lower --genomeSAsparseD or raise MAX_SA_SPARSE_D and recompile.\n",
-            sparse_d, MAX_SA_SPARSE_D
-        ));
-    }
-    let mut nrep_all = [0u64; MAX_SA_SPARSE_D];
-    let mut ind_start_end_all = [[0u64; 2]; MAX_SA_SPARSE_D];
-    let mut max_l_all = [0u64; MAX_SA_SPARSE_D];
+    // STAR uses VLAs sized by `gSAsparseD` (typically 1). Use stack arrays for
+    // the usual small values and fall back to the heap for larger ones.
+    const MAX_SA_SPARSE_D_STACK: usize = 16;
+    let mut nrep_stack = [0u64; MAX_SA_SPARSE_D_STACK];
+    let mut ind_stack = [[0u64; 2]; MAX_SA_SPARSE_D_STACK];
+    let mut max_l_stack = [0u64; MAX_SA_SPARSE_D_STACK];
+    let mut nrep_heap;
+    let mut ind_heap;
+    let mut max_l_heap;
+    let (nrep_all, ind_start_end_all, max_l_all): (&mut [u64], &mut [[u64; 2]], &mut [u64]) =
+        if sparse_d as usize <= MAX_SA_SPARSE_D_STACK {
+            (&mut nrep_stack, &mut ind_stack, &mut max_l_stack)
+        } else {
+            nrep_heap = vec![0u64; sparse_d as usize];
+            ind_heap = vec![[0u64; 2]; sparse_d as usize];
+            max_l_heap = vec![0u64; sparse_d as usize];
+            (&mut nrep_heap, &mut ind_heap, &mut max_l_heap)
+        };
     *max_lbest = 0;
 
     let dir_r = i_dir == 0;
@@ -43,19 +46,19 @@ pub fn readalign_maxmappablelength2strands_l5_readalign_maxmappablelength2strand
     for i_dist in 0..sparse_d {
         let piece_length = piece_length_in - i_dist;
         let l_max = (p_ge.g_saindex_nbases as u64).min(piece_length);
-        let mut ind1 = 0u32;
+        let mut ind1 = 0u64;
         let piece_start;
         if dir_r {
             piece_start = piece_start_in + i_dist;
             for ii in 0..l_max {
                 ind1 <<= 2;
-                ind1 += read1[0][(piece_start + ii) as usize] as u32;
+                ind1 += read1[0][(piece_start + ii) as usize] as u64;
             }
         } else {
             piece_start = piece_start_in - i_dist;
             for ii in 0..l_max {
                 ind1 <<= 2;
-                ind1 += 3 - read1[0][(piece_start - ii) as usize] as u32;
+                ind1 += 3 - read1[0][(piece_start - ii) as usize] as u64;
             }
         }
 
@@ -69,7 +72,7 @@ pub fn readalign_maxmappablelength2strands_l5_readalign_maxmappablelength2strand
         } else {
             while l_ind > 0 {
                 i_sa1_raw = map_gen
-                    .sai_value(map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1 as u64);
+                    .sai_value(map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1);
                 if (i_sa1_raw & map_gen.sai_mark_absent_mask_c) == 0 {
                     break;
                 }
@@ -80,11 +83,11 @@ pub fn readalign_maxmappablelength2strands_l5_readalign_maxmappablelength2strand
             if l_ind == 0 {
                 i_sa1_raw = 0;
                 i_sa2_raw = map_gen.n_sa.saturating_sub(1) as u64;
-            } else if map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1 as u64 + 1
+            } else if map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1 + 1
                 < map_gen.genome_sa_index_start[l_ind as usize]
             {
                 i_sa2_raw = map_gen.sai_value(
-                    map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1 as u64 + 1,
+                    map_gen.genome_sa_index_start[(l_ind - 1) as usize] + ind1 + 1,
                 );
                 if (i_sa2_raw & map_gen.sai_mark_absent_mask_c) == 0 {
                     i_sa2_raw = (i_sa2_raw & map_gen.sai_mark_nmask).saturating_sub(1);

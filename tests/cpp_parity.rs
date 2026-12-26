@@ -1055,7 +1055,7 @@ fn rust_matches_original_star_novel_spliced_read() {
     assert_eq!(rust_result.exit_code, 0);
     assert_eq!(rust_result.stats_all.read_n, 1);
     assert_eq!(rust_result.stats_all.mapped_reads_u, 1);
-    assert_eq!(rust_result.stats_all.splices_n.iter().sum::<u32>(), 1);
+    assert_eq!(rust_result.stats_all.splices_n.iter().sum::<u64>(), 1);
     assert_eq!(
         rust_result.stats_all.splices_n[1] + rust_result.stats_all.splices_n[2],
         1

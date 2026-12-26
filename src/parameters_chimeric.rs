@@ -276,7 +276,7 @@ pub struct SjdbPrepareResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SjdbBuildIndexResult {
     pub log_main: String,
-    pub n_gsj: u32,
+    pub n_gsj: u64,
     pub sj_new: u64,
     pub n_ind: u32,
     pub ind_array: Vec<[u64; 2]>,

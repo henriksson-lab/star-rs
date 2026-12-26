@@ -21,13 +21,21 @@ pub fn funcompareuintandsuffixesmemcmp_l7_funcompareuintandsuffixesmemcmp(
         if l == 0 {
             return if a[1] > b[1] { 1 } else { -1 };
         }
-        let comp = unsafe {
-            libc::memcmp(
-                g.as_ptr().add(ia) as *const libc::c_void,
-                g.as_ptr().add(ib) as *const libc::c_void,
-                l,
-            )
-        };
+        // C++ memcmp(G+ia, G+ib, L) reads past the buffer when L exceeds what
+        // is left. Compare within bounds; past the end behaves like STAR's
+        // padding (GENOME_spacingChar).
+        let mut comp = 0i32;
+        for k in 0..l {
+            let ca = g.get(ia.wrapping_add(k)).copied().unwrap_or(GENOME_SPACING_CHAR);
+            let cb = g.get(ib.wrapping_add(k)).copied().unwrap_or(GENOME_SPACING_CHAR);
+            if ca != cb {
+                comp = ca as i32 - cb as i32;
+                break;
+            }
+            if ia.wrapping_add(k) >= g.len() && ib.wrapping_add(k) >= g.len() {
+                break;
+            }
+        }
         if comp != 0 {
             comp
         } else if a[1] > b[1] {

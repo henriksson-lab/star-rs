@@ -4,28 +4,43 @@
 
 use crate::*;
 
+/// f64 formatted like C++ `ostream << double` with glibc on x86_64 for NaN:
+/// 0.0/0.0 is printed as "-nan" (Rust prints "NaN").
+struct CppF(f64);
+
+impl std::fmt::Display for CppF {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_nan() {
+            let w = f.width().unwrap_or(0);
+            write!(f, "{:>w$}", "-nan", w = w)
+        } else {
+            std::fmt::Display::fmt(&self.0, f)
+        }
+    }
+}
+
 #[doc = "Original class `Stats` at STAR/source/Stats.h:9."]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
-    pub read_n: u32,
-    pub read_bases: u32,
-    pub mapped_reads_u: u32,
-    pub mapped_reads_m: u32,
-    pub mapped_bases: u32,
-    pub mapped_mismatches_n: u32,
-    pub mapped_ins_n: u32,
-    pub mapped_del_n: u32,
-    pub mapped_ins_l: u32,
-    pub mapped_del_l: u32,
+    pub read_n: u64,
+    pub read_bases: u64,
+    pub mapped_reads_u: u64,
+    pub mapped_reads_m: u64,
+    pub mapped_bases: u64,
+    pub mapped_mismatches_n: u64,
+    pub mapped_ins_n: u64,
+    pub mapped_del_n: u64,
+    pub mapped_ins_l: u64,
+    pub mapped_del_l: u64,
     pub mapped_portion: f64,
-    pub splices_n: [u32; crate::include_define::SJ_MOTIF_SIZE],
-    pub splices_nsjdb: u32,
-    pub unmapped_other: u32,
-    pub unmapped_short: u32,
-    pub unmapped_mismatch: u32,
-    pub unmapped_multi: u32,
-    pub unmapped_all: u32,
-    pub chimeric_all: u32,
+    pub splices_n: [u64; crate::include_define::SJ_MOTIF_SIZE],
+    pub splices_nsjdb: u64,
+    pub unmapped_other: u64,
+    pub unmapped_short: u64,
+    pub unmapped_mismatch: u64,
+    pub unmapped_multi: u64,
+    pub unmapped_all: u64,
+    pub chimeric_all: u64,
     pub time_start: libc::time_t,
     pub time_start_map: libc::time_t,
     pub time_finish_map: libc::time_t,
@@ -100,11 +115,11 @@ pub fn stats_l35_stats_transcriptstats(
     t: &crate::transcript::Transcript,
     l_read: u64,
 ) {
-    stats.mapped_mismatches_n += t.n_mm as u32;
-    stats.mapped_ins_n += t.n_ins as u32;
-    stats.mapped_del_n += t.n_del as u32;
-    stats.mapped_ins_l += t.l_ins as u32;
-    stats.mapped_del_l += t.l_del as u32;
+    stats.mapped_mismatches_n += t.n_mm as u64;
+    stats.mapped_ins_n += t.n_ins as u64;
+    stats.mapped_del_n += t.n_del as u64;
+    stats.mapped_ins_l += t.l_ins as u64;
+    stats.mapped_del_l += t.l_del as u64;
 
     if t.n_exons == 0 {
         return;
@@ -123,7 +138,7 @@ pub fn stats_l35_stats_transcriptstats(
         }
     }
 
-    stats.mapped_bases += mapped_l as u32;
+    stats.mapped_bases += mapped_l as u64;
     stats.mapped_portion += mapped_l as f64 / l_read as f64;
 }
 
@@ -192,16 +207,16 @@ pub fn stats_l73_stats_progressreport(
             } else {
                 0.0
             },
-            if stats.read_n > 0 {
+            CppF(if stats.read_n > 0 {
                 stats.mapped_bases as f64 / stats.mapped_reads_u as f64
             } else {
                 0.0
-            },
-            if stats.read_n > 0 {
+            }),
+            CppF(if stats.read_n > 0 {
                 stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0
             } else {
                 0.0
-            },
+            }),
             if stats.read_n > 0 {
                 stats.mapped_reads_m as f64 / read_n * 100.0
             } else {
@@ -299,7 +314,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "UNIQUE READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "UNIQUE READS:\n".
+    writeln!(out, "{:>w$}", "UNIQUE READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -337,7 +353,7 @@ pub fn stats_l99_stats_reportfinal(
         out,
         "{:>w1$}{}",
         "Number of splices: Total |\t",
-        stats.splices_n.iter().sum::<u32>(),
+        stats.splices_n.iter().sum::<u64>(),
         w1 = w1
     )
     .unwrap();
@@ -386,7 +402,7 @@ pub fn stats_l99_stats_reportfinal(
         out,
         "{:>w1$}{:.2}%",
         "Mismatch rate per base, % |\t",
-        stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0,
+        CppF(stats.mapped_mismatches_n as f64 / stats.mapped_bases as f64 * 100.0),
         w1 = w1
     )
     .unwrap();
@@ -438,7 +454,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "MULTI-MAPPING READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "MULTI-MAPPING READS:\n".
+    writeln!(out, "{:>w$}", "MULTI-MAPPING READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -479,7 +496,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "UNMAPPED READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "UNMAPPED READS:\n".
+    writeln!(out, "{:>w$}", "UNMAPPED READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",
@@ -540,7 +558,8 @@ pub fn stats_l99_stats_reportfinal(
         w1 = w1
     )
     .unwrap();
-    writeln!(out, "{:>w1$}", "CHIMERIC READS:", w1 = w1).unwrap();
+    // C++ setw(w1) counts the trailing newline of "CHIMERIC READS:\n".
+    writeln!(out, "{:>w$}", "CHIMERIC READS:", w = w1 - 1).unwrap();
     writeln!(
         out,
         "{:>w1$}{}",

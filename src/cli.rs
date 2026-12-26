@@ -865,20 +865,20 @@ pub fn load_genome_from_parameters_with_result(
                 parameters.p_ge.g_dir
             )
         })?;
-    let genome_contents = crate::io_utils::read_bytes_auto_gzip(genome_dir.join("Genome"))
+    let genome_contents = std::fs::read(genome_dir.join("Genome")) // binary: no gzip sniffing (SA bytes can start with 1f 8b)
         .map_err(|_| {
             format!(
                 "EXITING because of FATAL error, could not open file {}/Genome\nSOLUTION: re-generate genome files with STAR --runMode genomeGenerate\n",
                 parameters.p_ge.g_dir
             )
         })?;
-    let sa = crate::io_utils::read_bytes_auto_gzip(genome_dir.join("SA")).map_err(|_| {
+    let sa = std::fs::read(genome_dir.join("SA")).map_err(|_| {
         format!(
             "EXITING because of FATAL error, could not open file {}/SA\nSOLUTION: re-generate genome files with STAR --runMode genomeGenerate\n",
             parameters.p_ge.g_dir
         )
     })?;
-    let sa_index = crate::io_utils::read_bytes_auto_gzip(genome_dir.join("SAindex")).map_err(|_| {
+    let sa_index = std::fs::read(genome_dir.join("SAindex")).map_err(|_| {
         format!(
             "EXITING because of FATAL error, could not open file {}/SAindex\nSOLUTION: re-generate genome files with STAR --runMode genomeGenerate\n",
             parameters.p_ge.g_dir

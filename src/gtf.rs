@@ -143,6 +143,15 @@ pub fn gtf_l7_gtf_gtf(
             ));
             continue;
         }
+        if ex1 == 0 || ex2 < ex1 {
+            // C++ keeps such exons and wraps (start-1 underflows, exon length
+            // end-start+1 wraps), producing garbage annotation. Skip them.
+            log_main.push_str(&format!(
+                "WARNING: while processing sjdbGTFfile={}, line:\n{}\n exon start = {} / end = {} are not valid 1-based coordinates (start>=1, end>=start), will skip this exon\n",
+                genome.p_ge.sjdb_gtf_file, one_line, ex1, ex2
+            ));
+            continue;
+        }
 
         let attr_start = one_line
             .splitn(9, char::is_whitespace)

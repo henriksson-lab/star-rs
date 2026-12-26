@@ -152,6 +152,13 @@ pub fn readalign_outputalignments_l5_readalign_outputalignments(
             } else {
                 &tr_mult[..read_align.n_tr as usize]
             };
+            // C++ quantTranscriptome draws rngUniformReal0to1(rngMultOrder)
+            // from the ReadAlign generator whenever the BAM is requested.
+            let primary_pick_fraction = if p.quant_tr_sam_bam_yes {
+                read_align.rng_mult_order.uniform_real_0_1()
+            } else {
+                primary_pick_fraction
+            };
             result.quant_transcriptome = Some(
                 readalign_quanttranscriptome_l7_readalign_quanttranscriptome(
                     read_align,
@@ -301,7 +308,7 @@ pub fn readalign_outputalignments_l90_readalign_outfilterbysjout(
         stats_ra.read_n = stats_ra.read_n.wrapping_sub(1);
         stats_ra.read_bases = stats_ra
             .read_bases
-            .wrapping_sub(read_length[0].wrapping_add(read_length[1]) as u32);
+            .wrapping_sub(read_length[0].wrapping_add(read_length[1]));
 
         for im in 0..read_nends as usize {
             chunk_out_filter_by_sjout_files[im].push_str(&format!(

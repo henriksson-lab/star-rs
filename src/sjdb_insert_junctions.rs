@@ -63,14 +63,15 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
 
         let gtf_contents = if map_gen.p_ge.sjdb_gtf_file != "-" && map_gen.sjdb_overhang > 0 {
             Some(
-                crate::io_utils::read_to_string_auto_gzip(&map_gen.p_ge.sjdb_gtf_file).map_err(
-                    |_| {
+                // Non-UTF-8 bytes (e.g. Latin-1 gene names) are accepted, as in C++.
+                crate::io_utils::read_bytes_auto_gzip(&map_gen.p_ge.sjdb_gtf_file)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .map_err(|_| {
                         format!(
                             "FATAL error, could not open file pGe.sjdbGTFfile={}\n",
                             map_gen.p_ge.sjdb_gtf_file
                         )
-                    },
-                )?,
+                    })?,
             )
         } else {
             None
