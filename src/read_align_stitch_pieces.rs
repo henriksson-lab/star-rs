@@ -358,6 +358,11 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
         if tr_n_total + p.align_transcripts_per_window_nmax as u64
             >= p.align_transcripts_per_read_nmax as u64
         {
+            // ReadAlign_stitchPieces.cpp:289-293 (readName+1 skips the '@')
+            read_align.log_main.push_str(&format!(
+                "WARNING: not enough space allocated for transcript. Did not process all windows for read {}\n   SOLUTION: increase alignTranscriptsPerReadNmax and re-run\n",
+                read_align.read_name.get(1..).unwrap_or("")
+            ));
             break;
         }
 
@@ -399,6 +404,8 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
         )?;
 
         if n_win_tr == 0 {
+            // keep the allocation for the next window/read (a1-3)
+            read_align.tr_all[i_w1] = w_tr;
             continue;
         }
 

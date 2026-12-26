@@ -73,17 +73,21 @@ pub fn star_l58_main(
         .unwrap_or("alignReads")
         .to_string();
 
-    result
-        .log_stdout
-        .push_str(&format!("\t{}\n", p.command_line));
-    result.log_stdout.push_str(&format!(
-        "\tSTAR version: {}   compiled: {}\n",
-        "2.7.11b", "COMPILATION_TIME_PLACE"
-    ));
-    result.log_stdout.push_str(&format!(
-        "{} ..... started STAR run\n",
-        timefunctions_l14_timemonthdaytime(raw_time_start)
-    ));
+    // STAR.cpp:77-79; inputAlignmentsFromBAM exits inside
+    // Parameters::inputParameters before this header (a6-5)
+    if run_mode != "inputAlignmentsFromBAM" {
+        result
+            .log_stdout
+            .push_str(&format!("\t{}\n", p.command_line));
+        result.log_stdout.push_str(&format!(
+            "\tSTAR version: {}   compiled: {}\n",
+            "2.7.11b", "COMPILATION_TIME_PLACE"
+        ));
+        result.log_stdout.push_str(&format!(
+            "{} ..... started STAR run\n",
+            timefunctions_l14_timemonthdaytime(raw_time_start)
+        ));
+    }
 
     if run_mode == "genomeGenerate" {
         let gtf_contents = if p.p_ge.sjdb_gtf_file != "-" && p.p_ge.sjdb_overhang > 0 {
@@ -800,7 +804,8 @@ pub fn star_l58_main(
     // Parameters_openReadsFiles.cpp:106-108: @PG/@CO/@RG/... header lines of
     // input SAM reads are copied to the output header
     if p.read_files_type_n == 10 && p.sam_header_extra.is_empty() {
-        p.sam_header_extra = star_read_input_sam_header(&p)?;
+        p.sam_header_extra =
+            crate::parameters_read_sam_header::parameters_read_input_sam_header(&p)?;
     }
     samheaders_l5_samheaders(
         &mut p,
@@ -1278,69 +1283,4 @@ fn star_read_extra_references(g_dir: &str) -> Result<String, String> {
         }
     }
     Ok(contents)
-}
-
-/// Header lines (except @HD/@SQ) of the input SAM read files
-/// (Parameters_readSAMheader.cpp).
-fn star_read_input_sam_header(
-    p: &crate::parameters_chimeric::Parameters,
-) -> Result<String, String> {
-    let mut extra = String::new();
-    let Some(files) = p.read_files_names.first() else {
-        return Ok(extra);
-    };
-    let mut add_header = |text: &str| {
-        for line in text.lines() {
-            if !line.starts_with('@') {
-                break;
-            }
-            if line.get(1..3) != Some("HD") && line.get(1..3) != Some("SQ") {
-                extra.push_str(line);
-                extra.push('\n');
-            }
-        }
-    };
-    let plain = p.read_files_command_string.is_empty()
-        || (p.read_files_command.first().map(String::as_str) == Some("-"));
-    if plain {
-        // C++ reads the header of the first input stream only
-        if let Some(file_name) = files.first() {
-            let mut reader = crate::io_utils::open_bufread_auto_gzip(file_name).map_err(|_| {
-                format!(
-                    "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
-                    file_name
-                )
-            })?;
-            let mut header = String::new();
-            loop {
-                let buf = std::io::BufRead::fill_buf(&mut reader).map_err(|e| e.to_string())?;
-                if buf.first() != Some(&b'@') {
-                    break;
-                }
-                let mut line = Vec::new();
-                std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
-                    .map_err(|e| e.to_string())?;
-                header.push_str(&String::from_utf8_lossy(&line));
-            }
-            add_header(&header);
-        }
-    } else {
-        for file_name in files {
-            let command_words = &p.read_files_command;
-            let output = std::process::Command::new(&command_words[0])
-                .args(&command_words[1..])
-                .arg(file_name)
-                .output()
-                .map_err(|e| {
-                    format!(
-                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {} for {}\n{}\n",
-                        command_words.join(" "),
-                        file_name,
-                        e
-                    )
-                })?;
-            add_header(&String::from_utf8_lossy(&output.stdout));
-        }
-    }
-    Ok(extra)
 }

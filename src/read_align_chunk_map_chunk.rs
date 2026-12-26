@@ -781,6 +781,7 @@ where
     result
         .log_main
         .push_str(&std::mem::take(&mut p_one_read.bam_sorting_log));
+    result.log_main.push_str(&std::mem::take(&mut chunk.ra.log_main));
     if p.out_reads_unmapped == "Fastx" {
         result.unmapped_fastx_outputs = chunk_out_unmapped_reads_stream;
     }

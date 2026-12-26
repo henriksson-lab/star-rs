@@ -50,6 +50,8 @@ pub struct ReadAlign {
     pub read_length_original: Vec<u64>,
     pub read_length_pair_original: u64,
     pub read_name: String,
+    /// per-read Log.out lines (C++ writes P.inOut->logMain directly); drained by mapChunk
+    pub log_main: String,
     pub i_read_all: u64,
     pub read_filter: i32,
     pub read_files_index: u32,

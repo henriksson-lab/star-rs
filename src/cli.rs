@@ -236,10 +236,14 @@ fn run_cli_impl(
     let manifest_contents = if manifest_name == "-" {
         None
     } else {
+        // ifstrOpen in Parameters_readFilesInit.cpp:98
         Some(std::fs::read_to_string(&manifest_name).map_err(|_| {
-            format!(
-                "EXITING because of FATAL INPUT FILE error: could not open readFileManifest file {}",
-                manifest_name
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_FILE_OPEN,
+                format!(
+                    "Parameters_readFilesInit.cpp:98:readFilesInit: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: check the path and permissions for readFilesManifest = {}\n",
+                    manifest_name, manifest_name
+                ),
             )
         })?)
     };
@@ -300,6 +304,13 @@ fn run_cli_impl(
 
     if write_files {
         prepare_run_directories(&mut parameters, &scan_state, align_reads_mode)?;
+    }
+
+    // C++ opens the read files in Parameters::inputParameters, i.e. before
+    // the genome is loaded (a6-8). Only stat them here: opening and closing a
+    // FIFO would discard data.
+    if align_reads_mode && parameters.run_restart_type != 1 {
+        check_read_files_exist(&parameters, &mut ctx.log_main)?;
     }
 
     let mut genome_load_stdout = String::new();
@@ -403,6 +414,47 @@ fn run_cli_impl(
     }
 
     Ok(result)
+}
+
+/// Missing read files give the upstream error before any genome I/O
+/// (Parameters_openReadsFiles.cpp:14-18, 52-62).
+fn check_read_files_exist(parameters: &Parameters, log_main: &mut String) -> Result<(), String> {
+    if parameters.read_files_command_string.is_empty() {
+        for ii in 0..parameters.read_files_in.len() {
+            let rf_name = format!(
+                "{}{}",
+                parameters.read_files_prefix_final, parameters.read_files_in[ii]
+            );
+            if std::fs::metadata(&rf_name).is_err() {
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING because of fatal input ERROR: could not open readFilesIn={}\n",
+                        rf_name
+                    ),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    for files in &parameters.read_files_names {
+        for file_name in files.iter().take(parameters.read_files_n as usize) {
+            if std::fs::metadata(file_name).is_err() {
+                log_main.push_str(&crate::error_warning::warning_message_stderr(&format!(
+                    " Could not ls {}",
+                    file_name
+                )));
+                return Err(crate::error_warning::fatal_error(
+                    crate::error_warning::EXIT_CODE_PARAMETER,
+                    format!(
+                        "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
+                        file_name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Transcriptome for --quantMode / STARsolo (C++ `new Transcriptome(P)`,

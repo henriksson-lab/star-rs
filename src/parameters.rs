@@ -928,6 +928,9 @@ fn parameters_inputparameters_body(
             ));
         }
     }
+    // C++ runs --runMode inputAlignmentsFromBAM here and exits
+    // (Parameters.cpp:582-606): nothing after this point is logged
+    let input_from_bam_log_len = state.log_main.len();
 
     p.out_sam_bool = false;
     p.out_bam_unsorted = false;
@@ -1049,6 +1052,10 @@ fn parameters_inputparameters_body(
                 ),
             ));
         }
+    }
+    // Parameters.cpp:710-715
+    if out_filter_type == "BySJout" && p.out_sam_order == "PairedKeepInputOrder" {
+        return Err("EXITING: fatal input ERROR: --outFilterType=BySJout is not presently compatible with --outSAMorder=PairedKeepInputOrder\nSOLUTION: re-run STAR without setting one of those parameters.\n".to_string());
     }
     if !p.out_sam_bool && p.out_sam_order == "PairedKeepInputOrder" {
         return Err("EXITING: fatal input ERROR: --outSAMorder=PairedKeepInputOrder is presently only compatible with SAM output, i.e. default --outSMAtype SAM\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or with --outSAMorder=PairedKeepInputOrder --outSMAtype SAM .\n".to_string());
@@ -1404,9 +1411,6 @@ fn parameters_inputparameters_body(
         if !p.out_sj {
             return Err("EXITING because of FATAL input ERROR: --outFilterType BySJout requires --outSJtype Standard\nSOLUTION: --outFilterType Normal    OR   --outFilterType BySJout --outSJtype Standard\n".to_string());
         }
-        if p.out_sam_order == "PairedKeepInputOrder" {
-            return Err("EXITING: fatal input ERROR: --outFilterType=BySJout is not presently compatible with --outSAMorder=PairedKeepInputOrder\nSOLUTION: re-run STAR without --outSAMorder=PairedKeepInputOrder, or without --outFilterType=BySJout\n".to_string());
-        }
         p.out_filter_by_sjout_stage = 1;
     } else if !out_filter_type.is_empty() {
         return Err(format!(
@@ -1418,6 +1422,9 @@ fn parameters_inputparameters_body(
     state
         .log_main
         .push_str("Finished loading and checking parameters\n");
+    if p.run_mode_in.first().map(String::as_str) == Some("inputAlignmentsFromBAM") {
+        state.log_main.truncate(input_from_bam_log_len);
+    }
 
     p.p_ge.sjdb_overhang_input_level = state
         .par_array
