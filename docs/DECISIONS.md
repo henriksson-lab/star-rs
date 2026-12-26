@@ -376,3 +376,113 @@ three deterministic, memory-safe upstream logic quirks in the aligner core
 them changes which alignments STAR reports on valid input, and parity of
 alignments with upstream is the main correctness check. Revisit: decide
 whether to fix these (possibly behind an option) at the cost of SAM parity.
+
+## Round 2 decisions
+
+## Round 2 — output streaming / memory stream
+
+### R2OUT-D1. Outputs stream to their files during mapping (a2-1, a6-2)
+- Context: all outputs were kept in memory and written at the end, so memory grew with the read count.
+- Choice: `OutputMode {files, stdout}` (in_out_streams.rs). In files mode `star_open_output_sinks` opens Aligned.out.sam / Aligned.out.bam / Aligned.sortedByCoord.out.bam / Aligned.toTranscriptome.out.bam / Chimeric.out.junction / Chimeric.out.sam / Unmapped.out.mate* when mapping starts (or stdout for the matching --outStd), like InOutStreams/Parameters init upstream. Each chunk flush writes to an `OutputSinksHandle`. `BgzfWriter` keeps the B2 block layout: the header gets its own block(s), then 0xff00-byte blocks, then EOF. A test checks it is byte-identical to `bgzf_compress_bam`. SJ.out.tab and ReadsPerGene.out.tab are written as soon as they are final.
+- MEMORY mode (library `run_cli` with argv[0]=="STAR" and no file writes, P2) keeps the old in-memory result fields, so P2 is unchanged. In files mode the result fields for streamed outputs (sam contents, bgzf_bam, sorted output_bam, processed_bam_output, ...) are empty. Three tests in tests/cli.rs that asserted those in-memory fields during file-writing runs now check the files.
+- Files are created at mapping start even when they end up empty. This matches upstream (for example, Aligned.out.sam exists with --outSAMmode None).
+- Error exit codes: open failures use EXIT_CODE_FILE_OPEN, write failures use EXIT_CODE_FILE_WRITE, BrokenPipe on stdout gives exit 141 in the binary.
+- Measured with `/usr/bin/time -l`, debug build, a6 genome. Format is before -> after peak RSS:
+  - SAM: 20k reads 81->70 MB; 200k 240->136 MB; 600k 138 MB.
+  - Unsorted BAM: 200k 209->146 MB; 600k 146 MB.
+  - Sorted BAM: 200k 419->247 MB (upstream 245).
+  - Memory is flat with read count for SAM and unsorted BAM.
+- How to revisit: everything goes through `OutputSinks` in in_out_streams.rs.
+
+### R2OUT-D2. Ordered multi-threaded writer design (not implemented)
+- Mapping stays single-threaded (IO-D3). `OutputSinks` holds one `Mutex<Option<sink>>` per output, and every write is a whole chunk buffer. For an ordered multi-threaded writer, give each chunk a sequence number (iChunk). The writer then keeps a small reorder map seq -> buffers and writes buffers in sequence order when the next expected seq arrives. That gives the same output as single-threaded and the same layout as upstream's per-thread chunkOut buffers. Upstream itself does not order threads (it writes in mutex-acquisition order), so ordering by seq is stricter than upstream. The sorted-BAM bins already live per thread in `_STARtmp/BAMsort/<iThread>/` like upstream, and `bambinsortbycoordinate_load_files` reads all thread directories.
+
+### R2OUT-D3. B3 revised: sorted-BAM bins on disk (a7-1)
+- Context: B3 kept every bin in memory.
+- Choice: in files mode each chunk's coordinate bins are appended to `_STARtmp/BAMsort/<thread>/<bin>` (plus `<bin>.BySJout` for unmapped-with-BySJout), as upstream does. After mapping, bins are loaded, sorted, compressed and written one at a time straight into the open BgzfWriter of Aligned.sortedByCoord.out.bam. Each bin file is deleted after it is read. Upstream processes bins in reverse order into b<i> files and then bam_cat. star-rs processes them in forward order (unmapped last) directly into the output, so the decompressed stream is identical (B2) and there is no extra copy. The --limitBAMsortRAM check and the error text are as before. "Max memory needed for sorting" and " ..... started sorting BAM" now go to Log.out, and the started line also goes to stdout (a7-6). Memory mode (P2, injected chunks) keeps in-memory bins. B4 is unchanged.
+- SJ.out.tab is written before sorting, so it exists after a sort failure, like upstream (a7-7). Checked against the upstream binary.
+- How to revisit: `BamSortBinSource` in bam_sort_by_coordinate.rs.
+
+### R2OUT-D4. BySJout stage 1 held reads go to temp files
+- Stage-1 held reads are appended at each chunk end to `_STARtmp/FilterBySJoutFiles.mate<i>.thread<t>` (chunkfstreamopen names). Stage 2 reads those files back through a BufReader (ReadAlignChunk_processChunks.cpp:245-251). The stage-2 stream is not re-clipped, because upstream does not clipChunk it either. Output matches the base binary on a run that holds 876 kB of reads per mate.
+
+### R2OUT-D5. mapChunk on the shared Parameters (a4-3, a2-11)
+- `readalignchunk_mapchunk*_mut` take `&mut Parameters`. The chunk loop and the BySJout stage-2 path call them on the run's single `p`, so there is no per-chunk `p.clone()`. The old `&Parameters` entry points still exist for the tests and clone once per call. SharedMapState semantics are kept: `shared_map_state_apply(p)` is still called per chunk.
+
+### R2OUT-D6. Streaming inputAlignmentsFromBAM and bamRemoveDuplicates (a6-2, a7-2)
+- The input BAM is inflated block by block (`BgzfBlockReader`), with the same validation messages. The mode check (wiggle / dedup / else "only works with ...") now runs before the BAM is read, as in Parameters.cpp:585-604. Three tests on malformed BAMs now pass `--bamRemoveDuplicatesType`, because without a mode upstream exits with the mode error before reading anything.
+- Dedup uses `BamDedupStream`: records are held only until their group closes (chromosome change, or leftE > rightMax), then marked and written to Processed.out.bam. The upstream buffer limit is approximated: if the pending group bytes plus the next record exceed limitBAMsortRAM (16e9 when 0), star-rs gives the upstream "not enough memory for marking duplicates ... at least --limitBAMsortRAM <2*limit>" error. Upstream fails when one group fills its whole load buffer, so the boundary can differ by up to one record. The output equals the old whole-file implementation (checked on a 111k-record BAM and by a test).
+- Pre-existing, not changed: on that BAM, 1884 of 111200 records differ from the macOS upstream binary in which pair of an identical group keeps the duplicate flag. This is a tie in funCompareCoordFlagCigarSeq resolved by the platform qsort (bamRemoveDuplicates.cpp:206-207). The base star-rs binary gives the same output as now.
+- Deferred: the wiggle path (signalFromBAM) still collects its signal records in memory (O(n)).
+
+### R2OUT-D7. Quant BAM: read annotation, compression, rB (a7-4, a7-5, a7-3)
+- Aligned.toTranscriptome.out.bam records are built through `readalign_alignbam_transcriptomic` and get the read annotation (GX/GN/gx/gn/sF) like upstream alignBAM(..., readAnnot). They are compressed with --quantTranscriptomeBAMcompression (new field `quant_tr_sam_bam_compression`).
+- rB with TranscriptomeSAM: upstream subtracts `genOut.chrStart[trOut.Chr]`, where Chr is a transcript index. That reads out of bounds when there are more transcripts than chromosomes (upstream bug R2OUT-U1), and star-rs panicked on it. star-rs uses chrStart 0 for transcriptomic records (the intended transcript coordinate) and wrapping arithmetic.
+
+### R2OUT-D8. Other lows
+- a2-12: the duplicated stats re-add after mapping was removed.
+- Main-pass per-chunk Log.progress.out lines are emitted like the 1st pass (requested after the misc merge). The 60 s throttle of Stats::progressReport still applies, so short runs show none, like upstream.
+- a7-9: docs B7 says star-rs "always marks the first projection as primary" (primary_pick_fraction 0.0, no rngMultOrder). That is out of date: read_align_output_alignments.rs:155-160 now draws `rng_mult_order.uniform_real_0_1()` whenever the quant BAM is requested, as upstream does. B7 should be rewritten by the docs owner.
+- a7-8 (undetermined bins / binarySearch -1): deferred, not changed.
+- Chimeric alignBAM annotation: not changed (deferred check).
+
+## Round 2 — STARsolo stream
+
+- R2SOLO-D1 (a4-1): pSolo is initialized before pClip, like Parameters.cpp (readNmates from solo). read_align.rs clip_mates guard now requires every clip vector to have >= readNmates entries (needed once clip vectors are sized by readNmates=1). Verified vs upstream binary (--soloFeatures SJ): CellRanger4, --clip3pNbases 5, 3-file layout with 2 clip values, --soloBarcodeMate 2: identical exit codes, Solo.out and SAM body.
+- R2SOLO-D2 (a4-2): solo per-read records go to `_STARtmp/solo<Feature>_<iChunk>` (SoloRecordStream, buffered file, created lazily on first write as C++ opens it in the ctor; created even if empty is not replicated - only used files exist). redistributeReadsByCB writes `_STARtmp/solo<Feature>_redistr_<i>` likewise. Memory mode remains for in-process API use when no tmp dir is set (unit tests, iChunk<0). Files are removed with _STARtmp (--outTmpKeep None) like upstream.
+- R2SOLO-D3 (a5-1..a5-3): solo outputs are written directly to disk at the C++ point of creation (with C++ ERROR_OUT ids for open failures). The legacy `files/symlinks/created_directories` fields of the result structs are kept for API compatibility but are always empty; cli.rs write loops are no-ops for solo. UniqueAndMult matrices are still assembled per matrix in a String as C++ does with ostringstream.
+- R2SOLO-D4 (a5-8, ParametersSolo.cpp:277): Solo.out (dirname of outFileNames[0]) is created at parameter time with runDirPerm, single level, as C++; output subdirectories use createDirectory semantics with its Log.out line. A Parameters value of runDirPerm 0 (only in Default-constructed structs) is treated as 0700.
+- R2SOLO-D5 (a2-4): the current read's barcode for Chimeric.out.junction is computed on a scratch SoloReadBarcode (stats not touched), so getCBandUMI in outputAlignments still updates statistics exactly once per read.
+- R2SOLO-D6 (a5-7): SJ feature with no SJ list fails with the C++ message "SoloFeature_processRecords.cpp:30:processRecords: exiting because of *INPUT FILE* error: could not open input file <tmp>SJ.start_gap.tsv ..." exit 109 (binary-checked, message identical except prefix path).
+- R2SOLO-D7 (a4-10): not applicable in star-rs: pass 1 sets soloType None, so getCBandUMI / CBtype strMap are never touched in pass 1. No change.
+- R2SOLO-D8 (a4-9): shifts in the 1MM search are guarded (jj_max=0 when the shift >= 64, ii loop capped at 32) instead of a new parameter error, since C++ accepts these parameters (UB only at runtime).
+- R2SOLO-D9 (a5-9): collapseUMIperCB sorts strided records through an index vector (stable, same order as before); per-CB records are moved instead of cloned.
+- R2SOLO-D10 (a5-4): loadRawMatrix streams tokens (C++ istream >> semantics, comment lines skipped) into a Vec<[u32;3]>, capacity bounded by min(nTot, 2^24) so a huge header cannot force a huge allocation.
+
+## Round 2 — load order, two-pass, logs stream
+
+### Round 2 — r2misc stream
+
+### R2M-D1 Transcriptome loaded after junction insertion and pass 1 (a6-1)
+- Context: cli.rs loaded `<sjdbInsert.outDir>/geneInfo.tab` right after the genome, before sjdbInsertJunctions wrote it, so --quantMode/STARsolo with --sjdbGTFfile at mapping always exited 109 (or silently used stale tables from an earlier run).
+- Choice: `cli::load_transcriptome_from_parameters` is called by `star_l58_main` after twopassRunPass1, like STAR.cpp:172-175. cli passes `None`; an injected transcriptome (tests) is still used as is. Pass 1 gets the injected one or none (C++ passes NULL).
+- Revisit: if the output stream restructuring moves the main driver, keep this call after pass 1.
+
+### R2M-D2 sjdbInsert.pass1 flag (a6-3)
+- New field `Parameters::sjdb_insert_pass1` (C++ sjdbInsert.pass1). The pre-mapping insertion runs only for annotations given at mapping; --twopassMode Basic alone no longer re-inserts the genome's own junctions before pass 1. Log.out/stdout/Log.progress.out of a 2-pass run now match upstream line by line (except paths, version and the Mac-only "Sum of all" lines).
+- direct.rs (not owned) still tests `sjdb_insert_yes`; it refuses two-pass, so the two are equal there.
+
+### R2M-D3 No genome copy during junction insertion (a3-2)
+- sjdbBuildIndex inserts into `map_gen.g` in place when given an empty buffer (sjdbInsertJunctions does so); a non-empty buffer still replaces the genome (unit tests). `SjdbBuildIndexResult::ind_array` removed (unused, ~2.4 GB for GENCODE); `gsj` is moved, not cloned.
+
+### R2M-D4 Log.out / stdout / Log.progress.out fidelity (a6-4..a6-7, a3-4, a3-5)
+- genomeLoad: verbatim "### <command>" line, the "~RE-DEFINED" lines (genomeParameters.txt scanned with scanAllLines at input level 3; an unknown key is now a fatal "unrecognized parameter name" error like upstream), asctime timestamps, OpenStream size lines, "Shared memory is not used ..." line. The "Sum of all Genome/SA/SAi bytes" lines are COMPILE_FOR_MAC only and are not written (Linux build behavior).
+- "RAM after freeing genome index memory:" logged; double blank line after "RAM after mapping:" removed.
+- genomeGenerate: Log.out is moved into --genomeDir like upstream (`Parameters::out_log_file_name`, C++ P.outLogFileName; on a later fatal error cli writes the error there); createDirectory line; FASTA chromosome list; "Writing N bytes into F ; empty space on disk = X bytes ... done" lines (statvfs via libc, one small unsafe block); SAindex/suffix-array/junction stdout lines; the too-large --genomeSAindexNbases warning with the full upstream text on stderr and Log.out.
+- warningMessage-style warnings (GTF exon past chromosome end, invalid GTF exons, invalid sjdb file junctions, "Could not ls", Log.out move failure) go to stderr immediately and to Log.out via `error_warning::warning_message_stderr`.
+- GTF "processing annotations"/"finished GTF processing" Log.out lines have the timestamp.
+- Log.progress.out: final report uses the real time (no fabricated +60 s line); per-chunk progress uses the real time (read_align_chunk_map_chunk.rs, not owned, one line); pass-1 progress lines are written between "Started/Finished 1st pass mapping" like upstream. The main pass's per-chunk progress lines are still dropped (map_chunk results consumed in star.rs mapping loop, owned by outstream).
+- "WARNING: --limitBAMsortRAM=0 ..." moved to the C++ position (after the sjdb insertion setup).
+- inputAlignmentsFromBAM: no stdout header and no parameter-log lines after the C++ exit point (Parameters.cpp:582-606).
+- Not done: "STAR compilation time"/"STAR git" lines (deliberately different); `ls -lL` listing of read files; the position of the "Input read files for mate" block (written when streams are opened in star.rs); "started sorting BAM"/"Max memory needed for sorting" (outstream).
+
+### R2M-D5 Blank lines in read files (a2-5)
+- See R2M-U2. Whitespace-only lines at the end of a file are skipped (also in the mate streams before the next FILE marker); a blank line followed by more reads in the same file is a fatal error (exit 104); a line starting with a space but with content is a fatal error. Revisit if users want blank lines inside a file to be skipped silently instead.
+
+### R2M-D6 Sort tie order in GTF / sjdb processing (a3-7)
+- Rust uses stable sorts where STAR uses qsort with comparators that look only at the first two words (GTF exon loci by (trID,start), junction loci by (start,end), sjdbPrepare). This equals glibc < 2.37 (merge sort, stable) builds; macOS qsort and glibc >= 2.37 (introsort) are not stable, so upstream itself is platform dependent for exact ties (same as U-B13 / B4). No code change.
+
+### R2M-D7 SAM input header (a2-6, a2-7)
+- `parameters_read_sam_header::parameters_read_input_sam_header` (moved from star.rs): no command and one file -> first file; several files without a command (C++ "cat   ") -> every file of mate 1, opened directly; --readFilesCommand -> `<sysShell> -c "<cmd>   \"file\""` per file, stdout streamed until the first non-@ line, then the command is killed and reaped. No full decompression into memory.
+
+### R2M-D8 Read files checked before the genome is loaded (a6-8)
+- cli.rs stats (not opens: opening/closing a FIFO would discard data) every read file before genome loading, with the upstream messages/exit code; "Could not ls" warning on stderr and Log.out. Permission errors are still reported when the streams are opened. Like Parameters.cpp:827, the check runs only for --runMode alignReads without --genomeLoad Remove/LoadAndExit, and a one-line manifest checks the manifest's file (R2M-U3).
+
+### R2M-D9 Other
+- a3-3: --genomeType other than Full fails fast at genomeGenerate (R2M-U1).
+- a3-6: invalid --sjdbFileChrStartEnd junctions skipped (R2M-U5); sjdbPrepare strand shift uses wrapping_add.
+- a2-8: a manifest line with an empty read-group column (two tabs) is accepted like upstream ("@RG ID:"); manifest lines are split on '\n' only (C++ getline keeps '\r').
+- a6-9: missing --readFilesManifest -> upstream ifstrOpen text, exit 109; BySJout+PairedKeepInputOrder check moved to the C++ position with the upstream SOLUTION text; pass-1 SJ.out.tab write errors -> ofstrOpen text, exit 109.
+- a1-2: the "not enough space allocated for transcript" warning is written via a new `ReadAlign::log_main` buffer drained by mapChunk (read_align.rs and read_align_chunk_map_chunk.rs not owned, one line each). a1-3: the per-window transcript Vec is kept when a window yields no transcript.
+- genomeGenerate: the limitGenomeGenerateRAM error no longer prints the exitWithError trailer twice.
+- genome_genome_generate.rs suffix comparison: unsafe `read_unaligned`/`ptr.add` replaced by checked slice reads.
