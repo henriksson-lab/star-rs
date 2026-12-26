@@ -20,7 +20,9 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
     let mut prev_iread = u64::MAX;
     let mut tr_id_dist = Vec::<u32>::new();
 
-    for line in rf.stream_reads.lines() {
+    let mut reader = rf.stream_reads.reader()?;
+    let mut line = String::new();
+    while reader.next_line(&mut line)? {
         let mut tokens = line.split_whitespace();
         let mut feature = 0_u32;
         let mut umi = 0_u64;

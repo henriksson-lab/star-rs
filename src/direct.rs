@@ -695,7 +695,7 @@ impl DirectStarRun {
         let mut genome = load_genome_from_parameters(&mut parameters)?;
         let mut transcriptome = Transcriptome::default();
 
-        let solo_cell_filter = solo_l23_solo_solo(&parameters, &transcriptome, "", "", "", ".")?;
+        let solo_cell_filter = solo_l23_solo_solo(&parameters, &transcriptome, ".")?;
         result.log_stdout.push_str(&solo_cell_filter.log_stdout);
         result.log_main.push_str(&solo_cell_filter.log_main);
         if solo_cell_filter.exited {

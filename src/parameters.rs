@@ -799,10 +799,22 @@ fn parameters_inputparameters_body(
                         "Gene" => SOLO_FEATURE_GENE as u32,
                         "VelocytoSimple" => SOLO_FEATURE_VELOCYTO_SIMPLE as u32,
                         "Velocyto" => SOLO_FEATURE_VELOCYTO as u32,
-                        other => {
-                            return Err(format!(
-                                "EXITING because of fatal PARAMETERS error: unrecognized option(s) in --soloFeatures {}\nSOLUTION: use allowed option: Gene",
-                                other
+                        _ => {
+                            // ParametersSolo.cpp:226-236 message (a4-7)
+                            let mut err = "EXITING because of fatal PARAMETERS error: unrecognized option(s) in --soloFeatures ".to_string();
+                            for fname in words(value) {
+                                err.push_str(&fname);
+                                err.push(' ');
+                            }
+                            err.push_str("\nSOLUTION: use allowed option: ");
+                            err.push_str(crate::solo_common::SOLO_FEATURE_TYPE_NAMES[0]);
+                            for fname in crate::solo_common::SOLO_FEATURE_TYPE_NAMES {
+                                err.push_str("   OR   ");
+                                err.push_str(fname);
+                            }
+                            return Err(crate::error_warning::fatal_error(
+                                crate::error_warning::EXIT_CODE_PARAMETER,
+                                err,
                             ));
                         }
                     });
@@ -1231,11 +1243,17 @@ fn parameters_inputparameters_body(
     p.read_in_open = vec![true; p.read_files_in.len()];
     p.read_files_command_pid = vec![0; p.read_files_in.len()];
 
+    // C++ Parameters.cpp:960-963: pSolo.initialize before pClip.initialize, so clipping
+    // sees readNmates = readNends-1 when the barcode read is a separate file.
+    let solo_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let solo_log = parameterssolo_l10_parameterssolo_initialize(p, whitelist_contents, solo_time)?;
+    state.log_main.push_str(&solo_log);
+
     let parameters_for_clip = p.clone();
     parametersclip_initialize_l6_parametersclip_initialize(&mut p.p_clip, &parameters_for_clip)?;
-
-    let solo_log = parameterssolo_l10_parameterssolo_initialize(p, whitelist_contents, 0)?;
-    state.log_main.push_str(&solo_log);
 
     p.align_ends_type.ext = [[false; 2]; 2];
     match p.align_ends_type.in_.as_str() {

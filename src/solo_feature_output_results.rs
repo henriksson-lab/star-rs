@@ -14,10 +14,22 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
     trans: &crate::transcriptome::Transcriptome,
     current_dir: &str,
 ) -> Result<crate::solo_filtered_cells::SoloOutputResults, String> {
+    use std::io::Write as _;
     let mut out = crate::solo_filtered_cells::SoloOutputResults {
         created_directory: output_prefix_mat.to_string(),
         ..Default::default()
     };
+    // C++ createDirectory(outputPrefixMat, P.runDirPerm, "Solo output directory", P)
+    let run_dir_perm = if p.run_dir_perm == 0 { 0o700 } else { p.run_dir_perm };
+    out.log_main.push_str(&streamfuns_l10_createdirectory(
+        output_prefix_mat,
+        run_dir_perm,
+        "Solo output directory",
+    )?);
+    // a4-8: the parameter check guarantees 4 names; keep a clean error for direct callers
+    if p_solo.out_file_names.len() < 4 {
+        return Err("EXITING because of fatal PARAMETERS error: --soloOutFileNames has to contain 4 values\n".to_string());
+    }
 
     match solo_feature.feature_type {
         SOLO_FEATURE_GENE
@@ -26,25 +38,23 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
         | SOLO_FEATURE_GENE_FULL_EXON_OVER_INTRON
         | SOLO_FEATURE_VELOCYTO
         | SOLO_FEATURE_VELOCYTO_SIMPLE => {
-            let mut gene_str = String::new();
+            let mut gene_str = crate::solo_common::SoloOutFile::create(
+                &format!("{}{}", output_prefix_mat, p_solo.out_file_names[1]),
+                "SoloFeature_outputResults.cpp:34:outputResults",
+            )?;
             for ii in 0..trans.n_ge as usize {
-                gene_str.push_str(&trans.ge_id[ii]);
-                gene_str.push('\t');
-                if trans.ge_name[ii].is_empty() {
-                    gene_str.push_str(&trans.ge_id[ii]);
-                } else {
-                    gene_str.push_str(&trans.ge_name[ii]);
-                }
+                let ge_id = trans.ge_id.get(ii).map(String::as_str).unwrap_or("");
+                let ge_name = trans.ge_name.get(ii).map(String::as_str).unwrap_or("");
+                gene_str.write_str(ge_id)?;
+                gene_str.write_str("\t")?;
+                gene_str.write_str(if ge_name.is_empty() { ge_id } else { ge_name })?;
                 if p_solo.out_format_features_gene_field3 != "-" {
-                    gene_str.push('\t');
-                    gene_str.push_str(&p_solo.out_format_features_gene_field3);
+                    gene_str.write_str("\t")?;
+                    gene_str.write_str(&p_solo.out_format_features_gene_field3)?;
                 }
-                gene_str.push('\n');
+                gene_str.write_str("\n")?;
             }
-            out.files.insert(
-                format!("{}{}", output_prefix_mat, p_solo.out_file_names[1]),
-                gene_str,
-            );
+            gene_str.close()?;
         }
         SOLO_FEATURE_SJ => {
             let sjout = if p.out_file_name_prefix.starts_with('/') {
@@ -52,37 +62,44 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
             } else {
                 format!("{}/{}SJ.out.tab", current_dir, p.out_file_name_prefix)
             };
-            out.symlinks.push((
-                sjout,
-                format!("{}{}", output_prefix_mat, p_solo.out_file_names[1]),
-            ));
+            let link = format!("{}{}", output_prefix_mat, p_solo.out_file_names[1]);
+            let _ = std::fs::remove_file(&link); // remove symlink before creating it
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink(&sjout, &link);
+            #[cfg(not(unix))]
+            let linked: std::io::Result<()> = Err(std::io::Error::other("symlinks not supported"));
+            if linked.is_err() {
+                return Err(format!(
+                    "EXITING because of fatal OUTPUT FILE error: could not sym-link {sjout} into {link}\nSOLUTION: check the path and permisssions\n"
+                ));
+            }
         }
         _ => {}
     }
 
-    let mut cb_str = String::new();
+    let mut cb_str = crate::solo_common::SoloOutFile::create(
+        &format!("{}{}", output_prefix_mat, p_solo.out_file_names[2]),
+        "SoloFeature_outputResults.cpp:66:outputResults",
+    )?;
     let mut n_cell_gene_entries = 0u64;
     if cell_filter_yes {
         for icb in 0..solo_feature.n_cb as usize {
             if solo_feature.filtered_cells.filt_vec_bool[icb] {
-                cb_str.push_str(&p_solo.cb_wl_str[solo_feature.ind_cb[icb] as usize]);
-                cb_str.push('\n');
+                cb_str.write_str(&p_solo.cb_wl_str[solo_feature.ind_cb[icb] as usize])?;
+                cb_str.write_str("\n")?;
                 n_cell_gene_entries += solo_feature.n_gene_per_cb[icb] as u64;
             }
         }
     } else {
         for ii in 0..p_solo.cb_wl_size as usize {
-            cb_str.push_str(&p_solo.cb_wl_str[ii]);
-            cb_str.push('\n');
+            cb_str.write_str(&p_solo.cb_wl_str[ii])?;
+            cb_str.write_str("\n")?;
         }
         for icb in 0..solo_feature.n_cb as usize {
             n_cell_gene_entries += solo_feature.n_gene_per_cb[icb] as u64;
         }
     }
-    out.files.insert(
-        format!("{}{}", output_prefix_mat, p_solo.out_file_names[2]),
-        cb_str,
-    );
+    cb_str.close()?;
 
     let velo_names = ["spliced.mtx", "unspliced.mtx", "ambiguous.mtx"];
     let umi_type_names = [
@@ -108,10 +125,12 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
             format!("{}{}", output_prefix_mat, p_solo.out_file_names[3])
         };
 
-        let mut count_matrix_stream = String::new();
-        count_matrix_stream.push_str("%%MatrixMarket matrix coordinate integer general\n");
-        count_matrix_stream.push_str("%\n");
-        count_matrix_stream.push_str(&format!(
+        let mut count_matrix_stream = crate::solo_common::SoloOutFile::create(
+            &matrix_file_name,
+            "SoloFeature_outputResults.cpp:104:outputResults",
+        )?;
+        count_matrix_stream.write_str("%%MatrixMarket matrix coordinate integer general\n%\n")?;
+        count_matrix_stream.write_fmt_args(format_args!(
             "{} {} {}\n",
             solo_feature.features_number,
             if cell_filter_yes {
@@ -120,7 +139,7 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                 p_solo.cb_wl_size
             },
             n_cell_gene_entries
-        ));
+        ))?;
 
         let mut cb_ind1 = 0u32;
         for icb in 0..solo_feature.n_cb as usize {
@@ -136,15 +155,15 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
             for ig in 0..solo_feature.n_gene_per_cb[icb] as usize {
                 let ind_g1 = solo_feature.count_cell_gene_umi_index[icb] as usize
                     + ig * solo_feature.count_mat_stride as usize;
-                count_matrix_stream.push_str(&format!(
+                count_matrix_stream.write_fmt_args(format_args!(
                     "{} {} {}\n",
                     solo_feature.count_cell_gene_umi[ind_g1] + 1,
                     cb_ind1,
                     solo_feature.count_cell_gene_umi[ind_g1 + i_col]
-                ));
+                ))?;
             }
         }
-        out.files.insert(matrix_file_name, count_matrix_stream);
+        count_matrix_stream.close()?;
     }
 
     if p_solo.multi_map.yes_multi
@@ -178,6 +197,7 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                 matrix_file_name.push_str(".mtx");
 
                 let m_index = p_solo.multi_map.count_ind_i[i_mult as usize] as usize + i_ded;
+                use std::fmt::Write as _;
                 let mut mat_out_string_stream = String::new();
                 n_cell_gene_entries = 0;
 
@@ -207,32 +227,29 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                         };
 
                         if g1 < g2 {
-                            mat_out_string_stream.push_str(&format!(
-                                "{} {} {}\n",
-                                g1 + 1,
-                                cb_ind1,
-                                c1
-                            ));
+                            let _ = writeln!(mat_out_string_stream, "{} {} {}", g1 + 1, cb_ind1, c1);
                             igm1 += solo_feature.count_mat_stride as usize;
                         } else if g1 > g2 {
-                            mat_out_string_stream.push_str(&format!(
-                                "{} {} {}\n",
+                            let _ = writeln!(
+                                mat_out_string_stream,
+                                "{} {} {}",
                                 g2 + 1,
                                 cb_ind1,
                                 solo_format_double(c2)
-                            ));
+                            );
                             igm2 += solo_feature.count_mat_mult_s as usize;
                             if n_gene_umi_per_cb_multi_fill {
                                 solo_feature.n_umi_per_cb_multi[icb] += c2;
                                 solo_feature.n_gene_per_cb_multi[icb] += 1;
                             }
                         } else {
-                            mat_out_string_stream.push_str(&format!(
-                                "{} {} {}\n",
+                            let _ = writeln!(
+                                mat_out_string_stream,
+                                "{} {} {}",
                                 g1 + 1,
                                 cb_ind1,
                                 solo_format_double(c1 as f64 + c2)
-                            ));
+                            );
                             igm1 += solo_feature.count_mat_stride as usize;
                             igm2 += solo_feature.count_mat_mult_s as usize;
                             if n_gene_umi_per_cb_multi_fill {
@@ -244,15 +261,19 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                 }
                 n_gene_umi_per_cb_multi_fill = false;
 
-                let mut count_matrix_stream = String::new();
-                count_matrix_stream.push_str("%%MatrixMarket matrix coordinate real general\n");
-                count_matrix_stream.push_str("%\n");
-                count_matrix_stream.push_str(&format!(
+                // C++ assembles the entries in an ostringstream (the header needs their count)
+                let mut count_matrix_stream =
+                    crate::solo_common::SoloOutFile::create(
+                        &matrix_file_name,
+                        "SoloFeature_outputResults.cpp:229:outputResults",
+                    )?;
+                count_matrix_stream.write_str("%%MatrixMarket matrix coordinate real general\n%\n")?;
+                count_matrix_stream.write_fmt_args(format_args!(
                     "{} {} {}\n",
                     solo_feature.features_number, p_solo.cb_wl_size, n_cell_gene_entries
-                ));
-                count_matrix_stream.push_str(&mat_out_string_stream);
-                out.files.insert(matrix_file_name, count_matrix_stream);
+                ))?;
+                count_matrix_stream.write_str(&mat_out_string_stream)?;
+                count_matrix_stream.close()?;
             }
         }
     }

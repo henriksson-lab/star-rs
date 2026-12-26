@@ -624,65 +624,12 @@ pub fn star_l58_main(
         result.parameters = p;
         return Ok(result);
     } else if run_mode == "soloCellFiltering" {
-        let input_prefix = p.run_mode_in.get(1).cloned().unwrap_or_default();
-        let input_prefix = format!("{}/", input_prefix);
-        let matrix_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(3)
-                .cloned()
-                .unwrap_or_else(|| "matrix.mtx".to_string())
-        );
-        let barcodes_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(2)
-                .cloned()
-                .unwrap_or_else(|| "barcodes.tsv".to_string())
-        );
-        let features_file = format!(
-            "{}{}",
-            input_prefix,
-            p.p_solo
-                .out_file_names
-                .get(1)
-                .cloned()
-                .unwrap_or_else(|| "features.tsv".to_string())
-        );
-        let matrix_contents = std::fs::read_to_string(&matrix_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                matrix_file, err
-            )
-        })?;
-        let barcodes_contents = std::fs::read_to_string(&barcodes_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                barcodes_file, err
-            )
-        })?;
-        let features_contents = std::fs::read_to_string(&features_file).map_err(|err| {
-            format!(
-                "EXITING because of fatal INPUT FILE error: could not open {}\n{}",
-                features_file, err
-            )
-        })?;
         let transcriptome_main = transcriptome_main_in.unwrap_or_default();
         let current_dir = std::env::current_dir()
             .map(|path| path.to_string_lossy().to_string())
             .unwrap_or_else(|_| ".".to_string());
-        let solo_result = solo_l23_solo_solo(
-            &p,
-            &transcriptome_main,
-            &matrix_contents,
-            &barcodes_contents,
-            &features_contents,
-            &current_dir,
-        )?;
+        // a5-2/a5-4: the matrix is parsed while streaming, features.tsv is copied to the output
+        let solo_result = solo_l23_solo_solo(&p, &transcriptome_main, &current_dir)?;
         result.log_stdout.push_str(&solo_result.log_stdout);
         result.log_main.push_str(&solo_result.log_main);
         result.solo_cell_filtering = Some(solo_result);
@@ -719,7 +666,7 @@ pub fn star_l58_main(
         result.log_stdout.push_str(&log_stdout);
     }
 
-    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_placeholder, "", "", "", ".")?;
+    let solo_cell_filter = solo_l23_solo_solo(&p, &transcriptome_placeholder, ".")?;
     result.log_stdout.push_str(&solo_cell_filter.log_stdout);
     result.log_main.push_str(&solo_cell_filter.log_main);
     if solo_cell_filter.exited {
@@ -1076,7 +1023,22 @@ pub fn star_l58_main(
                     &time_quant,
                     &time_quant,
                     &time_quant,
-                );
+                )?;
+                // a5-1: C++ writes transcriptEndDistanceDistribution.txt, matrix.mtx and
+                // features.tsv, and prints the EM iterations to cout
+                for (path, contents) in &quant.files {
+                    crate::solo_common::solo_write_file(
+                        path,
+                        contents.as_bytes(),
+                        crate::solo_common::solo_output_error_id(path),
+                    )?;
+                }
+                if !quant.stdout.is_empty() {
+                    use std::io::Write as _;
+                    let mut stdout = std::io::stdout().lock();
+                    let _ = stdout.write_all(quant.stdout.as_bytes());
+                    let _ = stdout.flush();
+                }
                 Ok(quant.log_main)
             },
         )?;

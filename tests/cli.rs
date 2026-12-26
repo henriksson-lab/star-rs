@@ -558,6 +558,9 @@ fn cli_reads_solo_whitelist_before_parameter_initialization() {
         "CB_UMI_Simple".to_string(),
         "--soloCBwhitelist".to_string(),
         whitelist.to_str().unwrap().to_string(),
+        // STARsolo creates <prefix>Solo.out/ at parameter time (as C++ does)
+        "--outFileNamePrefix".to_string(),
+        format!("{}/", dir.to_str().unwrap()),
     ])
     .unwrap();
 
@@ -923,10 +926,13 @@ fn cli_align_reads_bysjout_runs_second_mapping_stage() {
 
 #[test]
 fn star_main_align_reads_calls_solo_process_and_output() {
+    let dir = unique_temp_dir("solo_process_and_output");
+    std::fs::create_dir_all(dir.join("Solo.out")).unwrap();
+    let prefix = format!("{}/", dir.to_str().unwrap());
     let p = Parameters {
         run_mode_in: vec!["alignReads".to_string()],
         run_thread_n: 1,
-        out_file_name_prefix: "out/".to_string(),
+        out_file_name_prefix: prefix.clone(),
         p_solo: ParametersSolo {
             solo_type: SOLO_TYPE_CB_SAM_TAG_OUT,
             out_file_names: vec!["Solo.out/".to_string()],
@@ -971,7 +977,11 @@ fn star_main_align_reads_calls_solo_process_and_output() {
 
     let solo = result.solo_process_and_output.unwrap();
     assert!(solo.returned_after_barcode_output);
-    assert!(solo.files["out/Solo.out/Barcodes.stats"].contains("yesWLmatchExact"));
+    // Barcodes.stats is written directly during Solo processing
+    assert!(std::fs::read_to_string(format!("{prefix}Solo.out/Barcodes.stats"))
+        .unwrap()
+        .contains("yesWLmatchExact"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
