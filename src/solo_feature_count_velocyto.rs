@@ -50,8 +50,14 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
         let Some(read_feat) = solo_feature.read_feat_all.get(i_thread) else {
             continue;
         };
-        let mut tokens = read_feat.stream_reads.split_whitespace();
-        while let Some(iread_token) = tokens.next() {
+        let mut reader = read_feat.stream_reads.reader()?;
+        let mut line = String::new();
+        while reader.next_line(&mut line)? {
+            // one record per line
+            let mut tokens = line.split_whitespace();
+            let Some(iread_token) = tokens.next() else {
+                continue;
+            };
             let iread = iread_token.parse::<usize>().map_err(|_| {
                 format!("Malformed STARsolo Velocyto record: invalid read index {iread_token}")
             })?;

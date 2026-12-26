@@ -139,9 +139,16 @@ pub fn readalign_l6_readalign_readalign(
     let align_transcripts = p.align_transcripts_per_read_nmax as usize;
     let read_nends = p.read_nends as usize;
     let mut clip_mates = Vec::new();
+    // initializeClipMates reads the clip vectors of the true mates only (readNmates entries
+    // after ParametersClip::initialize; the STARsolo barcode read gets no clipping)
+    let clip_n = p.read_nmates as usize;
     if !p.p_clip.adapter_type.is_empty()
-        && p.p_clip.in_[0].n.len() >= read_nends
-        && p.p_clip.in_[1].n.len() >= read_nends
+        && p.p_clip.in_.iter().all(|c| {
+            c.n.len() >= clip_n
+                && c.ad_seq.len() >= clip_n
+                && c.n_after_ad.len() >= clip_n
+                && c.ad_mmp.len() >= clip_n
+        })
     {
         parametersclip_initialize_l84_parametersclip_initializeclipmates(
             &p.p_clip,

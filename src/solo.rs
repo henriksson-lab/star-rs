@@ -52,9 +52,6 @@ pub fn solo_l5_solo_solo(
 pub fn solo_l23_solo_solo(
     p: &crate::parameters_chimeric::Parameters,
     trans: &crate::transcriptome::Transcriptome,
-    matrix_contents: &str,
-    barcodes_contents: &str,
-    features_contents: &str,
     current_dir: &str,
 ) -> Result<crate::solo_filtered_cells::SoloConstructorCellFilteringResult, String> {
     let mut result = crate::solo_filtered_cells::SoloConstructorCellFilteringResult {
@@ -76,14 +73,12 @@ pub fn solo_l23_solo_solo(
 
     result.solo.solo_feat = vec![solofeature_l4_solofeature_solofeature(p, -1, trans.n_ge)];
     let mut p_solo = result.solo.p_solo.clone();
-    solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
+    let load_log = solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         &mut result.solo.solo_feat[0],
         p,
         &mut p_solo,
-        matrix_contents,
-        barcodes_contents,
-        features_contents,
     )?;
+    result.log_main.push_str(&load_log);
     result.solo.p_solo = p_solo;
 
     let cell_filtering = solofeature_cellfiltering_l5_solofeature_cellfiltering(
@@ -95,6 +90,9 @@ pub fn solo_l23_solo_solo(
         current_dir,
     )?;
     result.log_main.push_str(&cell_filtering.log_main);
+    if let Some(out) = &cell_filtering.output_results {
+        result.log_main.push_str(&out.log_main);
+    }
     result.cell_filtering = Some(cell_filtering);
 
     result.log_stdout.push_str(&format!(
@@ -163,8 +161,8 @@ where
             }
         }
 
-        result.files.insert(
-            format!(
+        crate::solo_common::solo_write_file(
+            &format!(
                 "{}{}Barcodes.stats",
                 p.out_file_name_prefix,
                 solo.p_solo
@@ -173,8 +171,8 @@ where
                     .cloned()
                     .unwrap_or_default()
             ),
-            soloreadbarcode_l44_soloreadbarcode_statsout(read_bar_sum),
-        );
+            soloreadbarcode_l44_soloreadbarcode_statsout(read_bar_sum).as_bytes(),
+        )?;
 
         if solo.p_solo.cb_match_wl.mm1_multi_pc {
             for ii in 0..solo.p_solo.cb_wl_size as usize {
@@ -221,7 +219,7 @@ where
         let feature_type = solo.solo_feat[ii].feature_type;
         // C++: readFeatAll[ichunk] = RAchunk[ichunk]->RA->soloRead->readFeat[featureInd[featureType]].
         // The per-chunk records are only consumed by this feature, so move them out.
-        let read_feat_all: Vec<crate::solo_read_feature::SoloReadFeature> = ra_chunks
+        let mut read_feat_all: Vec<crate::solo_read_feature::SoloReadFeature> = ra_chunks
             .iter_mut()
             .take(p.run_thread_n.max(0) as usize)
             .filter_map(|chunk| {
@@ -234,6 +232,10 @@ where
                     .map(std::mem::take)
             })
             .collect();
+        // end of writing the per-chunk temporary record files
+        for rf in read_feat_all.iter_mut() {
+            rf.stream_reads.finish()?;
+        }
         // Velocyto (and its cell filtering) uses the Gene feature, which is always processed before
         // it because features are sorted by type (Gene < Velocyto).
         let (done_feats, rest_feats) = solo.solo_feat.split_at_mut(ii);
@@ -267,11 +269,6 @@ where
             |sf, p1, p_solo1| count_cb_gene_umi(ii, sf, p1, p_solo1),
             |sf, p1, p_solo1| quant_transcript(ii, sf, p1, p_solo1),
         )?;
-        result
-            .created_directories
-            .extend(feature_result.created_directories.clone());
-        result.files.extend(feature_result.files.clone());
-        result.symlinks.extend(feature_result.symlinks.clone());
         result.log_main.push_str(&feature_result.log_main);
         result.feature_results.push(feature_result);
     }

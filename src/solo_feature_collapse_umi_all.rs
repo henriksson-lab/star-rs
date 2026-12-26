@@ -226,7 +226,11 @@ pub fn solofeature_collapseumiall_l30_solofeature_collapseumipercb(
         let mut n_u0 = 0_usize;
         for rel in (RGU_U..end - start).step_by(stride) {
             let pos = start + rel;
-            if p_solo.umi_filtering.multi_gene_umi
+            // a5-5: C++ tests only MultiGeneUMI here, so MultiGeneUMI_All (which zeroes the
+            // counts of every multigene UMI above) never removes them from the unique-gene
+            // counts, contrary to its documentation ("remove all UMIs that map to more than one
+            // gene"). star-rs applies the documented filter (upstream bug, see decisions).
+            if (p_solo.umi_filtering.multi_gene_umi || p_solo.umi_filtering.multi_gene_umi_all)
                 && umi_gene_map_count
                     .get(&r_gu[pos])
                     .and_then(|m| m.get(&g_id[i_g]))

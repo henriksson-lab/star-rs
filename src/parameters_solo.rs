@@ -249,7 +249,28 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
     }
 
     // C++ ParametersSolo.cpp:15 tests runMode (S-06)
+    // Direct construction (no command line/defaults): use the parametersDefault values and do
+    // not create the output directory at parameter time.
+    let out_file_names_set = !p_solo.out_file_names.is_empty();
+    if !out_file_names_set {
+        p_solo.out_file_names = ["Solo.out/", "features.tsv", "barcodes.tsv", "matrix.mtx"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+    // a4-8: C++ indexes outFileNames[1..3] unchecked (out-of-bounds with fewer values)
+    let out_file_names_check = |p_solo: &ParametersSolo| -> Result<(), String> {
+        if p_solo.out_file_names.len() < 4 {
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: --soloOutFileNames has to contain 4 values (output prefix, features, barcodes, matrix file names), found {}: {}\nSOLUTION: specify all 4 values in --soloOutFileNames, e.g. Solo.out/ features.tsv barcodes.tsv matrix.mtx\n",
+                p_solo.out_file_names.len(),
+                p_solo.out_file_names.join(" ")
+            ));
+        }
+        Ok(())
+    };
     if p.run_mode_in.first().map(String::as_str) == Some("soloCellFiltering") {
+        out_file_names_check(&p_solo)?;
         p_solo.yes = true;
         p_solo.umi_dedup.types_in = vec!["NoDedup".to_string()];
         let p_solo_for_dedup = p_solo.clone();
@@ -305,7 +326,9 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         p_solo.sam_attr_yes = false;
         p.p_solo = p_solo;
         return Ok(log_main);
-    } else if p_solo.type_str == "CB_UMI_Simple" || p_solo.type_str == "Droplet" {
+    }
+    out_file_names_check(&p_solo)?;
+    if p_solo.type_str == "CB_UMI_Simple" || p_solo.type_str == "Droplet" {
         p_solo.solo_type = SOLO_TYPE_CB_UMI_SIMPLE;
         if p_solo.umi_l > 16 {
             return Err(format!(
@@ -436,7 +459,10 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
             return Err("EXITING because of fatal PARAMETERS error: --readFilesType SAM SE/PE requires --soloInputSAMattrBarcodeSeq.\nSOLUTION: specify input SAM attributes for barcode sequence in --soloInputSAMattrBarcodeSeq, and (optionally) quality with --soloInputSAMattrBarcodeQual".to_string());
         }
         if p_solo.sam_attr_barcode_qual.first().map(String::as_str) == Some("-") {
-            log_main.push_str("WARNING: since --readFilesType SAM SE/PE --soloInputSAMattrBarcodeQual - : qualities for barcode read will be replaced with 'H'\n");
+            // C++ warningMessage: Log.out and stderr
+            let w = crate::error_warning::errorwarning_l25_warningmessage(" since --readFilesType SAM SE/PE --soloInputSAMattrBarcodeQual - : qualities for barcode read will be replaced with 'H'");
+            log_main.push_str(&w);
+            eprint!("{}", w);
             p_solo.sam_attr_barcode_qual.clear();
         }
         for tag in p_solo.sam_attr_barcode_seq.iter_mut() {
@@ -547,6 +573,14 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
     parameterssolo_l675_parameterssolo_init_cbmatchwl(&mut p_solo)?;
     let p_solo_for_dedup = p_solo.clone();
     parameterssolo_l585_umidedup_initialize(&mut p_solo.umi_dedup, &p_solo_for_dedup)?;
+
+    // ParametersSolo.cpp:277-285: make the output directory if needed
+    if out_file_names_set
+        && let Some(pos) = p_solo.out_file_names[0].rfind('/')
+    {
+        let dir1 = format!("{}{}", p.out_file_name_prefix, &p_solo.out_file_names[0][..pos]);
+        crate::solo_common::solo_mkdir(&dir1, p.run_dir_perm)?;
+    }
 
     p_solo.qs_base = 33;
     p_solo.qs_max = 33;

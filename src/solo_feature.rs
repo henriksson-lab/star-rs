@@ -27,7 +27,6 @@ pub struct SoloFeature {
     pub count_mat_stride: u32,
     pub output_prefix: String,
     pub output_prefix_filtered: String,
-    pub copied_features_tsv: String,
     pub ind_cb_wl: Vec<u32>,
     pub ind_cb: Vec<u32>,
     pub n_gene_per_cb: Vec<u32>,
@@ -45,7 +44,7 @@ pub struct SoloFeature {
     pub redistr_files_cb_first: Vec<u32>,
     pub redistr_files_cb_index: Vec<u32>,
     pub redistr_files_nreads: Vec<u64>,
-    pub redistr_files_streams: Vec<String>,
+    pub redistr_files_streams: Vec<crate::solo_common::SoloRecordStream>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

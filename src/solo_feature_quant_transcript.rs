@@ -14,11 +14,11 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     time_finished_input: &str,
     time_finished_cluster_prefix: &str,
     time_finished_quantification: &str,
-) -> crate::solo_filtered_cells::SoloFeatureQuantTranscriptResult {
+) -> Result<crate::solo_filtered_cells::SoloFeatureQuantTranscriptResult, String> {
     let mut result = crate::solo_filtered_cells::SoloFeatureQuantTranscriptResult::default();
     if p_solo.cluster_cb_file == "-" {
         result.returned_no_cluster_file = true;
-        return result;
+        return Ok(result);
     }
 
     let mut cluster_cb_ind = std::collections::BTreeMap::<u32, u32>::new();
@@ -30,9 +30,13 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         };
         let icl1 = icl1s.parse::<u32>().unwrap_or(0);
         let mut cb1 = 0_u64;
-        if sequencefuns_l249_convertnuclstrtoint64(seq1, &mut cb1) != 0 {
+        // C++ tests `convertNuclStrToInt64(...) != 0`, which also accepts sequences with an N
+        // anywhere but the first base (posN>0 or -2), and takes the lower_bound without checking
+        // that it equals cb1, assigning unknown CBs to the next larger whitelist CB (SOLO-U a5-6).
+        // star-rs does what the warnings say: only ACGT sequences present in the whitelist.
+        if sequencefuns_l249_convertnuclstrtoint64(seq1, &mut cb1) == -1 {
             let cb1ind = p_solo.cb_wl.partition_point(|x| *x < cb1) as u32;
-            if cb1ind < p_solo.cb_wl.len() as u32 {
+            if cb1ind < p_solo.cb_wl.len() as u32 && p_solo.cb_wl[cb1ind as usize] == cb1 {
                 cluster_cb_ind.insert(cb1ind, icl1);
                 cluster_ind.insert(icl1);
             } else {
@@ -90,11 +94,11 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
 
     let norm1: f64 = tr_dist_fun.iter().sum();
     let mut dist_file = String::new();
-    if norm1 != 0.0 {
-        for ff in &mut tr_dist_fun {
-            *ff /= norm1;
-            dist_file.push_str(&format!("{}\n", solo_format_double(*ff)));
-        }
+    for ff in &mut tr_dist_fun {
+        // C++ divides unconditionally (0/0 -> -nan when no unique 3' distances were counted)
+        *ff /= norm1;
+        dist_file.push_str(&solo_format_double(*ff));
+        dist_file.push('\n');
     }
     result.files.insert(
         format!(
@@ -124,7 +128,9 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         let Some(read_feat) = solo_feature.read_feat_all.get(i_thread) else {
             continue;
         };
-        for line1 in read_feat.stream_reads.lines() {
+        let mut reader = read_feat.stream_reads.reader()?;
+        let mut line1 = String::new();
+        while reader.next_line(&mut line1)? {
             let mut fields = line1.split_whitespace();
             let Some(cb_s) = fields.next() else {
                 continue;
@@ -287,9 +293,15 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
                     above_thr_one_n += 1;
                 }
             }
+            // C++ cout: diffMax, diffSum, aboveThrN, aboveThrExprSum, aboveThrOneN are doubles
             result.stdout.push_str(&format!(
                 "{} {} {} {} {} {}\n",
-                iteration, diff_max, diff_sum, above_thr_n, above_thr_expr_sum, above_thr_one_n
+                iteration,
+                solo_format_double(diff_max),
+                solo_format_double(diff_sum),
+                solo_format_double(above_thr_n as f64),
+                solo_format_double(above_thr_expr_sum),
+                solo_format_double(above_thr_one_n as f64)
             ));
             if diff_max < diff_threshold_max {
                 break;
@@ -370,5 +382,5 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         time_finished_quantification
     ));
     result.cluster_expression = cluster_expression;
-    result
+    Ok(result)
 }

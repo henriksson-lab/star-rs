@@ -8,10 +8,14 @@ use crate::*;
 pub fn readalign_outputtranscriptcigarp_l4_readalign_outputtranscriptcigarp(
     read_align: &crate::read_align::ReadAlign,
     tr_out: &crate::transcript::Transcript,
-    read_files_in_n: usize,
+    _read_files_in_n: usize,
 ) -> String {
     let mut tr = tr_out.clone();
-    tr.read_nmates = if read_files_in_n > 1 { 2 } else { 1 };
+    // C++ picks leftMate=trOut.Str when readFilesIn.size()>1, which counts the separate STARsolo
+    // barcode read as a mate: readLengthOriginal[1] is then the barcode read and the soft clips
+    // underflow (a2-3, upstream bug). star-rs uses the number of true mates (P.readNmates), the
+    // evidently intended value; it is the same as readFilesIn.size() without a barcode read.
+    tr.read_nmates = if read_align.read_nmates > 1 { 2 } else { 1 };
     for (i, &v) in read_align
         .read_length_original
         .iter()

@@ -24,6 +24,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
         solo_feature,
         &p.p_solo,
         p.run_thread_n,
+        &p.out_file_tmp,
     )?;
     log_main.push_str(time_finished_redistribution);
     log_main.push_str(" ... Finished redistribution of reads from Solo read files\n");
@@ -47,8 +48,10 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
             .ok()
             .and_then(|ft| p.p_solo.read_index_yes.get(ft).copied())
             .unwrap_or(false);
-        let mut tokens = solo_feature.redistr_files_streams[ired].split_whitespace();
-        loop {
+        let mut reader = solo_feature.redistr_files_streams[ired].reader()?;
+        let mut line = String::new();
+        while reader.next_line(&mut line)? {
+            let mut tokens = line.split_whitespace();
             let mut feature = 0_u32;
             let mut umi = 0_u64;
             let mut iread = 0_u64;
@@ -67,7 +70,8 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
                 &mut tr_id_dist,
                 &mut read_flag_counts,
             )? {
-                break;
+                // blank line (C++ >> skips whitespace)
+                continue;
             }
 
             let cb_token = tokens.next().ok_or_else(|| {
