@@ -358,3 +358,21 @@ stream behavior). So solo/quant behavior is verified by reading the C++ source
 and by hand-derived expected outputs in tests/fix_solo.rs. Revisit on Linux,
 where the vendored static binary (built with libstdc++) can be patched/rebuilt
 or `STAR_RS_ORIGINAL_STAR` can point at a working build.
+
+## D5. `--soloCellFilter TopCells N` keeps N cells (upstream keeps N+1)
+
+Upstream's off-by-one contradicts its own documentation ("only report top N
+cells"); per the project goal of not replicating upstream bugs, star-rs keeps
+N. Confirmed against the upstream binary with `--runMode soloCellFiltering`
+(10 vs 11 cells for TopCells 10). See SOLO-U21. Revisit if exact upstream
+parity on this option is required.
+
+## D6. Open question for the maintainer: deterministic upstream logic quirks kept for parity
+
+The project goal is not to replicate upstream bugs. Round 1 nevertheless kept
+three deterministic, memory-safe upstream logic quirks in the aligner core
+(CORE-D4: F9 last-anchor marking disabled by `WlastAnchor=-1`, F16
+`lDel=nDel` in peOverlapSEtoPE, F17 `flagDirMap` comparison), because fixing
+them changes which alignments STAR reports on valid input, and parity of
+alignments with upstream is the main correctness check. Revisit: decide
+whether to fix these (possibly behind an option) at the cost of SAM parity.
