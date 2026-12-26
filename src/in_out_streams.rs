@@ -195,14 +195,22 @@ impl OutStream {
 /// `bam_functions::bgzf_compress_bam` (decision B2): the header in its own
 /// block(s), then records in full `BGZF_BLOCK_SIZE` blocks, a final partial
 /// block and the empty EOF block on `finish`. Only one block of uncompressed
-/// data is buffered.
+/// data is buffered, or, with `with_threads(n)` for n > 1, a batch of up to
+/// `BGZF_PARALLEL_BLOCKS_PER_THREAD * n` full blocks that are deflated in
+/// parallel (each block is compressed independently with the same function,
+/// so the bytes are identical to the single-threaded writer).
 #[derive(Debug)]
 pub struct BgzfWriter {
     out: OutStream,
     level: u32,
     buf: Vec<u8>,
     block: Vec<u8>,
+    threads: usize,
+    pending: Vec<Vec<u8>>,
 }
+
+/// Full blocks per compression thread collected before a parallel batch.
+pub const BGZF_PARALLEL_BLOCKS_PER_THREAD: usize = 4;
 
 impl BgzfWriter {
     pub fn new(out: OutStream, out_bam_compression: i32) -> BgzfWriter {
@@ -211,7 +219,15 @@ impl BgzfWriter {
             level: crate::bam_functions::bgzf_level_from_out_bam_compression(out_bam_compression),
             buf: Vec::with_capacity(crate::bam_functions::BGZF_BLOCK_SIZE),
             block: Vec::new(),
+            threads: 1,
+            pending: Vec::new(),
         }
+    }
+
+    /// Deflate full blocks on `threads` threads (htslib bgzf_mt analogue).
+    pub fn with_threads(mut self, threads: usize) -> BgzfWriter {
+        self.threads = threads.max(1);
+        self
     }
 
     /// Create `path` and write the BAM `header` (outBAMwriteHeader + bgzf_flush).
@@ -228,6 +244,7 @@ impl BgzfWriter {
     /// Write `header` into its own block(s); must precede all records.
     pub fn write_header(&mut self, header: &[u8]) -> Result<(), String> {
         self.flush_partial()?;
+        self.flush_pending()?;
         self.block.clear();
         crate::bam_functions::bgzf_write_segment(&mut self.block, header, self.level)?;
         let block = std::mem::take(&mut self.block);
@@ -244,8 +261,54 @@ impl BgzfWriter {
             self.buf.extend_from_slice(&data[..take]);
             data = &data[take..];
             if self.buf.len() == block_size {
-                self.flush_partial()?;
+                if self.threads > 1 {
+                    let full = std::mem::replace(&mut self.buf, Vec::with_capacity(block_size));
+                    self.pending.push(full);
+                    if self.pending.len() >= BGZF_PARALLEL_BLOCKS_PER_THREAD * self.threads {
+                        self.flush_pending()?;
+                    }
+                } else {
+                    self.flush_partial()?;
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Compress the pending full blocks in parallel and write them in order.
+    fn flush_pending(&mut self) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let level = self.level;
+        let n_threads = self.threads.min(pending.len()).max(1);
+        let per_thread = pending.len().div_ceil(n_threads);
+        let compressed: Vec<Result<Vec<u8>, String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = pending
+                .chunks(per_thread)
+                .map(|group| {
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(group.len() * (1 << 15));
+                        for raw in group {
+                            crate::bam_functions::bgzf_write_segment(&mut out, raw, level)?;
+                        }
+                        Ok(out)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err("EXITING because of FATAL ERROR: BGZF compression thread failed"
+                            .to_string())
+                    })
+                })
+                .collect()
+        });
+        for group in compressed {
+            self.out.write_all(&group?)?;
         }
         Ok(())
     }
@@ -253,6 +316,12 @@ impl BgzfWriter {
     fn flush_partial(&mut self) -> Result<(), String> {
         if self.buf.is_empty() {
             return Ok(());
+        }
+        if !self.pending.is_empty() {
+            let partial = std::mem::take(&mut self.buf);
+            self.pending.push(partial);
+            self.buf = Vec::with_capacity(crate::bam_functions::BGZF_BLOCK_SIZE);
+            return self.flush_pending();
         }
         self.block.clear();
         crate::bam_functions::bgzf_write_segment(&mut self.block, &self.buf, self.level)?;
@@ -266,6 +335,7 @@ impl BgzfWriter {
     /// Final partial block, EOF block, flush (bgzf_close).
     pub fn finish(mut self) -> Result<(), String> {
         self.flush_partial()?;
+        self.flush_pending()?;
         self.block.clear();
         crate::bam_functions::bgzf_write_block(&mut self.block, &[], self.level)?;
         let block = std::mem::take(&mut self.block);

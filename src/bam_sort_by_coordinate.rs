@@ -106,110 +106,169 @@ pub fn bamsortbycoordinate_to_sink(
         return Ok(result);
     }
 
-    // Upstream sorts the bins into files b<iBin> (unmapped bin first) and
-    // bam_cat's them in bin order keeping the first header. Here each bin is
-    // sorted and written straight into the output in bin order: same bytes.
+    // Upstream sorts the bins into files b<iBin> (unmapped bin first) on
+    // outBAMsortingThreadNactual threads and bam_cat's them in bin order
+    // keeping the first header. Here batches of up to that many mapped bins
+    // are loaded and sorted in parallel (total memory binS+24*binN of the
+    // batch < limitBAMsortRAM, as upstream's totalMem wait), then written in
+    // bin order straight into the output, whose writer deflates in parallel:
+    // same bytes as one bin at a time.
     out.bam_header(&header)?;
-    let total_mem = 0u64;
-    for ibin in 0..n_bins {
-        let bin_n = bin_stat(ibin, true);
-        let bin_s = bin_stat(ibin, false);
-        if bin_s == 0 {
+    let n_sort_threads = (p.out_bam_sorting_thread_nactual as usize).max(1);
+    let p_ro: &crate::parameters_chimeric::Parameters = p;
+    let load_bin = |ibin: usize, bin_s: u64| -> Result<Vec<u8>, String> {
+        match &source {
+            BamSortBinSource::Memory(files_by_bin) => {
+                let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
+                let mut bam_in = Vec::with_capacity(bin_s as usize);
+                for it in 0..n_threads {
+                    bam_in.extend_from_slice(files.get(it).map(|v| v.as_slice()).unwrap_or(&[]));
+                }
+                if bam_in.len() as u64 != bin_s {
+                    return Err(format!(
+                        "EXITING because of FATAL ERROR: number of bytes expected from the BAM bin does not agree with the actual size on disk: Expected bin size={} ; size on disk={} ; bin number={}\n",
+                        bin_s,
+                        bam_in.len(),
+                        ibin
+                    ));
+                }
+                Ok(bam_in)
+            }
+            BamSortBinSource::Files => {
+                crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_load_files(
+                    ibin as u32,
+                    bin_s,
+                    n_threads as u64,
+                    &p_ro.out_bam_sort_tmp_dir,
+                )
+            }
+        }
+    };
+    let load_and_sort = |(ibin, bin_n, bin_s): (usize, u64, u64)| -> Result<(Vec<u8>, Vec<[u64; 3]>), String> {
+        let bam_in = load_bin(ibin, bin_s)?;
+        let start_pos = crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_sort_index(
+            ibin as u32,
+            bin_n,
+            &bam_in,
+        )?;
+        Ok((bam_in, start_pos))
+    };
+
+    let n_mapped_bins = n_bins.saturating_sub(1);
+    let mut ibin = 0usize;
+    while ibin < n_mapped_bins {
+        // next batch: consecutive non-empty bins, at most n_sort_threads,
+        // total memory below limitBAMsortRAM
+        let mut batch: Vec<(usize, u64, u64)> = Vec::new();
+        let mut batch_mem = 0u64;
+        while ibin < n_mapped_bins && batch.len() < n_sort_threads {
+            let bin_n = bin_stat(ibin, true);
+            let bin_s = bin_stat(ibin, false);
+            if bin_s == 0 {
+                ibin += 1;
+                continue;
+            }
+            let new_mem = bin_s + bin_n * 24;
+            if batch.is_empty() {
+                // STAR-DEVIATION: upstream waits forever when a single bin
+                // needs exactly the limit.
+                if new_mem >= p_ro.limit_bam_sort_ram {
+                    return Err(format!(
+                        "EXITING because of fatal ERROR: not enough memory for BAM sorting: \nSOLUTION: re-run STAR with at least --limitBAMsortRAM {}",
+                        new_mem + 1_000_000_000
+                    ));
+                }
+            } else if batch_mem + new_mem >= p_ro.limit_bam_sort_ram {
+                break;
+            }
+            batch.push((ibin, bin_n, bin_s));
+            batch_mem += new_mem;
+            ibin += 1;
+        }
+        if batch.is_empty() {
             continue;
         }
-
-        if ibin == n_bins - 1 {
-            let names = crate::bam_bin_sort_unmapped::bambinsortunmapped_file_names(
-                ibin as u32,
-                n_threads as u64,
-                &p.out_bam_sort_tmp_dir,
-            );
-            let mut readers: Vec<Box<dyn std::io::BufRead + '_>> = Vec::with_capacity(names.len());
-            match &source {
-                BamSortBinSource::Memory(files_by_bin) => {
-                    let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
-                    for it in 0..names.len() {
-                        readers.push(Box::new(std::io::Cursor::new(
-                            files.get(it).map(|v| v.as_slice()).unwrap_or(&[]),
-                        )));
-                    }
-                }
-                BamSortBinSource::Files => {
-                    for name in &names {
-                        // a missing BySJout file is empty (ifstream open fails,
-                        // nothing is read)
-                        match std::fs::File::open(name) {
-                            Ok(file) => readers
-                                .push(Box::new(std::io::BufReader::with_capacity(1 << 16, file))),
-                            Err(_) => readers.push(Box::new(std::io::Cursor::new(&[][..]))),
-                        }
-                    }
-                }
-            }
-            crate::bam_bin_sort_unmapped::bambinsortunmapped_merge(&mut readers, &names, p, out)?;
-            drop(readers);
-            if matches!(source, BamSortBinSource::Files) {
-                for name in &names {
-                    let _ = std::fs::remove_file(name);
-                }
-            }
-            result.removed_files.extend(names);
+        let sorted: Vec<Result<(Vec<u8>, Vec<[u64; 3]>), String>> = if batch.len() == 1 {
+            vec![load_and_sort(batch[0])]
         } else {
-            // limitBAMsortRAM: bins are sorted one at a time (STAR-DEVIATION:
-            // upstream waits forever when a single bin needs exactly the limit).
-            let new_mem = bin_s + bin_n * 24;
-            if total_mem + new_mem >= p.limit_bam_sort_ram {
-                return Err(format!(
-                    "EXITING because of fatal ERROR: not enough memory for BAM sorting: \nSOLUTION: re-run STAR with at least --limitBAMsortRAM {}",
-                    total_mem + new_mem + 1_000_000_000
-                ));
-            }
-            let bam_in = match &source {
-                BamSortBinSource::Memory(files_by_bin) => {
-                    let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
-                    let mut bam_in = Vec::with_capacity(bin_s as usize);
-                    for it in 0..n_threads {
-                        bam_in.extend_from_slice(files.get(it).map(|v| v.as_slice()).unwrap_or(&[]));
-                    }
-                    if bam_in.len() as u64 != bin_s {
-                        return Err(format!(
-                            "EXITING because of FATAL ERROR: number of bytes expected from the BAM bin does not agree with the actual size on disk: Expected bin size={} ; size on disk={} ; bin number={}\n",
-                            bin_s,
-                            bam_in.len(),
-                            ibin
-                        ));
-                    }
-                    bam_in
-                }
-                BamSortBinSource::Files => {
-                    crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_load_files(
-                        ibin as u32,
-                        bin_s,
-                        n_threads as u64,
-                        &p.out_bam_sort_tmp_dir,
-                    )?
-                }
-            };
-            crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_sort_loaded(
-                ibin as u32,
-                bin_n,
-                &bam_in,
-                p,
-                out,
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = batch
+                    .iter()
+                    .map(|&bin| scope.spawn(move || load_and_sort(bin)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err("EXITING because of FATAL ERROR: BAM sorting thread failed"
+                                .to_string())
+                        })
+                    })
+                    .collect()
+            })
+        };
+        for (&(bin, _, _), res) in batch.iter().zip(sorted) {
+            let (bam_in, start_pos) = res?;
+            crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_write_sorted(
+                &bam_in, &start_pos, p_ro, out,
             )?;
+            drop((bam_in, start_pos));
             for it in 0..n_threads {
                 result.removed_files.push(
                     crate::bam_bin_sort_by_coordinate::bambinsortbycoordinate_file_name(
-                        &p.out_bam_sort_tmp_dir,
+                        &p_ro.out_bam_sort_tmp_dir,
                         it as u64,
-                        ibin as u32,
+                        bin as u32,
                     ),
                 );
             }
+            result
+                .bin_names
+                .push(format!("{}/b{}", p_ro.out_bam_sort_tmp_dir, bin));
         }
+    }
+
+    // last bin: unmapped reads, merged from the thread streams
+    if n_bins > 0 && bin_stat(n_bins - 1, false) > 0 {
+        let ibin = n_bins - 1;
+        let names = crate::bam_bin_sort_unmapped::bambinsortunmapped_file_names(
+            ibin as u32,
+            n_threads as u64,
+            &p_ro.out_bam_sort_tmp_dir,
+        );
+        let mut readers: Vec<Box<dyn std::io::BufRead + '_>> = Vec::with_capacity(names.len());
+        match &source {
+            BamSortBinSource::Memory(files_by_bin) => {
+                let files = files_by_bin.get(ibin).map(|v| v.as_slice()).unwrap_or(&[]);
+                for it in 0..names.len() {
+                    readers.push(Box::new(std::io::Cursor::new(
+                        files.get(it).map(|v| v.as_slice()).unwrap_or(&[]),
+                    )));
+                }
+            }
+            BamSortBinSource::Files => {
+                for name in &names {
+                    // a missing BySJout file is empty (ifstream open fails,
+                    // nothing is read)
+                    match std::fs::File::open(name) {
+                        Ok(file) => readers
+                            .push(Box::new(std::io::BufReader::with_capacity(1 << 16, file))),
+                        Err(_) => readers.push(Box::new(std::io::Cursor::new(&[][..]))),
+                    }
+                }
+            }
+        }
+        crate::bam_bin_sort_unmapped::bambinsortunmapped_merge(&mut readers, &names, p_ro, out)?;
+        drop(readers);
+        if matches!(source, BamSortBinSource::Files) {
+            for name in &names {
+                let _ = std::fs::remove_file(name);
+            }
+        }
+        result.removed_files.extend(names);
         result
             .bin_names
-            .push(format!("{}/b{}", p.out_bam_sort_tmp_dir, ibin));
+            .push(format!("{}/b{}", p_ro.out_bam_sort_tmp_dir, ibin));
     }
 
     Ok(result)

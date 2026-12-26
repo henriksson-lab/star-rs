@@ -904,7 +904,10 @@ pub fn star_l58_main_with_output(
     };
     let bam_sort = match coord_out_stream.take() {
         Some(stream) => {
-            let mut writer = crate::in_out_streams::BgzfWriter::new(stream, p.out_bam_compression);
+            // bamSortByCoordinate.cpp:46: outBAMsortingThreadNactual threads
+            // sort and compress the bins
+            let mut writer = crate::in_out_streams::BgzfWriter::new(stream, p.out_bam_compression)
+                .with_threads(p.out_bam_sorting_thread_nactual.max(1) as usize);
             let sort = crate::bam_sort_by_coordinate::bamsortbycoordinate_to_sink(
                 &mut p,
                 &ra_chunks,

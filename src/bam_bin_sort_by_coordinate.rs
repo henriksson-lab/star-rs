@@ -14,6 +14,19 @@ pub fn bambinsortbycoordinate_sort_loaded(
     p: &crate::parameters_chimeric::Parameters,
     out: &mut dyn crate::in_out_streams::BamSink,
 ) -> Result<(), String> {
+    let start_pos = bambinsortbycoordinate_sort_index(i_bin, bin_n, bam_in)?;
+    bambinsortbycoordinate_write_sorted(bam_in, &start_pos, p, out)
+}
+
+/// Parse and sort the record index of one loaded coordinate bin: entries
+/// `[coordinate, iRead, offset]` in output order (funCompareArrays<uint,3>).
+/// Validates every record offset and size, so
+/// [`bambinsortbycoordinate_write_sorted`] can slice without checks.
+pub fn bambinsortbycoordinate_sort_index(
+    i_bin: u32,
+    bin_n: u64,
+    bam_in: &[u8],
+) -> Result<Vec<[u64; 3]>, String> {
     let bam_in_bytes = bam_in.len();
     let truncated = || {
         format!(
@@ -59,10 +72,20 @@ pub fn bambinsortbycoordinate_sort_loaded(
 
     // funCompareArrays<uint,3>: coordinate, read order, file offset (unique).
     start_pos.sort_unstable();
+    Ok(start_pos)
+}
 
-    for entry in &start_pos {
+/// Write the records of a loaded bin in `start_pos` order (from
+/// [`bambinsortbycoordinate_sort_index`] on the same `bam_in`), with solo tags.
+pub fn bambinsortbycoordinate_write_sorted(
+    bam_in: &[u8],
+    start_pos: &[[u64; 3]],
+    p: &crate::parameters_chimeric::Parameters,
+    out: &mut dyn crate::in_out_streams::BamSink,
+) -> Result<(), String> {
+    for entry in start_pos {
         let offset = entry[2] as usize;
-        // offsets and sizes were validated above
+        // offsets and sizes were validated by bambinsortbycoordinate_sort_index
         let size0 = u32::from_le_bytes(bam_in[offset..offset + 4].try_into().unwrap()) as usize + 4;
         let record = &bam_in[offset..offset + size0];
         match crate::solo_bam_tags_add(&p.p_solo, record, entry[1]) {
