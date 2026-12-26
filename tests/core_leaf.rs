@@ -106,6 +106,8 @@ fn bam_record_with_seq_aux(
     let write_u32 = |bytes: &mut [u8], idx: usize, value: u32| {
         bytes[idx * 4..idx * 4 + 4].copy_from_slice(&value.to_ne_bytes());
     };
+    // block_size (record length without this field), as in real BAM records
+    write_u32(&mut bytes, 0, (bytes_len - 4) as u32);
     write_u32(&mut bytes, 2, pos);
     write_u32(&mut bytes, 3, name.len() as u32);
     write_u32(&mut bytes, 4, (flag << 16) | cigar.len() as u32);
@@ -432,11 +434,9 @@ fn bam_remove_duplicates_reports_malformed_records_without_panic() {
         1,
         Some(20),
     )];
-    assert!(
-        bamremoveduplicates_l114_bamremoveduplicates(&mut too_short, 6, false)
-            .unwrap_err()
-            .contains("shorter than bamRemoveDuplicatesMate2basesN")
-    );
+    // Upstream never rejects a sequence shorter than
+    // --bamRemoveDuplicatesMate2basesN (sequence reads are bounded instead).
+    assert!(bamremoveduplicates_l114_bamremoveduplicates(&mut too_short, 6, false).is_ok());
 }
 
 #[test]
@@ -2561,7 +2561,8 @@ fn read_align_align_bam_writes_mapped_single_end_record_bytes() {
     );
     assert_eq!(&rec[43..45], &[0x12, 0x48]);
     assert_eq!(&rec[45..49], &[40, 40, 40, 40]);
-    assert!(rec.windows(3).any(|w| w == b"NH\x69"));
+    // bamAttrArrayWriteInt: NH=1 is stored as 'C' (uint8), like upstream
+    assert!(rec.windows(4).any(|w| w == b"NHC\x01"));
     assert!(rec.windows(3).any(|w| w == b"MDZ"));
     assert!(rec.windows(3).any(|w| w == b"RGZ"));
 }
