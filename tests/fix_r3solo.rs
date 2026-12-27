@@ -430,9 +430,8 @@ fn provisional_cb_string_indices_are_renumbered_by_first_position() {
     assert_eq!(sh.cb_string_index("Z", solo_cb_string_position(2, 1)).unwrap(), 2);
     assert_eq!(sh.cb_string_index("W", solo_cb_string_position(1, 500)).unwrap(), 3);
     parameterssolo_sync_shared_state(&mut p_solo);
-    let order: Vec<(&str, u32)> =
-        p_solo.cb_type_str_map.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    assert_eq!(order, vec![("W", 2), ("X", 0), ("Y", 1), ("Z", 3)]);
+    // final index -> string (was a string -> index map before r4solo a4-4)
+    assert_eq!(p_solo.cb_type_strs, vec!["X", "Y", "W", "Z"]);
     assert_eq!(p_solo.cb_type_str_perm, vec![0, 1, 3, 2]);
     assert_eq!(p_solo.cb_type_final_index(2).unwrap(), 3);
     assert!(p_solo.cb_type_final_index(9).is_err());

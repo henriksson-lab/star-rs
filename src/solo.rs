@@ -68,6 +68,11 @@ pub fn solo_l23_solo_solo(
     trans: &crate::transcriptome::Transcriptome,
     current_dir: &str,
 ) -> Result<crate::solo_filtered_cells::SoloConstructorCellFilteringResult, String> {
+    // C++ builds this Solo only for --runMode soloCellFiltering; do not copy the parameters
+    // (with the whitelist) for the other run modes (a4-3)
+    if p.run_mode_in.first().map(|s| s.as_str()) != Some("soloCellFiltering") {
+        return Ok(Default::default());
+    }
     let mut result = crate::solo_filtered_cells::SoloConstructorCellFilteringResult {
         solo: crate::solo::Solo {
             p_solo: p.p_solo.clone(),
@@ -76,17 +81,13 @@ pub fn solo_l23_solo_solo(
         ..Default::default()
     };
 
-    if p.run_mode_in.first().map(|s| s.as_str()) != Some("soloCellFiltering") {
-        return Ok(result);
-    }
-
     result.log_stdout.push_str(&format!(
         "{} ..... starting SoloCellFiltering\n",
         timefunctions_l4_timemonthdaytime()
     ));
 
     result.solo.solo_feat = vec![solofeature_l4_solofeature_solofeature(p, -1, trans.n_ge)];
-    let mut p_solo = result.solo.p_solo.clone();
+    let mut p_solo = std::mem::take(&mut result.solo.p_solo);
     let load_log = solofeature_loadrawmatrix_l7_solofeature_loadrawmatrix(
         &mut result.solo.solo_feat[0],
         p,
@@ -197,6 +198,9 @@ where
     }
 
     if solo.p_solo.solo_type == SOLO_TYPE_CB_SAM_TAG_OUT {
+        // the whitelist goes back into p.p_solo, as at the end of counting (a4-5)
+        let wl = solo.p_solo.take_whitelist();
+        p.p_solo.restore_whitelist(wl);
         result.returned_after_barcode_output = true;
         return Ok(result);
     }
@@ -226,6 +230,32 @@ where
         .read_bar_sum
         .take()
         .ok_or_else(|| "Solo::processAndOutput requires readBarSum".to_string())?;
+
+    // a4-1: without a whitelist each feature defines its own CB list in p_solo (C++ global
+    // pSolo.cbWL/cbWLstr). C++ tags the BAM with whatever list the last feature left there, while
+    // readInfo.cb indexes the samAttrFeature's list (upstream bug when it is not the last). Keep
+    // the tag feature's list when it finishes, and give Velocyto Gene's list (see sumThreads).
+    let features_sorted: Vec<i32> = solo.solo_feat.iter().map(|sf| sf.feature_type).collect();
+    let velocyto_reuses_gene =
+        !p_solo.cb_wl_yes && features_sorted.contains(&SOLO_FEATURE_VELOCYTO);
+    // the feature whose CB list p_solo holds after the loop
+    let final_list_owner = if velocyto_reuses_gene {
+        SOLO_FEATURE_GENE
+    } else {
+        features_sorted.last().copied().unwrap_or(-1)
+    };
+    let keep_tag_list =
+        p_solo.sam_attr_yes && !p_solo.cb_wl_yes && p_solo.sam_attr_feature != final_list_owner;
+    // only VelocytoSimple can sit between Gene and Velocyto (features are sorted by type)
+    let keep_gene_list = velocyto_reuses_gene
+        && features_sorted
+            .iter()
+            .position(|&ft| ft == SOLO_FEATURE_VELOCYTO)
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| features_sorted[i])
+            != Some(SOLO_FEATURE_GENE);
+    let mut tag_cb_wl_str: Option<Vec<String>> = None;
+    let mut gene_cb_list: Option<(Vec<u64>, Vec<String>)> = None;
 
     for ii in 0..p_solo.n_features as usize {
         if ii >= solo.solo_feat.len() {
@@ -263,6 +293,14 @@ where
             return Err("EXITING because of fatal PARAMETERS error: --soloFeatures Velocyto requires --soloFeatures Gene\nSOLUTION: re-run adding Gene to --soloFeatures\n".to_string());
         }
 
+        if feature_type == SOLO_FEATURE_VELOCYTO {
+            if let Some((cb_wl, cb_wl_str)) = gene_cb_list.take() {
+                p_solo.cb_wl_size = cb_wl.len() as u32;
+                p_solo.cb_wl = cb_wl;
+                p_solo.cb_wl_str = cb_wl_str;
+            }
+        }
+
         let time_process_start = timefunctions_l4_timemonthdaytime();
         let feature_result = solofeature_processrecords_l8_solofeature_processrecords(
             &mut rest_feats[0],
@@ -288,6 +326,13 @@ where
         )?;
         result.log_main.push_str(&feature_result.log_main);
         result.feature_results.push(feature_result);
+
+        if keep_tag_list && feature_type == p_solo.sam_attr_feature {
+            tag_cb_wl_str = Some(p_solo.cb_wl_str.clone());
+        }
+        if keep_gene_list && feature_type == SOLO_FEATURE_GENE {
+            gene_cb_list = Some((p_solo.cb_wl.clone(), p_solo.cb_wl_str.clone()));
+        }
     }
 
     if p_solo.sam_attr_yes {
@@ -304,7 +349,10 @@ where
                 read_info: std::mem::take(&mut tags_feature.read_info),
                 // moved, not copied: after counting only the BAM tags read the CB strings
                 // (p.p_solo.cb_wl_str is left empty when CB/UB tags are requested)
-                cb_wl_str: std::mem::take(&mut p_solo.cb_wl_str),
+                // (no whitelist: the tag feature's own list, a4-1)
+                cb_wl_str: tag_cb_wl_str
+                    .take()
+                    .unwrap_or_else(|| std::mem::take(&mut p_solo.cb_wl_str)),
                 umi_l: p_solo.umi_l,
             },
         ));

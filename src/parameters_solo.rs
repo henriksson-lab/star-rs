@@ -52,7 +52,10 @@ pub struct ParametersSolo {
     pub cb_type_type: i32,
     /// Value of --soloCBtype as given on the command line (empty = default "Sequence").
     pub cb_type_string: String,
-    pub cb_type_str_map: std::collections::BTreeMap<String, u32>,
+    /// --soloCBtype String: barcode strings by final index (first-seen input order; C++
+    /// `CBtype.strMap` inverted), moved out of the shared map by `parameterssolo_sync_shared_state`.
+    /// Moved with the whitelist (`take_whitelist`), not copied.
+    pub cb_type_strs: Vec<String>,
     /// --soloCBtype String: provisional index (assigned during mapping, in thread timing order)
     /// -> final index (first-seen input order), filled by `parameterssolo_sync_shared_state`.
     /// Empty means identity. Apply with [`ParametersSolo::cb_type_final_index`].
@@ -182,6 +185,7 @@ pub struct SoloWhitelist {
     pub cb_wl: Vec<u64>,
     pub cb_wl_str: Vec<String>,
     pub cb_v: Vec<crate::solo_barcode::SoloBarcode>,
+    pub cb_type_strs: Vec<String>,
 }
 
 impl ParametersSolo {
@@ -191,6 +195,7 @@ impl ParametersSolo {
             cb_wl: std::mem::take(&mut self.cb_wl),
             cb_wl_str: std::mem::take(&mut self.cb_wl_str),
             cb_v: std::mem::take(&mut self.cb_v),
+            cb_type_strs: std::mem::take(&mut self.cb_type_strs),
         }
     }
 
@@ -199,6 +204,7 @@ impl ParametersSolo {
         self.cb_wl = wl.cb_wl;
         self.cb_wl_str = wl.cb_wl_str;
         self.cb_v = wl.cb_v;
+        self.cb_type_strs = wl.cb_type_strs;
     }
 
     /// A copy of these parameters without the CB whitelist (`cb_wl`, `cb_wl_str`, `cb_v`, which
@@ -233,24 +239,25 @@ impl ParametersSolo {
 /// the order in which one thread meets them, so every output equals the `--runThreadN 1` output.
 /// `cb_type_str_perm` maps the provisional indices in the solo records to the final ones.
 pub fn parameterssolo_sync_shared_state(p_solo: &mut crate::parameters_solo::ParametersSolo) {
-    let inner = p_solo.shared.lock();
+    let mut inner = p_solo.shared.lock();
     let umi_l = inner.umi_l;
-    if p_solo.cb_type_type == 2 {
-        let mut order: Vec<(u64, u32, &String)> = inner
-            .cb_type_str_map
-            .iter()
-            .map(|(cb, &(prov, pos))| (pos, prov, cb))
+    if p_solo.cb_type_type == 2 && !inner.cb_type_str_map.is_empty() {
+        // the strings are moved, not copied (a4-4): nothing registers strings after mapping
+        let shared_map = std::mem::take(&mut inner.cb_type_str_map);
+        drop(inner);
+        let mut order: Vec<(u64, u32, String)> = shared_map
+            .into_iter()
+            .map(|(cb, (prov, pos))| (pos, prov, cb))
             .collect();
         order.sort_unstable();
         let mut perm = vec![0_u32; order.len()];
-        let mut str_map = std::collections::BTreeMap::new();
+        let mut strs = Vec::with_capacity(order.len());
         for (fin, (_, prov, cb)) in order.into_iter().enumerate() {
             // fin < len <= 2^32 (cb_string_index refuses more)
             perm[prov as usize] = fin as u32;
-            str_map.insert(cb.clone(), fin as u32);
+            strs.push(cb);
         }
-        drop(inner);
-        p_solo.cb_type_str_map = str_map;
+        p_solo.cb_type_strs = strs;
         p_solo.cb_type_str_perm = perm;
     } else {
         drop(inner);

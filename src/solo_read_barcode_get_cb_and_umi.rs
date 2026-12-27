@@ -211,6 +211,34 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
     read_files_index: u32,
     read_name: &str,
 ) -> Result<(), String> {
+    soloreadbarcode_getcbandumi_inner(
+        solo_read_barcode,
+        p,
+        read_seq,
+        read_qual,
+        read_len,
+        read_name_extra_in,
+        read_files_index,
+        read_name,
+        true,
+    )
+}
+
+/// getCBandUMI; `register_cb_strings == false` (the chimeric-output scratch, a4-2) extracts the
+/// --soloCBtype String barcode without registering it in the shared string map, so only the reads
+/// that reach outputAlignments define the first-seen order, as in C++.
+#[allow(clippy::too_many_arguments)]
+fn soloreadbarcode_getcbandumi_inner(
+    solo_read_barcode: &mut crate::solo_read_barcode::SoloReadBarcode,
+    p: &crate::parameters_chimeric::Parameters,
+    read_seq: &[String],
+    read_qual: &[String],
+    read_len: &[u64],
+    read_name_extra_in: &str,
+    read_files_index: u32,
+    read_name: &str,
+    register_cb_strings: bool,
+) -> Result<(), String> {
     if p.p_solo.solo_type == SOLO_TYPE_NONE {
         return Ok(());
     }
@@ -380,15 +408,17 @@ pub fn soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
             // shared between all mapping chunks (C++ strMap under strMtx). The index is
             // provisional (thread timing order); it is renumbered to first-seen input order after
             // mapping (parameterssolo_sync_shared_state), so no thread waits for another here.
-            let cb1 = p.p_solo.shared.cb_string_index(
-                &solo_read_barcode.cb_seq,
-                crate::parameters_solo::solo_cb_string_position(
-                    p.out_filter_by_sjout_stage,
-                    solo_read_barcode.i_read_all,
-                ),
-            )?;
-            solo_read_barcode.cb_match_ind.push(cb1 as u64);
-            solo_read_barcode.cb_match_string = cb1.to_string();
+            if register_cb_strings {
+                let cb1 = p.p_solo.shared.cb_string_index(
+                    &solo_read_barcode.cb_seq,
+                    crate::parameters_solo::solo_cb_string_position(
+                        p.out_filter_by_sjout_stage,
+                        solo_read_barcode.i_read_all,
+                    ),
+                )?;
+                solo_read_barcode.cb_match_ind.push(cb1 as u64);
+                solo_read_barcode.cb_match_string = cb1.to_string();
+            }
             solo_read_barcode.cb_match = 0;
         }
 
@@ -666,7 +696,7 @@ pub fn soloreadbarcode_current_for_chimeric_output(
         },
         ..Default::default()
     };
-    soloreadbarcode_getcbandumi_l147_soloreadbarcode_getcbandumi(
+    soloreadbarcode_getcbandumi_inner(
         &mut scratch,
         p,
         read_seq,
@@ -675,6 +705,7 @@ pub fn soloreadbarcode_current_for_chimeric_output(
         read_name_extra_in,
         read_files_index,
         read_name,
+        false,
     )?;
     Ok(Some(scratch))
 }

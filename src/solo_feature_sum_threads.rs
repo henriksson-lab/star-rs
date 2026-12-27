@@ -34,7 +34,22 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
         }
     }
 
-    if !p_solo.cb_wl_yes {
+    if !p_solo.cb_wl_yes && solo_feature.feature_type == SOLO_FEATURE_VELOCYTO {
+        // a4-1: C++ redefines the global CB list from Velocyto's own reads here, but Velocyto
+        // counting indexes it with Gene's readInfo.cb (an index into Gene's list), so the matrix
+        // columns went to the wrong cells (upstream bug). Velocyto keeps Gene's list (which the
+        // caller leaves in p_solo), as with a whitelist; its reads are counted per Gene CB index.
+        // Velocyto CBs that Gene does not have can never be counted (their readInfo.cb is -1).
+        let n = p_solo.cb_wl_size as usize;
+        read_feat_sum.cb_read_count.clear();
+        read_feat_sum.cb_read_count.resize(n, 0);
+        for (cb, count) in read_feat_sum.cb_read_count_map.iter() {
+            if let Ok(icb) = p_solo.cb_wl[..n.min(p_solo.cb_wl.len())].binary_search(cb) {
+                read_feat_sum.cb_read_count[icb] += *count;
+            }
+        }
+        // readBarSum.cbReadCountExact keeps Gene's values (Velocyto does not use it)
+    } else if !p_solo.cb_wl_yes {
         p_solo.cb_wl_size = read_feat_sum.cb_read_count_map.len() as u32;
         p_solo.cb_wl.resize(p_solo.cb_wl_size as usize, 0);
         p_solo
@@ -48,28 +63,25 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
             .resize(p_solo.cb_wl_size as usize, 0);
 
         if p_solo.cb_type_type == 1 {
-            let mut icb = 0usize;
-            for (cb, count) in read_feat_sum.cb_read_count_map.iter() {
+            for (icb, (cb, count)) in read_feat_sum.cb_read_count_map.iter().enumerate() {
                 p_solo.cb_wl[icb] = *cb;
                 p_solo.cb_wl_str[icb] =
                     sequencefuns_l267_convertnuclint64tostring(p_solo.cb_wl[icb], p_solo.cb_l);
                 read_feat_sum.cb_read_count[icb] = *count;
                 read_bar_sum.cb_read_count_exact[icb] = *count;
-                icb += 1;
             }
         } else if p_solo.cb_type_type == 2 {
-            let mut cbiter = vec![String::new(); p_solo.cb_type_str_map.len()];
-            for (cb_string, cb_index) in p_solo.cb_type_str_map.iter() {
-                cbiter[*cb_index as usize] = cb_string.clone();
-            }
-
-            let mut icb = 0usize;
-            for (cb, count) in read_feat_sum.cb_read_count_map.iter() {
+            for (icb, (cb, count)) in read_feat_sum.cb_read_count_map.iter().enumerate() {
+                let cb_string = usize::try_from(*cb)
+                    .ok()
+                    .and_then(|i| p_solo.cb_type_strs.get(i))
+                    .ok_or_else(|| {
+                        format!("Malformed STARsolo feature record: cell barcode string index {cb} is unknown")
+                    })?;
                 p_solo.cb_wl[icb] = *cb;
-                p_solo.cb_wl_str[icb] = cbiter[*cb as usize].clone();
+                p_solo.cb_wl_str[icb].clone_from(cb_string);
                 read_feat_sum.cb_read_count[icb] = *count;
                 read_bar_sum.cb_read_count_exact[icb] = *count;
-                icb += 1;
             }
         }
 

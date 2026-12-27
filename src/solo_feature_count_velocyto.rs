@@ -42,7 +42,7 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
     writeln!(
         log_main,
         "{} ... Velocyto counting: allocated arrays",
-        time_allocated
+        crate::time_functions::time_month_day_time_or_now(time_allocated)
     )
     .unwrap();
 
