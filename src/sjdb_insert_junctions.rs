@@ -61,23 +61,9 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
             .log_main
             .push_str(&sjdbloadfromfiles_l6_sjdbloadfromfiles(p, sjdb_loci)?);
 
-        let gtf_contents = if map_gen.p_ge.sjdb_gtf_file != "-" && map_gen.sjdb_overhang > 0 {
-            Some(
-                // Non-UTF-8 bytes (e.g. Latin-1 gene names) are accepted, as in C++.
-                crate::io_utils::read_bytes_auto_gzip(&map_gen.p_ge.sjdb_gtf_file)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .map_err(|_| {
-                        format!(
-                            "FATAL error, could not open file pGe.sjdbGTFfile={}\n",
-                            map_gen.p_ge.sjdb_gtf_file
-                        )
-                    })?,
-            )
-        } else {
-            None
-        };
+        // The GTF is streamed from the file (GtfSource::File), as bytes.
         let (mut gtf, gtf_log) =
-            gtf_l7_gtf_gtf(map_gen, p, &p.sjdb_insert_out_dir, gtf_contents.as_deref())?;
+            gtf_l7_gtf_gtf(map_gen, p, &p.sjdb_insert_out_dir, None)?;
         result.log_main.push_str(&gtf_log);
         let gtf_out = gtf_transcriptgenesj_l23_gtf_transcriptgenesj(
             &mut gtf,

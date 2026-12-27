@@ -312,3 +312,42 @@ fn annotation_tables_with_latin1_bytes_load() {
     let counts = std::fs::read_to_string(out.join("ReadsPerGene.out.tab")).unwrap();
     assert!(counts.lines().any(|l| l.starts_with("G1\t20\t")), "{counts}");
 }
+
+// ---------------------------------------------------------------------------
+// a3-1: the echoed line of a CRLF GTF warning keeps its '\r' (C++ getline),
+// both at genomeGenerate and with --sjdbGTFfile at the mapping step.
+
+#[test]
+fn crlf_gtf_warning_echo_keeps_cr() {
+    let gtf = "chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\r\n\
+               chr1\tt\texon\t1601\t1900\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\r\n\
+               chr2\tt\texon\t4901\t5200\t.\t+\t.\tgene_id \"G2\"; transcript_id \"T2\";\r\n";
+    let (dir, genome, chrs) = small_genome("crlf", Some(gtf));
+    let expect = "line:\nchr2\tt\texon\t4901\t5200\t.\t+\t.\tgene_id \"G2\"; transcript_id \"T2\";\r\n exon end = 5200";
+    let log = std::fs::read_to_string(genome.join("Log.out")).unwrap();
+    assert!(log.contains(expect), "{log}");
+    // the annotation itself is not affected by the '\r'
+    let tr = std::fs::read_to_string(genome.join("transcriptInfo.tab")).unwrap();
+    assert!(tr.lines().nth(1).unwrap().starts_with("T1\t"), "{tr}");
+
+    // mapping step, plain genome + the same GTF
+    let (_d2, plain, _) = small_genome("crlf_plain", None);
+    std::fs::write(dir.join("r.fq"), fastq(&[("r1".to_string(), chrs[0][1000..1080].to_string())])).unwrap();
+    let out = dir.join("o");
+    std::fs::create_dir_all(&out).unwrap();
+    run_cli(&args(&[
+        "--genomeDir",
+        &s(&plain),
+        "--readFilesIn",
+        &s(&dir.join("r.fq")),
+        "--sjdbGTFfile",
+        &s(&dir.join("a.gtf")),
+        "--sjdbOverhang",
+        "49",
+        "--outFileNamePrefix",
+        &format!("{}/", s(&out)),
+    ]))
+    .unwrap();
+    let log = std::fs::read_to_string(out.join("Log.out")).unwrap();
+    assert!(log.contains(expect), "{log}");
+}
