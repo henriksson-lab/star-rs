@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -142,7 +143,7 @@ pub fn gtf_load(
     let feature_exon = genome.p_ge.sjdb_gtf_feature_exon.clone();
     let mut exon_estimate = 0usize;
     let counted = gtf_for_each_line(source, |line| {
-        let mut fields = line.split_whitespace();
+        let mut fields = line.split_c_whitespace();
         let chr1 = fields.next().unwrap_or("");
         let _source = fields.next();
         let feature = fields.next().unwrap_or("");
@@ -164,7 +165,7 @@ pub fn gtf_load(
     let mut gene_id_number = std::collections::BTreeMap::<String, u64>::new();
 
     gtf_for_each_line(source, |one_line| {
-        let mut fields = one_line.split_whitespace();
+        let mut fields = one_line.split_c_whitespace();
         let Some(mut chr1) = fields.next().map(|s| s.to_string()) else {
             return Ok(());
         };
@@ -220,12 +221,17 @@ pub fn gtf_load(
             return Ok(());
         }
 
-        let attr_start = one_line
-            .splitn(9, char::is_whitespace)
-            .collect::<Vec<_>>()
-            .get(8)
-            .copied()
-            .unwrap_or("");
+        // GTF.cpp:71-93: eight fields are read with `>>` (C isspace), the
+        // rest of the line (getline) is the attribute field.
+        let attr_start = {
+            let mut rest = one_line;
+            for _ in 0..8 {
+                rest = rest.trim_start_matches(crate::io_utils::is_c_space);
+                let end = rest.find(crate::io_utils::is_c_space).unwrap_or(rest.len());
+                rest = &rest[end..];
+            }
+            rest
+        };
         let mut attrs = String::with_capacity(attr_start.len());
         for ch in attr_start.chars() {
             attrs.push(match ch {

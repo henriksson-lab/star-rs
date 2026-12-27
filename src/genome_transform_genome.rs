@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -52,7 +53,7 @@ pub fn genome_transformgenome_l33_genome_transformgenome(
         ];
 
     for vcf_line in vcf_contents.lines() {
-        let mut fields = vcf_line.split_whitespace();
+        let mut fields = vcf_line.split_c_whitespace();
         let Some(chr) = fields.next() else {
             continue;
         };

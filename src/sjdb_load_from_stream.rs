@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -10,7 +11,7 @@ pub fn sjdbloadfromstream_l2_sjdbloadfromstream(
     sjdb_loci: &mut crate::sjdb_class::SjdbClass,
 ) {
     for one_line in sjdb_stream_in.lines() {
-        let mut fields = one_line.split_whitespace();
+        let mut fields = one_line.split_c_whitespace();
         let chr1 = fields.next().unwrap_or("");
         let u1 = fields
             .next()

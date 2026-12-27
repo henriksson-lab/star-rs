@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -86,7 +87,7 @@ pub fn genome_genomeload_into(
         .push_str("Reading genome generation parameters:\n");
     let mut p1 = crate::parameters_chimeric::Parameters::default();
     for line in genome_parameters_contents.lines() {
-        let mut words = line.split_whitespace();
+        let mut words = line.split_c_whitespace();
         let Some(word1) = words.next() else {
             continue;
         };
@@ -193,14 +194,17 @@ pub fn genome_genomeload_into(
         }
         genome.chr_name.push(line.to_string());
     }
+    crate::genome::check_lossy_chr_name_collisions(&genome.chr_name).map_err(|e| {
+        crate::error_warning::fatal_error(crate::error_warning::EXIT_CODE_INPUT_FILES, e)
+    })?;
     genome.n_chr_real = genome.chr_name.len() as u32;
     genome.chr_length = chr_length_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(genome.n_chr_real as usize)
         .map(|w| w.parse::<u64>().unwrap_or(0))
         .collect();
     genome.chr_start = chr_start_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(genome.n_chr_real as usize + 1)
         .map(|w| w.parse::<u64>().unwrap_or(0))
         .collect();
@@ -608,7 +612,7 @@ pub fn genome_genomeload_l471_genome_loadsjdb(
             genome.p_ge.g_dir
         )
     })?;
-    let mut words = sjdb_info_contents.split_whitespace();
+    let mut words = sjdb_info_contents.split_c_whitespace();
     genome.sjdb_n = words
         .next()
         .and_then(|w| w.parse::<u32>().ok())

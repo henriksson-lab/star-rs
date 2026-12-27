@@ -94,3 +94,37 @@ pub fn bytes_to_string_lossy(bytes: Vec<u8>) -> String {
 pub fn open_bufread_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<ReadStream> {
     bufread_auto_gzip(std::fs::File::open(path)?)
 }
+
+/// C `isspace` in the "C" locale: space, \t, \n, \v, \f, \r. This is what
+/// C++ `operator>>` and `getline`-then-`>>` split on; unlike
+/// `char::is_whitespace` it never matches non-ASCII characters (U+00A0,
+/// U+2009, ...), and unlike `u8::is_ascii_whitespace` it matches \v.
+#[inline]
+pub fn is_c_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
+}
+
+/// Byte version of [`is_c_space`].
+#[inline]
+pub fn is_c_space_byte(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+}
+
+/// Iterator returned by [`CWhitespace::split_c_whitespace`].
+pub type CSplitWhitespace<'a> =
+    std::iter::Filter<std::str::Split<'a, fn(char) -> bool>, fn(&&str) -> bool>;
+
+/// Whitespace tokenizing with C++ stream (`>>`) semantics, see [`is_c_space`].
+pub trait CWhitespace {
+    fn split_c_whitespace(&self) -> CSplitWhitespace<'_>;
+}
+
+impl CWhitespace for str {
+    fn split_c_whitespace(&self) -> CSplitWhitespace<'_> {
+        fn non_empty(s: &&str) -> bool {
+            !s.is_empty()
+        }
+        self.split(is_c_space as fn(char) -> bool)
+            .filter(non_empty as fn(&&str) -> bool)
+    }
+}

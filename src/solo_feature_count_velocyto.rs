@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -54,7 +55,7 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
         let mut line = String::new();
         while reader.next_line(&mut line)? {
             // one record per line
-            let mut tokens = line.split_whitespace();
+            let mut tokens = line.split_c_whitespace();
             let Some(iread_token) = tokens.next() else {
                 continue;
             };

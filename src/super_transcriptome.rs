@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -112,7 +113,7 @@ pub fn supertranscriptome_l32_supertranscriptome_load(
 
     let mut records = Vec::new();
     for chunk in super_tr_sj_collapsed_tsv
-        .split_whitespace()
+        .split_c_whitespace()
         .collect::<Vec<_>>()
         .chunks(3)
     {

@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -48,7 +49,7 @@ pub fn chain_l10_chain_chainload(
     let mut chr1 = String::new();
     for (line_no0, line1) in contents.lines().enumerate() {
         let line_no = line_no0 + 1;
-        let fields: Vec<&str> = line1.split_whitespace().collect();
+        let fields: Vec<&str> = line1.split_c_whitespace().collect();
         if fields.is_empty() {
         } else if fields.len() == 1 {
             if chr1.is_empty() {
@@ -142,21 +143,24 @@ pub fn chain_l58_chain_liftovergtf(
     gtf_file_name: &str,
     out_file_name: &str,
 ) -> Result<(), String> {
-    let contents = crate::io_utils::read_to_string_auto_gzip(gtf_file_name).map_err(|err| {
+    // Chain.cpp:58-110: lines are read with getline (split on '\n' only, a
+    // '\r' stays in the line), fields with `>>` (C isspace), and the copied
+    // tail / unlifted lines are written back byte for byte.
+    let contents = crate::io_utils::read_bytes_auto_gzip(gtf_file_name).map_err(|err| {
         format!(
             "SOLUTION: check path and permission for the GTF file{}: {}",
             gtf_file_name, err
         )
     })?;
-    let mut stream_out = String::new();
-    let mut stream_out_unlifted = String::new();
+    let mut stream_out: Vec<u8> = Vec::new();
+    let mut stream_out_unlifted: Vec<u8> = Vec::new();
 
-    for (line_no0, line1) in contents.lines().enumerate() {
+    for (line_no0, line1) in contents.split(|&b| b == b'\n').enumerate() {
         let line_no = line_no0 + 1;
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         let mut start = None;
-        for (idx, ch) in line1.char_indices() {
-            if ch.is_whitespace() {
+        for (idx, &ch) in line1.iter().enumerate() {
+            if crate::io_utils::is_c_space_byte(ch) {
                 if let Some(st) = start.take() {
                     ranges.push((st, idx));
                 }
@@ -171,7 +175,8 @@ pub fn chain_l58_chain_liftovergtf(
         if ranges.is_empty() {
             continue;
         }
-        let chr1 = &line1[ranges[0].0..ranges[0].1];
+        let field = |i: usize| String::from_utf8_lossy(&line1[ranges[i].0..ranges[i].1]);
+        let chr1 = field(0);
         if chr1.starts_with('#') {
             continue;
         }
@@ -181,6 +186,7 @@ pub fn chain_l58_chain_liftovergtf(
                 line_no, gtf_file_name
             ));
         }
+        let chr1: &str = &chr1;
 
         let ch1 = chain.chr_chains.get(chr1).ok_or_else(|| {
             format!(
@@ -189,21 +195,17 @@ pub fn chain_l58_chain_liftovergtf(
             )
         })?;
 
-        let str1 = &line1[ranges[1].0..ranges[1].1];
-        let str2 = &line1[ranges[2].0..ranges[2].1];
         let mut c2 = [u32::MAX; 2];
 
         for ii in 0..2 {
-            let c1: u32 = line1[ranges[3 + ii].0..ranges[3 + ii].1]
-                .parse()
-                .map_err(|_| {
-                    format!(
-                        "GTF line {} in {} has invalid coordinate {}",
-                        line_no,
-                        gtf_file_name,
-                        &line1[ranges[3 + ii].0..ranges[3 + ii].1]
-                    )
-                })?;
+            let c1: u32 = field(3 + ii).parse().map_err(|_| {
+                format!(
+                    "GTF line {} in {} has invalid coordinate {}",
+                    line_no,
+                    gtf_file_name,
+                    field(3 + ii)
+                )
+            })?;
             let i1 = servicefuns_l239_binarysearch1a(c1, &ch1.b_start1, ch1.b_n as i32);
 
             // u32 arithmetic wraps like C++ uint on malformed chains.
@@ -222,13 +224,18 @@ pub fn chain_l58_chain_liftovergtf(
 
         if c2[0] != u32::MAX && c2[1] != u32::MAX && c2[1] >= c2[0] {
             let rest = &line1[ranges[4].1..];
-            stream_out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}{}\n",
-                ch1.chr2, str1, str2, c2[0], c2[1], rest
-            ));
+            // str1/str2 are written from the original bytes too.
+            stream_out.extend_from_slice(ch1.chr2.as_bytes());
+            stream_out.push(b'\t');
+            stream_out.extend_from_slice(&line1[ranges[1].0..ranges[1].1]);
+            stream_out.push(b'\t');
+            stream_out.extend_from_slice(&line1[ranges[2].0..ranges[2].1]);
+            stream_out.extend_from_slice(format!("\t{}\t{}", c2[0], c2[1]).as_bytes());
+            stream_out.extend_from_slice(rest);
+            stream_out.push(b'\n');
         } else {
-            stream_out_unlifted.push_str(line1);
-            stream_out_unlifted.push('\n');
+            stream_out_unlifted.extend_from_slice(line1);
+            stream_out_unlifted.push(b'\n');
         }
     }
 

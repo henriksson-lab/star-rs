@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -23,7 +24,7 @@ pub fn genome_genomeoutload_l8_genome_genomeoutload(
     })?;
 
     let mut log_main = String::from("Reading output genome generation parameters:\n");
-    let mut words = genome_parameters_contents.split_whitespace();
+    let mut words = genome_parameters_contents.split_c_whitespace();
     while let Some(key) = words.next() {
         let Some(value) = words.next() else {
             break;
@@ -51,12 +52,12 @@ pub fn genome_genomeoutload_l8_genome_genomeoutload(
     }
     genome.n_chr_real = genome.chr_name.len() as u32;
     genome.chr_length = chr_length_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(genome.n_chr_real as usize)
         .map(|v| v.parse::<u64>().unwrap_or(0))
         .collect();
     genome.chr_start = chr_start_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(genome.n_chr_real as usize + 1)
         .map(|v| v.parse::<u64>().unwrap_or(0))
         .collect();
@@ -98,7 +99,7 @@ pub fn genome_genomeoutload_l8_genome_genomeoutload(
     genome.genome_chr_bin_nbases = 1_u64.checked_shl(genome.p_ge.g_chr_bin_nbits).unwrap_or(0);
     genome_l209_genome_chrbinfill(genome);
 
-    let mut conv_words = transform_blocks_contents.split_whitespace();
+    let mut conv_words = transform_blocks_contents.split_c_whitespace();
     let nconv = conv_words
         .next()
         .and_then(|w| w.parse::<u32>().ok())

@@ -1,3 +1,4 @@
+use crate::io_utils::CWhitespace;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
@@ -161,6 +162,17 @@ fn keep_logs_on_error(
         }
     }
     ctx.log_stdout = if out_std == "Log" { stdout } else { String::new() };
+}
+
+/// Create the empty Aligned.out.sam upstream leaves after a fatal error (it
+/// is opened at parameter parsing); an existing file is not touched.
+fn leave_empty_sam(path: Option<&str>) {
+    if let Some(path) = path {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path);
+    }
 }
 
 /// Print a fatal error like C++ `exitWithError` (stderr and Log.out) and
@@ -372,6 +384,15 @@ fn run_cli_impl(
     let align_reads_mode = run_mode == "alignReads" || run_mode.is_empty();
     let out_prefix = parameters.out_file_name_prefix.clone();
     let out_std = parameters.out_std.clone();
+    // Parameters.cpp:660-673 opens <prefix>Aligned.out.sam while parsing the
+    // parameters, so a later fatal error leaves an empty file behind.
+    let empty_sam_on_error = (write_files
+        && align_reads_mode
+        && !out_prefix.is_empty()
+        && out_prefix != "-"
+        && out_std != "SAM"
+        && parameters.out_sam_type.first().map(String::as_str) == Some("SAM"))
+    .then(|| format!("{}Aligned.out.sam", out_prefix));
 
     // Parameters.cpp:584: Log.progress.out is created for mapping runs
     if write_files && align_reads_mode && !out_prefix.is_empty() && out_prefix != "-" {
@@ -386,7 +407,8 @@ fn run_cli_impl(
     // the genome is loaded (a6-8). Only stat them here: opening and closing a
     // FIFO would discard data.
     if align_reads_mode && parameters.run_restart_type != 1 {
-        check_read_files_exist(&parameters, &mut ctx.log_main)?;
+        check_read_files_exist(&parameters, &mut ctx.log_main)
+            .inspect_err(|_| leave_empty_sam(empty_sam_on_error.as_deref()))?;
     }
 
     let mut genome_load_stdout = String::new();
@@ -406,6 +428,7 @@ fn run_cli_impl(
                 let stdout = format!("{}{}", stdout_run_header(&parameters.command_line, raw_time), load_stdout);
                 ctx.log_main.push_str(&load.log_main);
                 keep_logs_on_error(ctx, write_files, &out_prefix, &out_std, stdout, None);
+                leave_empty_sam(empty_sam_on_error.as_deref());
                 return Err(err);
             }
         };
@@ -491,6 +514,7 @@ fn run_cli_impl(
         insert_genome_load_stdout(&mut stdout, &genome_load_stdout);
         let progress = align_reads_mode.then_some(result.log_progress.as_str());
         keep_logs_on_error(ctx, write_files, &out_prefix, &out_std, stdout, progress);
+        leave_empty_sam(empty_sam_on_error.as_deref());
         return Err(err);
     }
 
@@ -991,14 +1015,14 @@ pub fn existing_read_files_from_args(
         if arg == "--readFilesIn" {
             ii += 1;
             while ii < args.len() && !args[ii].starts_with("--") {
-                for file_name in args[ii].split_whitespace() {
+                for file_name in args[ii].split_c_whitespace() {
                     files.insert(file_name.to_string());
                 }
                 ii += 1;
             }
             continue;
         } else if let Some(value) = arg.strip_prefix("--readFilesIn=") {
-            for file_name in value.split_whitespace() {
+            for file_name in value.split_c_whitespace() {
                 files.insert(file_name.to_string());
             }
         }
@@ -1024,7 +1048,7 @@ fn sa_insert_reserve_bytes(parameters: &Parameters, genome_parameters: &str, n_g
     let mut gstrand_bit = 0u64;
     let mut overhang_genome = 0u64;
     for line in genome_parameters.lines() {
-        let mut words = line.split_whitespace();
+        let mut words = line.split_c_whitespace();
         match (words.next(), words.next(), words.next()) {
             (Some("###"), Some("GstrandBit"), Some(v)) => gstrand_bit = v.parse().unwrap_or(0),
             (Some("sjdbOverhang"), Some(v), _) => overhang_genome = v.parse().unwrap_or(0),

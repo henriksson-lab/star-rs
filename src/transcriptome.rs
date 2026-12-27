@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -131,40 +132,47 @@ pub fn transcriptome_l7_transcriptome_transcriptome(
         transformed_genome_dir.to_string()
     };
 
-    let mut gene_tokens = gene_info_tab.split_whitespace();
+    // Transcriptome.cpp:19-30: `geStream >> nGe`, skip the rest of that line,
+    // then one line per gene, each split with `>>` (C isspace only). Missing
+    // fields stay empty, as in C++.
+    let mut gene_tokens = gene_info_tab.split_c_whitespace();
     transcriptome.n_ge = gene_tokens
         .next()
         .ok_or_else(|| "geneInfo.tab is empty".to_string())?
         .parse::<u32>()
         .map_err(|_| "geneInfo.tab has invalid gene count".to_string())?;
-    transcriptome
-        .ge_id
-        .resize(transcriptome.n_ge as usize, String::new());
-    transcriptome
-        .ge_name
-        .resize(transcriptome.n_ge as usize, String::new());
-    transcriptome
-        .ge_biotype
-        .resize(transcriptome.n_ge as usize, String::new());
-    for ii in 0..transcriptome.n_ge as usize {
-        transcriptome.ge_id[ii] = gene_tokens
-            .next()
-            .ok_or_else(|| "geneInfo.tab ended before geID".to_string())?
-            .to_string();
-        transcriptome.ge_name[ii] = gene_tokens
-            .next()
-            .ok_or_else(|| "geneInfo.tab ended before geName".to_string())?
-            .to_string();
-        transcriptome.ge_biotype[ii] = gene_tokens
-            .next()
-            .ok_or_else(|| "geneInfo.tab ended before geBiotype".to_string())?
-            .to_string();
+    let n_ge = transcriptome.n_ge as usize;
+    // Lines after the one holding nGe (geStream.ignore(999,'\n')).
+    let first_token_end = {
+        let t = gene_info_tab.trim_start_matches(crate::io_utils::is_c_space);
+        gene_info_tab.len() - t.len() + t.find(crate::io_utils::is_c_space).unwrap_or(t.len())
+    };
+    let after_count = &gene_info_tab[first_token_end..];
+    let body = match after_count.find('\n') {
+        Some(p) => &after_count[p + 1..],
+        None => "",
+    };
+    let mut gene_lines = body.split('\n');
+    transcriptome.ge_id.reserve(n_ge);
+    transcriptome.ge_name.reserve(n_ge);
+    transcriptome.ge_biotype.reserve(n_ge);
+    for _ in 0..n_ge {
+        let mut fields = gene_lines.next().unwrap_or("").split_c_whitespace();
+        transcriptome
+            .ge_id
+            .push(fields.next().unwrap_or("").to_string());
+        transcriptome
+            .ge_name
+            .push(fields.next().unwrap_or("").to_string());
+        transcriptome
+            .ge_biotype
+            .push(fields.next().unwrap_or("").to_string());
     }
 
     if load_transcript_exon_info {
         let transcript_info_tab =
             transcript_info_tab.ok_or_else(|| "transcriptInfo.tab is required".to_string())?;
-        let mut tr_tokens = transcript_info_tab.split_whitespace();
+        let mut tr_tokens = transcript_info_tab.split_c_whitespace();
         transcriptome.n_tr = tr_tokens
             .next()
             .ok_or_else(|| "transcriptInfo.tab is empty".to_string())?
@@ -228,7 +236,7 @@ pub fn transcriptome_l7_transcriptome_transcriptome(
         ));
 
         let exon_info_tab = exon_info_tab.ok_or_else(|| "exonInfo.tab is required".to_string())?;
-        let mut ex_tokens = exon_info_tab.split_whitespace();
+        let mut ex_tokens = exon_info_tab.split_c_whitespace();
         let n_ex = ex_tokens
             .next()
             .ok_or_else(|| "exonInfo.tab is empty".to_string())?
@@ -266,7 +274,7 @@ pub fn transcriptome_l7_transcriptome_transcriptome(
     if load_exon_gene_info {
         let exon_ge_tr_info_tab =
             exon_ge_tr_info_tab.ok_or_else(|| "exonGeTrInfo.tab is required".to_string())?;
-        let mut exg_tokens = exon_ge_tr_info_tab.split_whitespace();
+        let mut exg_tokens = exon_ge_tr_info_tab.split_c_whitespace();
         transcriptome.ex_g.n_ex = exg_tokens
             .next()
             .ok_or_else(|| "exonGeTrInfo.tab is empty".to_string())?
@@ -319,7 +327,7 @@ pub fn transcriptome_l7_transcriptome_transcriptome(
     if load_gene_full_info {
         let exon_ge_tr_info_tab =
             exon_ge_tr_info_tab.ok_or_else(|| "exonGeTrInfo.tab is required".to_string())?;
-        let mut exg_tokens = exon_ge_tr_info_tab.split_whitespace();
+        let mut exg_tokens = exon_ge_tr_info_tab.split_c_whitespace();
         let n_ex = exg_tokens
             .next()
             .ok_or_else(|| "exonGeTrInfo.tab is empty".to_string())?

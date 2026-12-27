@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -105,7 +106,7 @@ pub fn variation_scanvcf_with_log(
     let mut nlines = 0u64;
     for (line_no0, line) in vcf.lines().enumerate() {
         let line_no = line_no0 + 1;
-        let mut fields = line.split_whitespace();
+        let mut fields = line.split_c_whitespace();
         let Some(chr) = fields.next() else {
             // upstream skips whitespace (empty lines) without counting a line
             continue;

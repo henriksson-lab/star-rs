@@ -159,6 +159,9 @@ impl StarReadChunk for OwnedStarReadChunk {
 pub struct DirectStarContext {
     _tmp_dir: TmpDirGuard,
     parameters: Arc<Parameters>,
+    /// `parameters` without the CB whitelist, copied into every result of
+    /// `finish_mapped_chunks` (the whitelist can be millions of entries)
+    result_parameters: Parameters,
     genome: Arc<Genome>,
     transcriptome_template: Arc<Transcriptome>,
     raw_time_start: libc::time_t,
@@ -191,10 +194,14 @@ pub struct DirectStarMappedChunk<C> {
 
 impl DirectStarContext {
     pub fn new(args: &[String]) -> Result<Self, String> {
-        let run = DirectStarRun::new(args)?;
+        let mut run = DirectStarRun::new(args)?;
+        let whitelist = run.parameters.p_solo.take_whitelist();
+        let result_parameters = run.parameters.clone();
+        run.parameters.p_solo.restore_whitelist(whitelist);
         Ok(Self {
             _tmp_dir: run.tmp_dir,
             parameters: Arc::new(run.parameters),
+            result_parameters,
             genome: Arc::new(run.genome),
             transcriptome_template: Arc::new(run.transcriptome),
             raw_time_start: run.raw_time_start,
@@ -217,6 +224,17 @@ impl DirectStarContext {
 
     pub fn sam_header(&self) -> &str {
         &self.parameters.sam_header
+    }
+
+    /// The parameters shared by all workers.
+    pub fn parameters(&self) -> &Arc<Parameters> {
+        &self.parameters
+    }
+
+    /// The loaded genome shared by all workers (not copied into the results
+    /// of `finish_mapped_chunks`).
+    pub fn genome(&self) -> &Arc<Genome> {
+        &self.genome
     }
 
     pub fn make_worker(&self, worker_id: i32) -> Result<DirectStarWorker, String> {
@@ -309,8 +327,12 @@ impl DirectStarContext {
 
         result.process_chunks.push(process);
         result.exit_code = 0;
-        result.parameters = self.parameters.as_ref().clone();
-        result.genome = Some(self.genome.as_ref().clone());
+        // No deep copy of the genome (G + SA + SAi, ~27 GB for human) or of
+        // the CB whitelist per result: `genome` is left None (use
+        // `DirectStarContext::genome`), `parameters` is the whitelist-free
+        // copy. The transcriptome clone shares its tables (`Shared`).
+        result.parameters = self.result_parameters.clone();
+        result.genome = None;
         result.transcriptome = Some(self.transcriptome_template.as_ref().clone());
         result.stats_all = stats_all;
         result.read_chunks = read_chunks;
@@ -707,7 +729,8 @@ impl DirectStarRun {
                 }
             }
             crate::sysremovedir_prepare_tmp_dir(&mut parameters, user_tmp_dir)?;
-            if parameters.out_file_tmp_created {
+            // STAR.cpp:297: the tmp dir is removed only with --outTmpKeep None
+            if parameters.out_file_tmp_created && parameters.out_tmp_keep == "None" {
                 tmp_dir = TmpDirGuard(Some(parameters.out_file_tmp.clone()));
             }
         }
@@ -723,16 +746,24 @@ impl DirectStarRun {
             timefunctions_l14_timemonthdaytime(raw_time_start)
         ));
 
-        let mut genome = load_genome_from_parameters(&mut parameters)?;
-        let mut transcriptome = Transcriptome::default();
+        let run_mode = parameters.run_mode_in.first().cloned().unwrap_or_default();
+        if run_mode != "alignReads" {
+            // Upstream exits after genomeGenerate / liftOver / soloCellFiltering
+            // (STAR.cpp:83-140); the direct API only maps reads.
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: --runMode {} is not supported by the direct in-memory STAR integration\nSOLUTION: use the STAR command line for this run mode",
+                run_mode
+            ));
+        }
 
-        let solo_cell_filter = solo_l23_solo_solo(&parameters, &transcriptome, ".")?;
+        let mut genome = load_genome_from_parameters(&mut parameters)?;
+
+        let solo_cell_filter = solo_l23_solo_solo(&parameters, &Transcriptome::default(), ".")?;
         result.log_stdout.push_str(&solo_cell_filter.log_stdout);
         result.log_main.push_str(&solo_cell_filter.log_main);
         if solo_cell_filter.exited {
-            result.exit_code = 0;
-            result.parameters = parameters.clone();
-            result.genome = Some(genome.clone());
+            // only --runMode soloCellFiltering exits here (refused above)
+            return Err("STAR direct run: soloCellFiltering exited before mapping".to_string());
         }
 
         let mut sjdb_loci = crate::SjdbClass::default();
@@ -755,7 +786,7 @@ impl DirectStarRun {
         let two_pass = twopassrunpass1_l9_twopassrunpass1(
             &mut parameters,
             &mut genome,
-            Some(&transcriptome),
+            None,
             &mut sjdb_loci,
             None,
             &existing_read_files,
@@ -763,6 +794,14 @@ impl DirectStarRun {
         result.log_progress.push_str(&two_pass.log_progress);
         result.log_stdout.push_str(&two_pass.log_stdout);
         result.log_main.push_str(&two_pass.log_main);
+
+        // STAR.cpp:172-175 (as star.rs): load the annotation tables for
+        // --quantMode / solo Gene* after junction insertion.
+        let mut transcriptome = if parameters.quant_yes {
+            crate::cli::load_transcriptome_from_parameters(&parameters)?
+        } else {
+            Transcriptome::default()
+        };
 
         let mut stats_all = Stats::default();
         stats_l4_stats_resetn(&mut stats_all);

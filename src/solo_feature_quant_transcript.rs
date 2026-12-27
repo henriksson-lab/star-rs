@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -23,7 +24,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
 
     let mut cluster_cb_ind = std::collections::BTreeMap::<u32, u32>::new();
     let mut cluster_ind = std::collections::BTreeSet::<u32>::new();
-    let mut words = cluster_contents.split_whitespace();
+    let mut words = cluster_contents.split_c_whitespace();
     while let Some(seq1) = words.next() {
         let Some(icl1s) = words.next() else {
             break;
@@ -131,7 +132,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         let mut reader = read_feat.stream_reads.reader()?;
         let mut line1 = String::new();
         while reader.next_line(&mut line1)? {
-            let mut fields = line1.split_whitespace();
+            let mut fields = line1.split_c_whitespace();
             let Some(cb_s) = fields.next() else {
                 continue;
             };

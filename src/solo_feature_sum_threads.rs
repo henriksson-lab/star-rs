@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -109,7 +110,7 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
             while reader.next_line(&mut line1)? {
                 line_i += 1;
                 let line_i = line_i - 1;
-                let tokens: Vec<&str> = line1.split_whitespace().collect();
+                let tokens: Vec<&str> = line1.split_c_whitespace().collect();
                 let cb_pos = if tokens.get(feature_pos) == Some(&"-1") {
                     feature_pos + 2
                 } else {

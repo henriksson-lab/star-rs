@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -51,7 +52,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
         let mut reader = solo_feature.redistr_files_streams[ired].reader()?;
         let mut line = String::new();
         while reader.next_line(&mut line)? {
-            let mut tokens = line.split_whitespace();
+            let mut tokens = line.split_c_whitespace();
             let mut feature = 0_u32;
             let mut umi = 0_u64;
             let mut iread = 0_u64;

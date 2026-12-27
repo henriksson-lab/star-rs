@@ -149,5 +149,10 @@ pub fn genome_scan_fasta_files_logged(
         }
     }
 
+    if !flag_run {
+        crate::genome::check_lossy_chr_name_collisions(&map_gen.chr_name).map_err(|e| {
+            crate::error_warning::fatal_error(crate::error_warning::EXIT_CODE_INPUT_FILES, e)
+        })?;
+    }
     Ok(n)
 }

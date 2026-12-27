@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -66,7 +67,7 @@ pub fn samheaders_l5_samheaders(
         .collect();
 
     for line1 in extra_references_txt.lines() {
-        let mut stream1 = line1.split_whitespace();
+        let mut stream1 = line1.split_c_whitespace();
         let field1 = stream1.next().unwrap_or("");
         if field1 != "" {
             sam_header_stream.push_str(line1);

@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -83,7 +84,7 @@ pub fn solofeature_redistributereadsbycb_l8_solofeature_redistributereadsbycb(
             if line1.is_empty() {
                 break;
             }
-            let tokens: Vec<&str> = line1.split_whitespace().collect();
+            let tokens: Vec<&str> = line1.split_c_whitespace().collect();
             if tokens.get(feature_pos) == Some(&"-1") {
                 // no-feature record (readInfo/readStats only): not counted by countSmartSeq
                 continue;

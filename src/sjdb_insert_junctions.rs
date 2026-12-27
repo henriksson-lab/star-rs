@@ -206,42 +206,66 @@ pub fn sjdbinsertjunctions_into(
         )?;
         result.files_written.push(genome_parameters);
 
+        // sjdbInsertJunctions.cpp:86-96 via fstreamWriteBig (streamFuns.cpp:51):
+        // one "Writing N bytes into ..." Log.out line per call, and the
+        // "could not write the output file" fatal error on failure.
+        use crate::genome_genome_generate::fstream_write_big_logged;
         let genome_file = format!("{}/Genome", p.sjdb_insert_out_dir);
         let mut genome_out = streamfuns_l91_ofstropen(&genome_file, "ERROR_OUT")?;
-        streamfuns_l51_fstreamwritebig(&mut genome_out, &map_gen.g, map_gen.n_genome)
-            .map_err(|e| e.to_string())?;
+        let n_genome = (map_gen.n_genome as usize).min(map_gen.g.len());
+        fstream_write_big_logged(
+            &mut genome_out,
+            &map_gen.g[..n_genome],
+            &genome_file,
+            &mut result.log_main,
+        )?;
+        drop(genome_out);
         result.files_written.push(genome_file);
 
         let sa_file = format!("{}/SA", p.sjdb_insert_out_dir);
         let mut sa_out = streamfuns_l91_ofstropen(&sa_file, "ERROR_OUT")?;
-        streamfuns_l51_fstreamwritebig(
+        let sa_len = (map_gen.sa_packed.length_byte as usize).min(map_gen.sa_packed.char_array.len());
+        fstream_write_big_logged(
             &mut sa_out,
-            &map_gen.sa_packed.char_array,
-            map_gen.sa_packed.length_byte,
-        )
-        .map_err(|e| e.to_string())?;
+            &map_gen.sa_packed.char_array[..sa_len],
+            &sa_file,
+            &mut result.log_main,
+        )?;
+        drop(sa_out);
         result.files_written.push(sa_file);
 
         let sa_index_file = format!("{}/SAindex", p.sjdb_insert_out_dir);
         let mut sa_index_out = streamfuns_l91_ofstropen(&sa_index_file, "ERROR_OUT")?;
-        sa_index_out
-            .write_all(&(map_gen.p_ge.g_saindex_nbases as u64).to_ne_bytes())
-            .map_err(|e| e.to_string())?;
+        fstream_write_big_logged(
+            &mut sa_index_out,
+            &(map_gen.p_ge.g_saindex_nbases as u64).to_ne_bytes(),
+            &sa_index_file,
+            &mut result.log_main,
+        )?;
+        let mut sai_start_bytes =
+            Vec::with_capacity(8 * (map_gen.p_ge.g_saindex_nbases as usize + 1));
         for value in map_gen
             .genome_sa_index_start
             .iter()
             .take(map_gen.p_ge.g_saindex_nbases as usize + 1)
         {
-            sa_index_out
-                .write_all(&(*value as u64).to_ne_bytes())
-                .map_err(|e| e.to_string())?;
+            sai_start_bytes.extend_from_slice(&(*value as u64).to_ne_bytes());
         }
-        streamfuns_l51_fstreamwritebig(
+        fstream_write_big_logged(
             &mut sa_index_out,
-            &map_gen.sai_packed.char_array,
-            map_gen.sai_packed.length_byte,
-        )
-        .map_err(|e| e.to_string())?;
+            &sai_start_bytes,
+            &sa_index_file,
+            &mut result.log_main,
+        )?;
+        let sai_len =
+            (map_gen.sai_packed.length_byte as usize).min(map_gen.sai_packed.char_array.len());
+        fstream_write_big_logged(
+            &mut sa_index_out,
+            &map_gen.sai_packed.char_array[..sai_len],
+            &sa_index_file,
+            &mut result.log_main,
+        )?;
+        drop(sa_index_out);
         result.files_written.push(sa_index_file);
     }
 

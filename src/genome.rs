@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -258,11 +259,22 @@ pub fn genome_l139_genome_chrinfoload(
     };
 
     map_gen.chr_name.clear();
-    for line in chr_name_contents.lines() {
+    // Genome.cpp:146-152: getline splits on '\n' only (a '\r' stays).
+    for line in chr_name_contents.split('\n') {
         if line.is_empty() {
             break;
         }
         map_gen.chr_name.push(line.to_string());
+    }
+    if let Err(err_out) = check_lossy_chr_name_collisions(&map_gen.chr_name) {
+        return Err(errorwarning_l8_exitwitherror(
+            &err_out,
+            true,
+            true,
+            EXIT_CODE_INPUT_FILES,
+            p,
+            raw_time,
+        ));
     }
     map_gen.n_chr_real = map_gen.chr_name.len() as u32;
     map_gen.chr_start.resize(map_gen.n_chr_real as usize + 1, 0);
@@ -287,7 +299,7 @@ pub fn genome_l139_genome_chrinfoload(
         }
     };
     for (ii, value) in chr_length_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(map_gen.n_chr_real as usize)
         .enumerate()
     {
@@ -313,7 +325,7 @@ pub fn genome_l139_genome_chrinfoload(
         }
     };
     for (ii, value) in chr_start_contents
-        .split_whitespace()
+        .split_c_whitespace()
         .take(map_gen.n_chr_real as usize + 1)
         .enumerate()
     {
@@ -414,4 +426,24 @@ pub fn genome_l219_genome_genomesequenceallocate(
         vec![GENOME_SPACING_CHAR; n_g1_alloc_out as usize],
         100,
     ))
+}
+
+/// Chromosome names are converted to text lossily (CORE-D9: invalid UTF-8
+/// becomes U+FFFD). Two names that differ only in their invalid bytes would
+/// then become the same name, and name lookups (GTF, sjdb files, chrName
+/// index) would silently pick the wrong chromosome. Refuse such genomes.
+pub fn check_lossy_chr_name_collisions(names: &[String]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        if name.contains('\u{FFFD}') && !seen.insert(name.as_str()) {
+            return Err(format!(
+                "EXITING because of FATAL INPUT ERROR: chromosome name {} is not valid UTF-8, and it is identical to another chromosome name after the invalid bytes are replaced with U+FFFD\nSOLUTION: rename the chromosomes so that the names are valid UTF-8 (or at least distinct after replacing invalid bytes)\n",
+                name
+            ));
+        }
+        if !name.contains('\u{FFFD}') {
+            seen.insert(name.as_str());
+        }
+    }
+    Ok(())
 }

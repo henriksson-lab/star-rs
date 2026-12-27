@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(unused_imports)]
+use crate::io_utils::CWhitespace;
 
 use crate::*;
 
@@ -614,6 +615,15 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         let mut found = false;
         for (ii, name) in feature_names.iter().enumerate() {
             if fin == name {
+                if p_solo.feature_yes[ii] {
+                    // Upstream (ParametersSolo.cpp:210-236) accepts duplicates
+                    // and then writes broken output for the second copy.
+                    return Err(format!(
+                        "EXITING because of fatal PARAMETERS error: --soloFeatures contains duplicate feature {} in: {}\nSOLUTION: list each feature only once in --soloFeatures",
+                        fin,
+                        feature_in.join(" ")
+                    ));
+                }
                 p_solo.feature_yes[ii] = true;
                 p_solo.features.push(ii as u32);
                 if p_solo.feature_first == -1 {
@@ -699,7 +709,7 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 .map(|(_, contents)| contents.as_str())
                 .ok_or_else(|| whitelist_open_error(wl_name, 310))?;
             p_solo.cb_wl.clear();
-            for seq1 in wl_contents.split_whitespace() {
+            for seq1 in wl_contents.split_c_whitespace() {
                 if seq1.len() != p_solo.cb_l as usize {
                     return Err(format!(
                         "EXITING because of FATAL ERROR in input CB whitelist file: {} the total length of barcode sequence is {} not equal to expected {}\nSOLUTION: make sure that the barcode read is the second in --readFilesIn and check that is has the correct formatting\n",
@@ -792,7 +802,7 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
                 .find(|(name, _)| name == wl_name)
                 .map(|(_, contents)| contents.as_str())
                 .ok_or_else(|| whitelist_open_error(wl_name, 375))?;
-            for seq1 in wl_contents.split_whitespace() {
+            for seq1 in wl_contents.split_c_whitespace() {
                 let mut cb1 = 0_u64;
                 if sequencefuns_l249_convertnuclstrtoint64(seq1, &mut cb1) != -1 {
                     log_main.push_str(&format!(
@@ -1017,7 +1027,7 @@ pub fn parameterssolo_l533_parameterssolo_cellfiltering(
             .push_str("ParametersSolo: --soloCellFilterType CellRanger2.2 filtering parameters: ");
         log_main.push_str(&pars1);
         log_main.push('\n');
-        let pars: Vec<&str> = pars1.split_whitespace().collect();
+        let pars: Vec<&str> = pars1.split_c_whitespace().collect();
         p_solo.cell_filter.knee.n_expected_cells = solo_cell_filter_number(pars[0], &p_solo.cell_filter.type_[0])?;
         p_solo.cell_filter.knee.max_percentile = solo_cell_filter_number(pars[1], &p_solo.cell_filter.type_[0])?;
         p_solo.cell_filter.knee.max_min_ratio = solo_cell_filter_number(pars[2], &p_solo.cell_filter.type_[0])?;
@@ -1034,7 +1044,7 @@ pub fn parameterssolo_l533_parameterssolo_cellfiltering(
             .push_str("ParametersSolo: --soloCellFilterType EmptyDrops_CR filtering parameters: ");
         log_main.push_str(&pars1);
         log_main.push('\n');
-        let pars: Vec<&str> = pars1.split_whitespace().collect();
+        let pars: Vec<&str> = pars1.split_c_whitespace().collect();
         p_solo.cell_filter.knee.n_expected_cells = solo_cell_filter_number(pars[0], &p_solo.cell_filter.type_[0])?;
         p_solo.cell_filter.knee.max_percentile = solo_cell_filter_number(pars[1], &p_solo.cell_filter.type_[0])?;
         p_solo.cell_filter.knee.max_min_ratio = solo_cell_filter_number(pars[2], &p_solo.cell_filter.type_[0])?;
