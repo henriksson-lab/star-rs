@@ -441,6 +441,15 @@ pub fn bam_header_len(bam: &[u8]) -> usize {
     p
 }
 
+/// The standard 28-byte BGZF end-of-file marker. htslib's bgzf_close sets
+/// `compress_level = -1` before deflating the empty block, so the marker is the
+/// same whatever `--outBAMcompression` is (also level 0); htslib's
+/// bgzf_check_EOF compares these bytes exactly.
+pub const BGZF_EOF: [u8; 28] = [
+    0x1f, 0x8b, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x06, 0x00, 0x42, 0x43, 0x02,
+    0x00, 0x1b, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
 pub fn bgzf_write_block(out: &mut Vec<u8>, payload: &[u8], level: u32) -> Result<(), String> {
     use std::io::Write;
     let mut encoder =
@@ -497,7 +506,7 @@ pub fn bgzf_compress_bam(bam: &[u8], out_bam_compression: i32) -> Result<Vec<u8>
     let mut out = Vec::with_capacity(bam.len() / 3 + 64);
     bgzf_write_segment(&mut out, &bam[..header_len], level)?;
     bgzf_write_segment(&mut out, &bam[header_len..], level)?;
-    bgzf_write_block(&mut out, &[], level)?;
+    out.extend_from_slice(&BGZF_EOF);
     Ok(out)
 }
 

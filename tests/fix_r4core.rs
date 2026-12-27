@@ -166,3 +166,97 @@ fn chim_main_segment_mult_nmax_keeps_two_alignment_chimera() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// a7-1: BAM files written at compression level 0 must still end with the
+// standard 28-byte BGZF EOF marker (htslib bgzf_close deflates the empty
+// block at the default level).
+
+const BGZF_EOF: [u8; 28] = [
+    0x1f, 0x8b, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x06, 0x00, 0x42, 0x43, 0x02,
+    0x00, 0x1b, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+fn assert_bgzf_eof(path: &Path) {
+    let b = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(b.len() > 28, "{} too short", path.display());
+    assert_eq!(&b[b.len() - 28..], &BGZF_EOF, "{}: non-standard EOF block", path.display());
+    // exactly one EOF block at the end
+    assert_ne!(&b[b.len() - 56..b.len() - 28], &BGZF_EOF, "{}", path.display());
+}
+
+#[test]
+fn bam_level0_has_standard_eof_marker() {
+    let gtf = "chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n\
+               chr1\tt\texon\t1601\t1900\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n";
+    let (dir, genome, chrs) = small_genome("eof0", Some(gtf));
+    let tr = format!("{}{}", &chrs[0][1000..1200], &chrs[0][1600..1900]);
+    let mut reads = Vec::new();
+    for i in 0..40 {
+        let p = (i * 9) % (tr.len() - 80);
+        reads.push((format!("t{i}"), tr[p..p + 80].to_string()));
+        let q = 100 + i * 97;
+        reads.push((format!("g{i}"), chrs[1][q..q + 80].to_string()));
+        // duplicates for bamRemoveDuplicates
+        reads.push((format!("d{i}"), chrs[1][q..q + 80].to_string()));
+    }
+    std::fs::write(dir.join("r.fq"), fastq(&reads)).unwrap();
+    let out = dir.join("o");
+    std::fs::create_dir_all(&out).unwrap();
+    run_cli(&args(&[
+        "--genomeDir",
+        &s(&genome),
+        "--readFilesIn",
+        &s(&dir.join("r.fq")),
+        "--outFileNamePrefix",
+        &format!("{}/", s(&out)),
+        "--outSAMtype",
+        "BAM",
+        "Unsorted",
+        "SortedByCoordinate",
+        "--outBAMcompression",
+        "0",
+        "--quantMode",
+        "TranscriptomeSAM",
+        "--quantTranscriptomeBAMcompression",
+        "0",
+    ]))
+    .unwrap();
+    for f in [
+        "Aligned.out.bam",
+        "Aligned.sortedByCoord.out.bam",
+        "Aligned.toTranscriptome.out.bam",
+    ] {
+        assert_bgzf_eof(&out.join(f));
+    }
+
+    let dd = dir.join("dd");
+    std::fs::create_dir_all(&dd).unwrap();
+    run_cli(&args(&[
+        "--runMode",
+        "inputAlignmentsFromBAM",
+        "--inputBAMfile",
+        &s(&out.join("Aligned.sortedByCoord.out.bam")),
+        "--bamRemoveDuplicatesType",
+        "UniqueIdentical",
+        "--outBAMcompression",
+        "0",
+        "--outFileNamePrefix",
+        &format!("{}/", s(&dd)),
+    ]))
+    .unwrap();
+    assert_bgzf_eof(&dd.join("Processed.out.bam"));
+}
+
+#[test]
+fn bgzf_compress_bam_level0_eof() {
+    // in-memory path (bgzf_compress_bam): header-only BAM
+    let mut bam = b"BAM\x01".to_vec();
+    bam.extend_from_slice(&0u32.to_le_bytes());
+    bam.extend_from_slice(&0u32.to_le_bytes());
+    for level in [0, -1, 1, 10] {
+        let out = star_rs::bam_functions::bgzf_compress_bam(&bam, level).unwrap();
+        assert_eq!(&out[out.len() - 28..], &BGZF_EOF, "level {level}");
+    }
+    assert_eq!(star_rs::bam_functions::BGZF_EOF, BGZF_EOF);
+}

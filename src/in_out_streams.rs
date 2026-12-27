@@ -336,10 +336,7 @@ impl BgzfWriter {
     pub fn finish(mut self) -> Result<(), String> {
         self.flush_partial()?;
         self.flush_pending()?;
-        self.block.clear();
-        crate::bam_functions::bgzf_write_block(&mut self.block, &[], self.level)?;
-        let block = std::mem::take(&mut self.block);
-        self.out.write_all(&block)?;
+        self.out.write_all(&crate::bam_functions::BGZF_EOF)?;
         self.out.flush()
     }
 }
