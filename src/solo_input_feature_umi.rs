@@ -5,8 +5,8 @@
 use crate::*;
 
 #[doc = "Original `soloInputFeatureUMI` at STAR/source/soloInputFeatureUMI.cpp:5. Args: strIn: fstream, featureType: int32, readInfoYes: bool, sjAll: array<vector<uint64>,2>, iread: uint64, cbmatch: int32, feature: uint32, umi: uint64, featVecU32: vector<uint32>, readFlagCounts: SoloReadFlagClass"]
-pub fn soloinputfeatureumi_l5_soloinputfeatureumi<'a>(
-    tokens: &mut crate::io_utils::CSplitWhitespace<'a>,
+pub fn soloinputfeatureumi_l5_soloinputfeatureumi<'a, I: Iterator<Item = &'a str>>(
+    tokens: &mut I,
     feature_type: i32,
     read_info_yes: bool,
     sj_all: &[Vec<u64>; 2],
