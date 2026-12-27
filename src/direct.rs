@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs;
 use std::sync::Arc;
 
 use crate::cli::{PARAMETERS_DEFAULT, load_genome_from_parameters, parameter_files_from_args};
@@ -18,6 +17,18 @@ use crate::{
     stats_l62_stats_progressreportheader, timefunctions_l14_timemonthdaytime,
     twopassrunpass1_l9_twopassrunpass1,
 };
+
+/// Removes a temporary directory this run created (sysRemoveDir at the end of
+/// STAR.cpp) when dropped.
+struct TmpDirGuard(Option<String>);
+
+impl Drop for TmpDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = crate::sysremovedir_l25_sysremovedir(std::path::Path::new(&dir));
+        }
+    }
+}
 
 // STAR-DEVIATION:
 // The types below are not translations of original STAR C++ classes. They are
@@ -146,6 +157,7 @@ impl StarReadChunk for OwnedStarReadChunk {
 // behind process-wide/file-oriented control flow; this wrapper makes the split
 // explicit so an external scheduler can share reference state across workers.
 pub struct DirectStarContext {
+    _tmp_dir: TmpDirGuard,
     parameters: Arc<Parameters>,
     genome: Arc<Genome>,
     transcriptome_template: Arc<Transcriptome>,
@@ -181,6 +193,7 @@ impl DirectStarContext {
     pub fn new(args: &[String]) -> Result<Self, String> {
         let run = DirectStarRun::new(args)?;
         Ok(Self {
+            _tmp_dir: run.tmp_dir,
             parameters: Arc::new(run.parameters),
             genome: Arc::new(run.genome),
             transcriptome_template: Arc::new(run.transcriptome),
@@ -642,6 +655,8 @@ pub struct DirectReadPair<'a> {
 /// exposes a small in-memory chunk API so external callers can drive the
 /// aligner without shelling out or writing temporary read files.
 pub struct DirectStarRun {
+    /// removes the run's temporary directory when the run is finished or dropped
+    tmp_dir: TmpDirGuard,
     parameters: Parameters,
     genome: Genome,
     transcriptome: Transcriptome,
@@ -659,7 +674,7 @@ impl DirectStarRun {
     pub fn new(args: &[String]) -> Result<Self, String> {
         let mut parameters = Parameters::default();
         let parameter_files = parameter_files_from_args(args)?;
-        let _scan_state = parameters_l310_parameters_inputparameters(
+        let scan_state = parameters_l310_parameters_inputparameters(
             &mut parameters,
             args,
             PARAMETERS_DEFAULT,
@@ -675,15 +690,31 @@ impl DirectStarRun {
             );
         }
 
+        // Parameters.cpp:483-497 rules (P3): the default <prefix>_STARtmp/ is
+        // cleared and re-created, an existing user --outTmpDir is refused.
+        let mut tmp_dir = TmpDirGuard(None);
         if !parameters.out_file_tmp.is_empty() {
-            fs::create_dir_all(&parameters.out_file_tmp).map_err(|e| e.to_string())?;
+            let user_tmp_dir = crate::parameters_scanned_values(&scan_state, "outTmpDir")
+                .first()
+                .is_some_and(|dir| dir != "-");
+            if !user_tmp_dir {
+                // library convenience (as before): create the output prefix
+                // directory that holds the default tmp dir
+                if let Some(parent) = std::path::Path::new(parameters.out_file_tmp.trim_end_matches('/')).parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+            }
+            crate::sysremovedir_prepare_tmp_dir(&mut parameters, user_tmp_dir)?;
+            if parameters.out_file_tmp_created {
+                tmp_dir = TmpDirGuard(Some(parameters.out_file_tmp.clone()));
+            }
         }
 
         let raw_time_start = current_unix_time();
-        let mut result = StarMainResult {
-            parameters: parameters.clone(),
-            ..Default::default()
-        };
+        // `parameters` is moved into the result by finish() (no copy here)
+        let mut result = StarMainResult::default();
         result
             .log_stdout
             .push_str(&format!("\t{}\n", parameters.command_line));
@@ -706,7 +737,7 @@ impl DirectStarRun {
 
         let mut sjdb_loci = crate::SjdbClass::default();
         if parameters.sjdb_insert_yes {
-            let genome_main1 = genome.clone();
+            let genome_main1 = crate::genome_sjdb_insert_snapshot(&genome);
             let sjdb = sjdbinsertjunctions_l11_sjdbinsertjunctions(
                 &mut parameters,
                 &mut genome,
@@ -774,6 +805,7 @@ impl DirectStarRun {
         }
 
         Ok(Self {
+            tmp_dir,
             parameters,
             genome,
             transcriptome,

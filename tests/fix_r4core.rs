@@ -462,3 +462,66 @@ fn fatal_errors_keep_streamed_logs() {
     let err = log.find("wrong read ID line format").expect(&log);
     assert!(open < created && created < err, "{log}");
 }
+
+// ---------------------------------------------------------------------------
+// a6-3: DirectStarRun applies the --outTmpDir rules (P3) and removes the
+// temporary directory it created when the run is finished or dropped.
+
+fn direct_args(genome: &Path, prefix: &str, extra: &[&str]) -> Vec<String> {
+    let mut a = args(&["--genomeDir", &s(genome), "--readFilesIn", "in-memory.fq", "--outFileNamePrefix", prefix]);
+    a.extend(extra.iter().map(|x| x.to_string()));
+    a
+}
+
+#[test]
+fn direct_run_tmp_dir_rules_and_cleanup() {
+    use star_rs::direct::{DirectReadPair, DirectStarContext, DirectStarRun};
+    let (dir, genome, chrs) = small_genome("direct_tmp", None);
+
+    // default tmp dir: created, removed by finish()
+    let prefix = format!("{}/d1/", s(&dir));
+    let mut run = DirectStarRun::new(&direct_args(&genome, &prefix, &[])).unwrap();
+    let tmp = dir.join("d1/_STARtmp");
+    assert!(tmp.is_dir());
+    run.clear_chunk_input();
+    let q = "I".repeat(80);
+    run.append_read_pair(&DirectReadPair {
+        name: "r1",
+        r1: chrs[0][100..180].as_bytes(),
+        q1: q.as_bytes(),
+        r2: b"",
+        q2: b"",
+    });
+    run.finalize_and_map_chunk().unwrap();
+    let result = run.finish();
+    assert_eq!(result.stats_all.mapped_reads_u, 1);
+    assert!(!result.parameters.out_file_name_prefix.is_empty());
+    assert!(!tmp.exists(), "tmp dir left behind");
+
+    // dropped without finish(), and the shared-context API
+    let run = DirectStarRun::new(&direct_args(&genome, &prefix, &[])).unwrap();
+    assert!(tmp.is_dir());
+    drop(run);
+    assert!(!tmp.exists());
+    let ctx = DirectStarContext::new(&direct_args(&genome, &prefix, &[])).unwrap();
+    assert!(tmp.is_dir());
+    drop(ctx);
+    assert!(!tmp.exists());
+
+    // an existing user --outTmpDir is refused and kept
+    let user_tmp = dir.join("usertmp");
+    std::fs::create_dir_all(&user_tmp).unwrap();
+    std::fs::write(user_tmp.join("keep.txt"), "x").unwrap();
+    let err = DirectStarRun::new(&direct_args(&genome, &prefix, &["--outTmpDir", &s(&user_tmp)]))
+        .err()
+        .expect("existing --outTmpDir must be refused");
+    assert!(err.contains("could not make temporary directory"), "{err}");
+    assert!(user_tmp.join("keep.txt").exists());
+
+    // a new user --outTmpDir is created and removed
+    let user_tmp2 = dir.join("usertmp2");
+    let run = DirectStarRun::new(&direct_args(&genome, &prefix, &["--outTmpDir", &s(&user_tmp2)])).unwrap();
+    assert!(user_tmp2.is_dir());
+    let _ = run.finish();
+    assert!(!user_tmp2.exists());
+}
