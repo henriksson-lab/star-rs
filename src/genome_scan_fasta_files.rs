@@ -32,32 +32,45 @@ pub fn genome_scan_fasta_files_logged(
     }
 
     for fasta_file in map_gen.p_ge.g_fasta_files.clone() {
-        // Bytes, not UTF-8: C++ accepts arbitrary bytes.
-        let contents = std::fs::read(&fasta_file).map_err(|_| {
+        // Bytes, not UTF-8: C++ accepts arbitrary bytes. Streamed line by
+        // line (a3-4): the file is not held in memory.
+        use std::io::BufRead as _;
+        let file = std::fs::File::open(&fasta_file).map_err(|_| {
             format!(
                 "EXITING because of INPUT ERROR: could not open genomeFastaFile: {}\n",
                 fasta_file
             )
         })?;
-        let first = contents.first().ok_or_else(|| {
+        let read_err = || {
             format!(
                 "EXITING because of INPUT ERROR: could not read from genomeFastaFile: {}\n",
                 fasta_file
             )
-        })?;
-        if *first != b'>' {
+        };
+        let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
+        let first = *reader
+            .fill_buf()
+            .map_err(|_| read_err())?
+            .first()
+            .ok_or_else(read_err)?;
+        if first != b'>' {
             return Err(format!(
                 "EXITING because of INPUT ERROR: the file format of the genomeFastaFile: {} is not fasta: the first character is '{}' ({}), not '>'.\n Solution: check formatting of the fasta file. Make sure the file is uncompressed (unzipped).\n",
-                fasta_file, *first as char, *first as i8
+                fasta_file, first as char, first as i8
             ));
         }
 
         // C++ getline: split on '\n' only (a trailing '\r' is a control char).
-        let mut lines: Vec<&[u8]> = contents.split(|&b| b == b'\n').collect();
-        if contents.last() == Some(&b'\n') {
-            lines.pop();
-        }
-        for line in lines {
+        let mut line_buf: Vec<u8> = Vec::new();
+        loop {
+            line_buf.clear();
+            if reader.read_until(b'\n', &mut line_buf).map_err(|_| read_err())? == 0 {
+                break;
+            }
+            if line_buf.last() == Some(&b'\n') {
+                line_buf.pop();
+            }
+            let line: &[u8] = &line_buf;
             if line.first() == Some(&b'>') {
                 if !flag_run {
                     // istringstream: ignore '>', then `>> chrName1` (whitespace-delimited).

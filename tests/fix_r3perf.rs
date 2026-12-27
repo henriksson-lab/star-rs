@@ -745,3 +745,37 @@ fn missing_input_bam_for_duplicate_removal_names_the_solution() {
         "EXITING because of fatal ERROR: could not open --inputBAMfile {bam}SOLUTION: check that file   {bam}   exists and has proper read permissions.\n"
     )), "{log}");
 }
+
+// a3-4: the streamed FASTA scan keeps the getline semantics (blank lines,
+// CRLF, no final newline) and the empty-file error
+#[test]
+fn streamed_fasta_scan_keeps_line_semantics() {
+    use star_rs::*;
+    let dir = temp_dir("fasta");
+    let scan = |text: &[u8], run: bool, g: &mut Vec<u8>| {
+        let fasta = dir.join("g.fa");
+        std::fs::write(&fasta, text).unwrap();
+        let mut genome = Genome {
+            genome_chr_bin_nbases: 4,
+            p_ge: ParametersGenome {
+                g_fasta_files: vec![s(&fasta)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let n = genomescanfastafiles_l5_genomescanfastafiles(&Parameters::default(), g, false, &mut genome)?;
+        if run {
+            genomescanfastafiles_l5_genomescanfastafiles(&Parameters::default(), g, true, &mut genome)?;
+        }
+        Ok::<_, String>((n, genome.chr_length.clone()))
+    };
+    let mut g = vec![GENOME_SPACING_CHAR; 64];
+    let (n, len) = scan(b">a x\r\nAC\r\n\r\nGT\n>b\n\nNNN", true, &mut g).unwrap();
+    // '\r' is a control char: not counted, not stored
+    assert_eq!(len, vec![4, 3]);
+    assert_eq!(n, 16);
+    assert_eq!(&g[0..4], &[0, 1, 2, 3]);
+    assert_eq!(&g[8..11], &[4, 4, 4]);
+    let err = scan(b"", false, &mut g).unwrap_err();
+    assert!(err.contains("could not read from genomeFastaFile"), "{err}");
+}
