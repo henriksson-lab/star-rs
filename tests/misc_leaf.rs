@@ -8223,7 +8223,7 @@ fn transcriptome_gene_counts_add_align_updates_none_ambig_multi_and_stranded_cou
             str_: vec![1, 2, 3],
             g: vec![0, 1, 2],
             t: vec![0, 0, 0],
-        },
+        }.into(),
         quants: quantifications_l3_quantifications_quantifications(3),
         ..Default::default()
     };
@@ -9185,7 +9185,7 @@ fn transcriptome_gene_full_align_overlap_scans_blocks_and_strand_filters() {
             e_max: vec![50, 90, 120, 180],
             str_: vec![1, 0, 1, 1],
             g: vec![101, 202, 303, 404],
-        },
+        }.into(),
         ..Default::default()
     };
     let aligns = vec![
@@ -9265,7 +9265,7 @@ fn transcriptome_gene_full_exon_over_intron_prioritizes_exonic_then_intronic() {
             e_max: vec![50, 90, 120],
             str_: vec![1, 0, 1],
             g: vec![101, 202, 303],
-        },
+        }.into(),
         ..Default::default()
     };
     let aligns = vec![
@@ -9944,14 +9944,14 @@ fn read_align_aligned_annotation_dispatches_enabled_quantifiers() {
             str_: vec![1],
             g: vec![2],
             t: vec![0],
-        },
+        }.into(),
         gene_full: TranscriptomeGeneFull {
             s: vec![30, 70, 100],
             e: vec![80, 90, 120],
             e_max: vec![80, 90, 120],
             str_: vec![1, 1, 1],
             g: vec![0, 1, 2],
-        },
+        }.into(),
         quants: quantifications_l3_quantifications_quantifications(3),
         ..Default::default()
     };

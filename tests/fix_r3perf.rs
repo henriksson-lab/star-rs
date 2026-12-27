@@ -482,3 +482,184 @@ fn bysjout_with_threads_gives_the_same_output_as_before() {
     assert_eq!(fastq_records(&a.join("Unmapped.out.mate1")), fastq_records(&one.join("Unmapped.out.mate1")));
     assert!(!a.join("_STARtmp").exists());
 }
+
+// ---------------------------------------------------------------------------
+// a3-2 / a6-2 / a3-4: genomeGenerate reads the GTF as bytes, streamed, at
+// the C++ point (after the FASTA scan and the Log.out move).
+// ---------------------------------------------------------------------------
+
+fn small_genome_files(dir: &Path) -> (PathBuf, String) {
+    let mut rng = Rng(42);
+    let chr = rng.seq(20_000);
+    let fa = dir.join("g.fa");
+    std::fs::write(&fa, format!(">c1\n{chr}\n")).unwrap();
+    let mut gtf = String::new();
+    for i in 0..5 {
+        let a = 1000 + i * 3000;
+        gtf.push_str(&format!("c1\tx\texon\t{}\t{}\t.\t+\t.\tgene_id \"G{i}\"; transcript_id \"T{i}\"; gene_name \"N\u{e9}{i}\";\n", a, a + 200));
+        gtf.push_str(&format!("c1\tx\texon\t{}\t{}\t.\t+\t.\tgene_id \"G{i}\"; transcript_id \"T{i}\"; gene_name \"N\u{e9}{i}\";\n", a + 1000, a + 1200));
+    }
+    (fa, gtf)
+}
+
+fn generate_args(genome: &Path, fa: &Path, gtf: &Path, prefix: &Path) -> Vec<String> {
+    [
+        "STAR", "--runMode", "genomeGenerate", "--genomeSAindexNbases", "6",
+        "--genomeDir", &s(genome), "--genomeFastaFiles", &s(fa),
+        "--sjdbGTFfile", &s(gtf), "--sjdbOverhang", "50",
+        "--outFileNamePrefix", &format!("{}/", s(prefix)),
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect()
+}
+
+#[test]
+fn genome_generate_accepts_a_latin1_gtf() {
+    let dir = temp_dir("latin1");
+    let (fa, gtf) = small_genome_files(&dir);
+    // Latin-1: 0xE9 for e-acute, not valid UTF-8
+    let bytes: Vec<u8> = gtf.chars().map(|c| c as u32 as u8).collect();
+    assert!(String::from_utf8(bytes.clone()).is_err());
+    let gtf_path = dir.join("latin1.gtf");
+    std::fs::write(&gtf_path, &bytes).unwrap();
+    let genome = dir.join("genome");
+    let res = run_cli(&generate_args(&genome, &fa, &gtf_path, &dir)).unwrap();
+    assert_eq!(res.exit_code, 0);
+    assert!(genome.join("SA").exists());
+    let ex = std::fs::read_to_string(genome.join("exonGeTrInfo.tab")).unwrap();
+    assert_eq!(ex.lines().count(), 11);
+    // gzipped GTF still works (streamed through the decoder)
+    let gz = dir.join("a.gtf.gz");
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut enc, gtf.as_bytes()).unwrap();
+    std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+    let genome2 = dir.join("genome2");
+    let res = run_cli(&generate_args(&genome2, &fa, &gz, &dir)).unwrap();
+    assert_eq!(res.exit_code, 0);
+    assert_eq!(read(&genome2.join("SA")), read(&genome.join("SA")));
+}
+
+#[test]
+fn genome_generate_errors_keep_the_log_and_follow_the_cpp_order() {
+    let dir = temp_dir("generr");
+    let (fa, _) = small_genome_files(&dir);
+    // GTF without exon lines: error after the Log.out move, with the
+    // generation log lines already written
+    let noexon = dir.join("noexon.gtf");
+    std::fs::write(&noexon, "c1\tx\tgene\t10\t100\t.\t+\t.\tgene_id \"G\";\n").unwrap();
+    let genome = dir.join("g1");
+    let prefix = dir.join("p1");
+    std::fs::create_dir_all(&prefix).unwrap();
+    let code = star_rs::cli::run_cli_binary(&generate_args(&genome, &fa, &noexon, &prefix));
+    assert_eq!(code, 104);
+    assert!(!prefix.join("Log.out").exists(), "Log.out was not moved into --genomeDir");
+    let log = std::fs::read_to_string(genome.join("Log.out")).unwrap();
+    for needle in [
+        "##### Final effective command line",
+        " ... starting to generate Genome files",
+        "Genome sequence total length = 20000",
+        " ..... processing annotations GTF",
+        "Fatal INPUT FILE error, no exon lines in the GTF file",
+        "...... FATAL ERROR, exiting",
+    ] {
+        assert!(log.contains(needle), "missing {needle:?} in Log.out:\n{log}");
+    }
+    // missing GTF: reported as an open error after the FASTA scan
+    let genome = dir.join("g2");
+    let code = star_rs::cli::run_cli_binary(&generate_args(&genome, &fa, &dir.join("missing.gtf"), &prefix));
+    assert_eq!(code, 104);
+    let log = std::fs::read_to_string(genome.join("Log.out")).unwrap();
+    assert!(log.contains("Genome sequence total length"));
+    assert!(log.contains("FATAL error, could not open file pGe.sjdbGTFfile="));
+    // missing FASTA and missing GTF: the FASTA error comes first (C++ order)
+    let genome = dir.join("g3");
+    let code = star_rs::cli::run_cli_binary(&generate_args(&genome, &dir.join("missing.fa"), &dir.join("missing.gtf"), &prefix));
+    assert_ne!(code, 0);
+    let log = std::fs::read_to_string(genome.join("Log.out")).unwrap();
+    assert!(log.contains("could not open genomeFastaFile"), "{log}");
+    assert!(!log.contains("sjdbGTFfile="), "{log}");
+}
+
+// ---------------------------------------------------------------------------
+// a7-3 / a2-4 / a6-6 / a2-3 / a6-4: fatal errors after mapping started keep
+// the Log.out and Log.progress.out content written so far.
+// ---------------------------------------------------------------------------
+
+fn binary_align(data: &TestData, out: &str, reads: &[&Path], extra: &[&str]) -> (i32, PathBuf) {
+    let prefix = data.dir.join(out);
+    std::fs::create_dir_all(&prefix).unwrap();
+    let mut args = vec![
+        "STAR".to_string(),
+        "--genomeDir".to_string(),
+        s(&data.genome),
+        "--outFileNamePrefix".to_string(),
+        format!("{}/", s(&prefix)),
+        "--readFilesIn".to_string(),
+    ];
+    args.extend(reads.iter().map(|r| s(r)));
+    args.extend(extra.iter().map(|x| x.to_string()));
+    (star_rs::cli::run_cli_binary(&args), prefix)
+}
+
+#[test]
+fn bam_sorting_failure_keeps_the_mapping_log() {
+    let data = test_data("sortfail", 600);
+    let (code, out) = binary_align(
+        &data,
+        "o",
+        &[&data.se],
+        &["--outSAMtype", "BAM", "SortedByCoordinate", "--limitBAMsortRAM", "1000"],
+    );
+    assert_eq!(code, 102);
+    let log = std::fs::read_to_string(out.join("Log.out")).unwrap();
+    for needle in [
+        "Finished loading the genome",
+        "BAM sorting: ",
+        " ..... finished mapping",
+        " ..... started sorting BAM",
+        "Max memory needed for sorting = ",
+        "not enough memory for BAM sorting",
+    ] {
+        assert!(log.contains(needle), "missing {needle:?} in Log.out:\n{log}");
+    }
+    assert!(log.find(" ..... finished mapping").unwrap() < log.find("not enough memory").unwrap());
+    let progress = std::fs::read_to_string(out.join("Log.progress.out")).unwrap();
+    assert!(progress.lines().count() >= 2, "{progress}");
+    assert!(progress.contains("Speed"));
+    assert!(out.join("SJ.out.tab").exists());
+}
+
+#[test]
+fn malformed_read_id_line_exits_104_and_keeps_the_logs() {
+    let data = test_data("badid", 400);
+    let mut fq = std::fs::read_to_string(&data.se).unwrap();
+    fq.push_str("XYZ bad line\nACGT\n+\nIIII\n");
+    let bad = data.dir.join("bad.fq");
+    std::fs::write(&bad, fq).unwrap();
+    for n in ["1", "3"] {
+        let (code, out) = binary_align(&data, &format!("o{n}"), &[&bad], &["--runThreadN", n, &SE_IO[0], &SE_IO[1], &SE_IO[2]]);
+        assert_eq!(code, 104, "N={n}");
+        let log = std::fs::read_to_string(out.join("Log.out")).unwrap();
+        assert!(log.contains("ReadAlignChunk_processChunks.cpp:204:processChunks EXITING because of FATAL ERROR in input reads: wrong read ID line format"), "{log}");
+        assert!(log.contains("Finished loading the genome"), "{log}");
+        assert!(log.contains("Offending line for read # 401\nXYZ  bad line\n"), "{log}");
+        let progress = std::fs::read_to_string(out.join("Log.progress.out")).unwrap();
+        assert!(progress.starts_with("           Time"), "{progress:?}");
+    }
+}
+
+// a7-4: the per-thread transcriptome copies share the exon-gene tables
+#[test]
+fn per_thread_transcriptomes_share_the_exon_gene_tables() {
+    let mut tr = star_rs::transcriptome::Transcriptome::default();
+    tr.ex_g.s = vec![1, 2, 3];
+    tr.gene_full.g = vec![7];
+    let mut copy = tr.clone();
+    assert!(copy.ex_g.shares_with(&tr.ex_g));
+    assert!(copy.gene_full.shares_with(&tr.gene_full));
+    // copy on write keeps clones independent
+    copy.ex_g.s.push(4);
+    assert!(!copy.ex_g.shares_with(&tr.ex_g));
+    assert_eq!(tr.ex_g.s, vec![1, 2, 3]);
+}

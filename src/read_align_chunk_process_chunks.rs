@@ -525,10 +525,9 @@ impl ChunkReader {
                     }
                 } else {
                     let rest_start = toks.first().map(|&(_, b)| b).unwrap_or(0);
-                    let mut rest = &line[rest_start..];
-                    if rest.first().is_some_and(|&b| is_cspace(b)) {
-                        rest = &rest[1..];
-                    }
+                    // getline after `>> word1` keeps the separator: C++ prints
+                    // word1 + " " + " rest" (checked with the binary)
+                    let rest = &line[rest_start..];
                     // ERROR_OUT prefix and EXIT_CODE_INPUT_FILES (a2-3, a6-4)
                     return Err(crate::error_warning::fatal_error(
                         crate::error_warning::EXIT_CODE_INPUT_FILES,

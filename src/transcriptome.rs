@@ -23,9 +23,60 @@ pub struct Transcriptome {
     pub tr_len: Vec<u32>,
     pub ex_se: Vec<u32>,
     pub ex_len_cum: Vec<u32>,
-    pub ex_g: TranscriptomeExG,
-    pub gene_full: TranscriptomeGeneFull,
+    /// exon-gene table, shared (not copied) between the per-thread
+    /// transcriptomes like the C++ copy constructor's pointers (a7-4)
+    pub ex_g: Shared<TranscriptomeExG>,
+    pub gene_full: Shared<TranscriptomeGeneFull>,
     pub quants: Quantifications,
+}
+
+/// Read-only annotation shared by clones (`Arc`); mutation copies on write
+/// (`Arc::make_mut`), so a clone is cheap and behaves like a deep copy.
+#[derive(Default)]
+pub struct Shared<T>(std::sync::Arc<T>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl<T> Shared<T> {
+    /// True if both point at the same shared value (no copy was made).
+    pub fn shares_with(&self, other: &Shared<T>) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Shared(std::sync::Arc::new(value))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
