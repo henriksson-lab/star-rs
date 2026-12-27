@@ -42,8 +42,8 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
             .resize(2, crate::transcript::Transcript::default());
     }
     read_align.tr_chim[0].clone_from(&tr_best);
-    let mut tr_chim1 = crate::transcript::Transcript::default();
-    let mut tr_chim1_set = false;
+    // C++ `Transcript* trChim1` (pointer into trAll): kept as its (iW, iTr).
+    let mut tr_chim1: Option<(usize, usize)> = None;
 
     let mut ro_start1 = if tr_best.str_ == 0 {
         tr_best.exons[0][EX_R]
@@ -167,8 +167,7 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
 
                 if chim_score > chim_score_best {
                     read_align.tr_chim[1] = tr.clone();
-                    tr_chim1 = tr.clone();
-                    tr_chim1_set = true;
+                    tr_chim1 = Some((i_w, i_wt));
                     if overlap1 == 0 {
                         chim_score_next = chim_score_best;
                     }
@@ -197,9 +196,11 @@ pub fn readalign_chimericdetectionold_l7_readalign_chimericdetectionold(
     }
 
     if read_align.n_tr > p.p_ch.main_segment_mult_nmax as u64 {
-        if !tr_chim1_set
-            || (read_align.tr_mult.first() != Some(&tr_chim1)
-                && read_align.tr_mult.get(1) != Some(&tr_chim1))
+        // C++: `trChim1!=trMult[0] && trChim1!=trMult[1]` (pointer identity);
+        // trMult[k] points to trAll[tr_mult_origin[k]].
+        let origin = &read_align.tr_mult_origin;
+        if tr_chim1.is_none()
+            || (origin.first().copied() != tr_chim1 && origin.get(1).copied() != tr_chim1)
         {
             return false;
         }

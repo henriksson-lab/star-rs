@@ -32,6 +32,7 @@ pub fn readalign_multmapselect_l8_readalign_multmapselect(
         out_sam_primary_flag,
         &mut read_align.rng_mult_order,
         &mut tr_mult,
+        &mut read_align.tr_mult_origin,
     );
     read_align.tr_mult_best_index = res?;
     Ok(tr_mult)
@@ -76,8 +77,10 @@ pub fn readalign_multmapselect_inner(
     out_sam_primary_flag: &str,
     rng_mult_order: &mut crate::std_random::Mt19937,
     tr_mult: &mut Vec<crate::transcript::Transcript>,
+    origin: &mut Vec<(usize, usize)>,
 ) -> Result<Option<usize>, String> {
     *n_tr_out = 0;
+    origin.clear();
     if n_w == 0 {
         tr_mult.truncate(0);
         return Ok(None);
@@ -100,8 +103,8 @@ pub fn readalign_multmapselect_inner(
         .find(|&iw| same_alignment(&tr_all[iw][0], tr_best))
         .or_else(|| (0..n_w as usize).find(|&iw| tr_all[iw][0].max_score == max_score));
 
-    // origin[k] = (iW, iTr) of the trAll entry trMult[k] points to.
-    let mut origin: Vec<(usize, usize)> = Vec::new();
+    // origin[k] = (iW, iTr) of the trAll entry trMult[k] points to (kept for
+    // the C++ pointer-identity test in chimericDetectionOld).
     let mut selected = 0usize;
     for iw in 0..n_w as usize {
         let n_win_tr = (n_win_tr_all.get(iw).copied().unwrap_or(0) as usize).min(tr_all[iw].len());
