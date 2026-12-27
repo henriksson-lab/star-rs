@@ -165,3 +165,17 @@ Verified with `STAR/bin/MacOSX_x86_64/STAR` (2.7.11b) unless marked "source".
 |----|--------------------|-----|-----------|------------------|
 | R3THR-U1 | Parameters.cpp:643, STAR.cpp:282 | With `--outStd BAM_SortedByCoordinate`, outBAMfileCoordName is "-", and `--outWigType` then makes signalFromBAM open "-" (stdin) instead of the sorted BAM that went to stdout | code-read | exits 102 before mapping with a PARAMETERS error naming the two options |
 | R3THR-U2 | ReadAlignChunk_processChunks.cpp (mutexInRead / chunkOutBAM writes), BAMoutput.cpp coordBins | With runThreadN>1 the record order of Aligned.out.sam/bam, the sorted-BAM bin boundaries and the solo CB String indices depend on thread timing (nondeterministic output) | code-read | deterministic: static round robin, outputs committed in chunk order, run-wide decisions made by the first chunk in input order (R3THR-D1/D2/D5) |
+
+## Found by the performance / memory / logs stream (round 3)
+
+| ID | upstream file:line | bug | verified? | star-rs behavior |
+|----|--------------------|-----|-----------|------------------|
+| R3PERF-U1 (a1-2) | ReadAlign_createExtendWindowsWithAlign.cpp:65-72, ReadAlign_stitchPieces.cpp:113-115 | When a read reaches `--alignWindowsPerReadNmax`, `wB[aBin]=iWin=nW` is recorded before `nW` is capped. Later aligns in that bin go to window slot `alignWindowsPerReadNmax-1`, whose nWA/WA/WALrec/nWAP are never re-initialized, so they persist across reads. Mapping then depends on the earlier reads of the same thread (e.g. `--alignWindowsPerReadNmax 3`: r47 is unmapped after r44-r46 and maps as 7S19M4D74M alone). The comment says "do not record" | binary (audit a1, upstream N=1/N=3 vs star-rs N=1/N=3) | same as upstream: star-rs N=1 is byte-identical to upstream N=1, and N=3 with the same chunking gives upstream's N=3 output. Kept for parity; listed as an exception in the corrected R3THR-D2 text. Minimal fix if parity is traded: reset `win_bin[a_str][a_bin]` before returning TOO_MANY_WINDOWS |
+| R3PERF-U2 (a6-5) | signalFromBAM.cpp:13 | `bgzf_open` result is not checked: `--runMode inputAlignmentsFromBAM --outWigType ...` with a missing --inputBAMfile dereferences NULL | code-read | STAR-style "could not open --inputBAMfile" error, exit 102 |
+
+## Found by the STARsolo stream (round 3)
+
+| ID | upstream file:line | bug | verified? (binary/source) | star-rs behavior |
+|---|---|---|---|---|
+| R3SOLO-U1 | ParametersSolo.cpp:98-108, SoloReadBarcode_getCBandUMI.cpp:279 | FASTQ input with `--soloCBtype String` is accepted at parameter time; getCBandUMI then reads `bStrings[0]` from an empty vector | binary: segfault, rc=139 after "started mapping" (audit3 a4-5, d/fsc, d/fsr) | exits 102 before mapping: "EXITING because of fatal PARAMETERS error: --soloCBtype String requires --readFilesType SAM and two attributes ..." (parameters_solo.rs) |
+| R3SOLO-U2 | SoloFeature_quantTranscript.cpp:239, :287 | Transcript3p EM divides by denom1 / norm1 without a zero check; 0/0 gives NaN that spreads through the cluster, which is then dropped from matrix.mtx | source (audit3 a5-6; not reachable with real data) | guarded: the zero terms are skipped, values stay finite (R3SOLO-D5) |

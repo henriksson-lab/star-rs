@@ -550,3 +550,103 @@ whether to fix these (possibly behind an option) at the cost of SAM parity.
 ### Timing (debug build, 100k PE 2x100 reads, 400 kb genome, --limitIObufferSize 4000000 50000000, BAM Unsorted+Sorted, GeneCounts; machine load avg 10-38 from other jobs)
 - main (base): 355.9 s wall, 318 s user. N=1: 333.4 s wall, 332.6 s user (output identical to base). N=2: 174.3 s wall (1.9x). N=4: 101.9 s wall, 393 s user (3.3x).
 - With the default --limitIObufferSize, an input of only one or two chunks gets no speedup, the same as upstream: it is one chunk per thread.
+
+## Round 3 — performance / memory / logs stream
+
+### R3PERF-D1. Parallel sorted-BAM bin sort and BGZF compression (a7-1)
+- Context: upstream sorts the coordinate bins with `omp parallel for schedule(dynamic,1)` on `outBAMsortingThreadNactual` threads. A bin waits until `totalMem+binS+24*binN < limitBAMsortRAM` (bamSortByCoordinate.cpp:47-75). star-rs sorted them one by one.
+- Choice:
+  - `bamsortbycoordinate_to_sink` (bam_sort_by_coordinate.rs) takes the mapped bins in batches of up to `outBAMsortingThreadNactual` consecutive non-empty bins, as long as the batch's total `binS+24*binN` stays below `limitBAMsortRAM`.
+  - Each bin in a batch is loaded and sorted on its own scoped thread (`bambinsortbycoordinate_sort_index`), then written in bin order (`bambinsortbycoordinate_write_sorted`). The unmapped bin is merged last, as before.
+  - A single bin at or above the limit is still the upstream "not enough memory for BAM sorting" error (exit 102).
+  - The output BGZF writer gets `with_threads(outBAMsortingThreadNactual)`. Full 0xff00-byte blocks are queued, 4 per thread, and deflated in parallel. Block boundaries and contents do not depend on the thread count, so the bytes are identical to the 1-thread writer.
+- STAR-DEVIATION: a static batch of consecutive bins instead of upstream's dynamic schedule with a shared memory counter. Both keep the bins being sorted below limitBAMsortRAM. The output is identical; only the time-overlap pattern differs.
+- Tests: tests/fix_r3perf.rs `parallel_bgzf_writer_gives_the_same_bytes_as_one_thread`, `sorted_bam_is_identical_for_any_sorting_thread_count`.
+- How to revisit: the batch loop in `bamsortbycoordinate_to_sink`. A work queue could replace it, but memory would then need a shared counter.
+
+### R3PERF-D2. In-place sjdb SA merge in one pre-sized buffer (a3-1, a3-3)
+- Context: sjdbBuildIndex built the merged SA in a second PackedArray (`SAinsert`), which held old and new SA together. Peak memory on a 20 Mb genome with a GTF was 661 MB, against 484 MB for upstream.
+- Choice:
+  - genomeGenerate packs the SA into a Vec reserved with `try_reserve_exact(max(sa_insert.length_byte, sa_packed.length_byte))`. A failed reservation is EXIT_CODE_MEMORY_ALLOCATION.
+  - At mapping (genome load) the SA file is read with `read_file_with_reserve`, which reserves room for the largest insert (passes*2*limitSjdbInsertNsj*sjdbLength*(GstrandBit+1)/8 + 16 bytes).
+  - sjdb_build_index.rs merges back to front, in place: definebits for the new nSA, resize within capacity, write the trailing new entries, then for each old index (descending) write the old entry and then that index's new entries in reverse. `writePacked` only changes the target entry's bits, and a write position is never below an unread old entry, so the merge is safe. The function checks word length and lengths first, and it is an error if not every insert was placed (isj or isa2 non-zero at the end).
+  - The genomeGenerate SA chunk sort uses `sort_unstable_by` (a3-3). Keys are distinct suffix positions, so the order is the same.
+- Measured (`/usr/bin/time -l`, peak memory footprint, 20 Mb genome, --genomeSAindexNbases 11): with GTF 488 MB (upstream 484, before 661); without GTF 397 MB (upstream 473, before 585). Genome, SA, SAindex, sjdbInfo, sjdbList, exonGeTrInfo, geneInfo, transcriptInfo and chrStart are byte-identical to upstream's.
+
+### R3PERF-D3. BySJout stage 2 and the committer: spill files and early hand-over (a2-1)
+- Context: with N>1, a chunk that is not next in order was staged in memory until the earlier chunks committed. BySJout stage 2 re-maps all held reads of a thread as one chunk, so staged output could reach the size of the whole stage-2 output.
+- Choice:
+  - `MapOutputCommitter::with_spill_dir(Some(outFileTmp))` (only for file output and real runs). When a waiting chunk's staged bytes for one stream go above `COMMIT_SPILL_BYTES` (16 MiB), they are appended to `{tmp}/commitSpill.{seq}.{stream}` outside the lock.
+  - At commit, and when the chunk becomes next, the spill file is copied to the sink in 1 MiB pieces and removed, then the staged bytes, then the new bytes. The order is the same as without spilling.
+  - In the read loop (read_align_chunk_map_chunk.rs), unmapped and chimeric text is flushed every 8 MiB (`STREAM_FLUSH_BYTES`). With the committer, unsorted and quant BAM bytes are handed to `write_or_stage` whenever there are any, instead of at chunk end.
+- Effect: output is identical (test `bysjout_with_threads_gives_the_same_output_as_before`, `committer_spills_waiting_chunks_and_keeps_chunk_order`). Memory for a waiting chunk is bounded by the spill threshold per stream.
+
+### R3PERF-D4. GTF read as bytes, streamed; upstream check order (a3-2, a6-2, a3-4)
+- `gtf_load` (gtf.rs) reads `--sjdbGTFfile` line by line with `read_until('\n')` from `open_bufread_auto_gzip`, strips '\r' as before, and converts each line lossily. A Latin-1 byte is no longer an open error. Two passes, as upstream (count, then load).
+- genomeGenerate no longer reads the GTF before the FASTA scan. The FASTA error comes first, and a GTF error is written after the Log.out move into --genomeDir, as upstream.
+- An open or read error is still "FATAL error, could not open file pGe.sjdbGTFfile=..." (exit 104).
+- The genome FASTA files are streamed line by line too (genome_scan_fasta_files.rs, 1 MiB BufReader). getline semantics are kept: blank lines, '\r' as a control character, a last line without '\n'.
+
+### R3PERF-D5. Logs kept on fatal errors (a3-5, a7-3, a2-4, a6-6 partly)
+- `star_main_into` fills a caller-owned StarMainResult, so its log_main / log_stdout survive an Err. `run_cli_binary` writes the partial Log.out, the stdout timeline (with the "started STAR run" / "loading genome" header) and Log.progress.out before the fatal-error text.
+- The committer's Log.out and Log.progress.out text is moved into the result when mapping fails. The BAM sort log is moved before the sort result is checked.
+- An empty Log.progress.out is created for alignReads right after parameter parsing, as upstream.
+- genomeGenerate logs are pushed into the result before its error is returned.
+- Not done: a parameter-file error (an unknown name in --parametersFiles) still loses the Log.out header, because the parameter files are scanned before the logged parameter phase (cli.rs / parameters.rs). Deferred.
+
+### R3PERF-D6. Exit codes and texts (a2-3, a6-4, a3-6, a6-5)
+- A malformed read-ID line: `ReadAlignChunk_processChunks.cpp:204:processChunks EXITING because of FATAL ERROR in input reads: unknown file format: the read ID should start with @ or > ` with exit 104. The line is printed as C++ prints it (word1, a space, then the rest of the line with its leading separator, so two spaces).
+- genomeParameters.txt is read first, lossily, with the genomeLoad error text (a3-6).
+- `--genomeDir` naming an existing file in genomeGenerate: no extra `create_dir_all`. createDirectory logs, the Log.out move warning is printed, and the first output file fails with ofstrOpen's error and exit 109 (`Genome_genomeGenerate.cpp:419:writeChrInfo`, or `GTF_transcriptGeneSJ.cpp:47:transcriptGeneSJ` with a GTF). stderr matches upstream.
+- The ofstrOpen SOLUTION text no longer quotes "ulimit -n". C++ `""ulimit -n""` is string-literal concatenation, so there are no quotes.
+- bamRemoveDuplicates with a missing --inputBAMfile: the upstream text with "SOLUTION: check that file   X   exists ...", with no separator before SOLUTION, as upstream. The "reading from BAM, remove duplicates" lines come before the open.
+- The --readFilesManifest file is read as bytes and converted lossily.
+- STAR-DEVIATION: `--readFilesType SAM SE` with a non-SAM line keeps the clearer "wrong SAM line format for read # N" text, now with exit 104. Upstream reads the fields with `>>` across line ends and fails later with "short read sequence line" (104).
+
+### R3PERF-D7. Exon-gene tables shared between per-thread transcriptomes (a7-4)
+- `Transcriptome::ex_g` and `gene_full` are `Shared<T>` (an Arc with copy-on-write `DerefMut`). The per-thread clone shares them, as the C++ copy constructor shares pointers. Writes (only at load, or in tests) copy first, so clones stay independent. Quantification counters are still per thread.
+- The remaining per-thread copy is the transcript tables used by quantAlign. Sharing those needs signature changes in read_align_output_alignments.rs and read_align_one_read.rs, which is not done.
+
+### R3PERF-D8. Smaller items
+- a7-5: the per-record `SignalFromBamRecord`s built in alignBAM, plus the `ReadAlignChunk.signal_records` field, were never read. They are removed. Signal output is streamed from the sorted BAM (R3THR-D9).
+- a7-6: coordBins with an empty bin 0 and undetermined shared bins keeps `n_bins = 1`. The records stay in bin 0, and the next coordBins call decides the bins. coordFlush writes every bin, including the unmapped one.
+- a5-2: Transcript3p EM iteration lines are collected and put into the stdout timeline right before " ..... finished Solo counting", where upstream's cout prints them.
+- a5-3: Solo Log.out timestamps and memory lines are taken when each line is written. An empty time argument means "now" (`time_month_day_time_or_now`, `linux_proc_memory_or_now`).
+- a5-4: "Finished on" in Log.final.out uses the time at the end of the run.
+- a6-3: genomeGenerate without annotations keeps sjdbLength 201 (no reset to 0).
+- tests/fix_r2misc.rs flake: `strip_time` also drops the speed field of progress lines. Speed M/hr depends on whether the run crossed a second boundary.
+
+### R3THR-D2 corrected text (a7-2, a3-7, a1-2)
+Replace the "Effect" item of R3THR-D2 with:
+- Effect: for every N, Aligned.out.sam/bam, SJ.out.tab, Log.final.out counts, ReadsPerGene, sorted BAM, Solo outputs and signal files are byte-identical to N=1. There are three exceptions, all as in upstream:
+  1. Random multimapper order (`--outMultimapperOrder Random`) uses the per-thread RNG.
+  2. Aligned.toTranscriptome.out.bam differs across N only in the 0x100 primary flag of reads with more than one transcriptomic alignment. ReadAlign_quantTranscriptome.cpp:69 picks the primary with the per-thread rngMultOrder (seeded runRNGseed*(t+1)). With the flag masked, the files are identical. Making this N-invariant would need per-chunk seeding, which would break N=1 parity with upstream.
+  3. When `--alignWindowsPerReadNmax` is reached, window state leaks across reads (upstream bug R3PERF-U1). Output then depends on which earlier reads the same thread mapped, so on N and chunking. star-rs matches upstream for the same chunk-to-thread assignment.
+- This is still stricter than upstream: deterministic for a given N, and equal to upstream at N=1.
+
+## Round 3 — STARsolo CB strings and whitelist memory stream
+
+### R3SOLO-D1. --soloCBtype String: provisional indices, renumbered to first-seen input order (a4-1, a4-2; replaces the CB-string part of R3THR-D5)
+- Context: R3THR-D5 made a chunk that met a new CB string wait (`chunk_turn_wait`) until all earlier chunks were mapped, so with new strings in every chunk mapping was near-serial (audit: 1.69 s -> 1.58 s for N=1 -> 3). C++ only takes strMtx around the map insert (and its indices then depend on thread timing).
+- Choice: `SoloSharedState::cb_string_index(cb, position)` assigns the next provisional index under the mutex at once (no waiting) and keeps, per string, the minimum input position `solo_cb_string_position(stage, iRead)` = (BySJout stage 2 flag << 63) | iRead of all reads that looked it up. `SoloReadBarcode.i_read_all` carries the read's iRead (set in read_align_one_read.rs before the chimeric scratch barcode and in read_align_output_alignments.rs before getCBandUMI; the scratch copies it). `parameterssolo_sync_shared_state` sorts the strings by position, giving the order in which one thread meets them (stage 1 reads in input order, then the BySJout stage-2 reads in input order), sets `cb_type_str_map` to the final indices and `cb_type_str_perm` (provisional -> final). The permutation is applied where the type-2 CB index is read back: sumThreads re-keys `cbReadCountMap` (whitelist cb_wl / cb_wl_str / barcodes.tsv then follow), inputRecords maps the record's cb before the binary search into cb_wl (readInfo, hence BAM CB tags, follow). `chunk_turn_wait` remains only for umiL and the BAM sort bins.
+- Result: Solo.out (also BySJout: a4-2 fixed), SJ, sorted BAM CB/UB tags identical to `--runThreadN 1` for N=1..4 and identical to the previous N=1 output (checked: SJ+BySJout, Gene/GeneFull/SJ/Velocyto + CB/UB sorted BAM + CellReadStats, BySJout+Gene+BAM, 2-pass, chimeric multimap junctions with CB/UMI columns + BySJout).
+- Timing (debug, audit3/a4/d2 setup: 60k SAM reads, ~74 chunks, SJ feature, whitelist None): String N=1 2.02 s, N=3 before 1.73 s, after 0.74 s (2.7x; Sequence CB: 1.80 -> 0.73 s).
+- Revisit: `parameterssolo_sync_shared_state`, `ParametersSolo::cb_type_final_index`. A new consumer of type-2 CB indices from solo records must apply `cb_type_final_index`.
+
+### R3SOLO-D2. One copy of the CB whitelist (a5-1, a4-3)
+- star.rs no longer keeps `result.parameters = p.clone()` for the whole run (filled by move on every return). cli.rs drops the whitelist file text after Parameters init. The run's Solo is built by `solo_l5_solo_solo_moving_whitelist`, which moves cb_wl / cb_wl_str / cb_v from p.p_solo into Solo.p_solo; processAndOutput moves them into its working ParametersSolo (Solo.p_solo keeps a whitelist-free copy, `ParametersSolo::clone_without_whitelist`) and back into p.p_solo at the end. The BAM CB/UB tag table takes cb_wl_str by move, so after counting p.p_solo.cb_wl_str is empty when CB/UB sorted-BAM tags are requested (nothing reads it there afterwards). Parameter-time clones of the whole ParametersSolo/Parameters (umiDedup / multiMappers init, pClip init in parameters.rs) are replaced by take-and-restore of the initialized field.
+- Measured (debug, 1000 reads, N=3, 1M-entry whitelist vs 300-entry, peak RSS): SJ: before +325 MB, after +148 MB, upstream +122 MB. Gene+SJ+CB/UB sorted BAM: before +378 MB, after +163 MB (upstream cannot run Gene on macOS). Outputs unchanged (Solo.out and BAM records compared).
+- Remaining: two_pass_run_pass1.rs clones the full Parameters into p1 and result.pass1_parameters (two whitelist copies in 2-pass runs; not my file). cb_wl_str is still Vec<String> (~56 B per 16-base barcode); a contiguous fixed-width buffer would go below C++.
+
+### R3SOLO-D3. _STARtmp/SJ.start_gap.tsv (a4-4)
+- star.rs writes `<outFileTmp>SJ.start_gap.tsv` right after SJ.out.tab (outputSJ.cpp:128), so `--outTmpKeep All` leaves it as upstream does (binary-checked: identical content). Write errors are ignored like the unchecked C++ ofstream. Solo still gets the rows in memory.
+
+### R3SOLO-D4. statsOutput streamed (a5-5)
+- Summary.csv, UMIperCellSorted.txt and CellReads.stats are written line by line through SoloOutFile (C++ order and ERROR_OUT ids). The in-memory `solofeature_statsoutput_l6_solofeature_statsoutput` (returns `SoloStatsOutput.files`) remains for library callers/tests and shares the code through a sink trait.
+
+### R3SOLO-D5. Transcript3p zero guards kept (a5-6)
+- Context: SoloFeature_quantTranscript.cpp:239 divides by denom1 and :287 by norm1 unconditionally; when they are 0 the result is NaN, which spreads through the cluster, and the NaN cluster is dropped from matrix.mtx (NaN > 0 is false).
+- Choice: keep star-rs's guards (skip the EM update term when denom1 == 0, skip renormalisation when norm == 0), giving finite values. Reachable only when every transcript of a multi-transcript UMI has thOld == 0, or all transcripts of a cluster have factor/likelihood 0; not constructible with real data per audit a5. NaN cases from -inf log-probabilities already match C++.
+- Revisit: drop the two `!= 0.0` guards in solo_feature_quant_transcript.rs for strict parity.
+
+Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisions contain the corrected R3THR-D2 text (transcriptome BAM 0x100 flag and the alignWindowsPerReadNmax exception).
