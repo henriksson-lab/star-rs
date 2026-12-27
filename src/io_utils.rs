@@ -74,16 +74,21 @@ pub fn read_bytes_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> 
 }
 
 pub fn read_to_string_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let file = std::fs::File::open(path)?;
-    let (is_gzip, mut joined) = peek_gzip(file)?;
-    let mut contents = String::new();
-    if is_gzip {
-        let mut decoder = flate2::read::MultiGzDecoder::new(joined);
-        decoder.read_to_string(&mut contents)?;
-    } else {
-        joined.read_to_string(&mut contents)?;
+    Ok(bytes_to_string_lossy(read_bytes_auto_gzip(path)?))
+}
+
+/// Text file read as bytes (C++ getline does not care about encoding);
+/// invalid UTF-8 becomes U+FFFD (CORE-D9) instead of a "could not open" error.
+pub fn read_to_string_lossy(path: impl AsRef<Path>) -> std::io::Result<String> {
+    Ok(bytes_to_string_lossy(std::fs::read(path)?))
+}
+
+/// `String::from_utf8_lossy` without a copy when the bytes are valid UTF-8.
+pub fn bytes_to_string_lossy(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     }
-    Ok(contents)
 }
 
 pub fn open_bufread_auto_gzip(path: impl AsRef<Path>) -> std::io::Result<ReadStream> {

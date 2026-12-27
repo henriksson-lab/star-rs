@@ -239,7 +239,7 @@ pub fn genome_l139_genome_chrinfoload(
     raw_time: libc::time_t,
 ) -> Result<String, crate::out_sj::ExitWithErrorResult> {
     let chr_name_file = format!("{}/chrName.txt", map_gen.p_ge.g_dir);
-    let chr_name_contents = match std::fs::read_to_string(&chr_name_file) {
+    let chr_name_contents = match crate::io_utils::read_to_string_lossy(&chr_name_file) {
         Ok(contents) => contents,
         Err(_) => {
             let err_out = format!(
@@ -269,7 +269,7 @@ pub fn genome_l139_genome_chrinfoload(
     map_gen.chr_length.resize(map_gen.n_chr_real as usize, 0);
 
     let chr_length_file = format!("{}/chrLength.txt", map_gen.p_ge.g_dir);
-    let chr_length_contents = match std::fs::read_to_string(&chr_length_file) {
+    let chr_length_contents = match crate::io_utils::read_to_string_lossy(&chr_length_file) {
         Ok(contents) => contents,
         Err(_) => {
             let err_out = format!(
@@ -295,7 +295,7 @@ pub fn genome_l139_genome_chrinfoload(
     }
 
     let chr_start_file = format!("{}/chrStart.txt", map_gen.p_ge.g_dir);
-    let chr_start_contents = match std::fs::read_to_string(&chr_start_file) {
+    let chr_start_contents = match crate::io_utils::read_to_string_lossy(&chr_start_file) {
         Ok(contents) => contents,
         Err(_) => {
             let err_out = format!(

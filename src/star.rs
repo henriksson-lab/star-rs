@@ -502,7 +502,7 @@ pub fn star_main_into(
         p.out_sam_type.push("None".to_string());
     }
     let sam_header_comment_txt = if p.out_sam_header_comment_file != "-" {
-        std::fs::read_to_string(&p.out_sam_header_comment_file).unwrap_or_default()
+        crate::io_utils::read_to_string_lossy(&p.out_sam_header_comment_file).unwrap_or_default()
     } else {
         String::new()
     };
@@ -1297,7 +1297,7 @@ pub fn sjdb_insert_stdout_lines(
 /// (upstream bug U10).
 fn star_read_extra_references(g_dir: &str) -> Result<String, String> {
     let path = format!("{}/extraReferences.txt", g_dir);
-    let Ok(contents) = std::fs::read_to_string(&path) else {
+    let Ok(contents) = crate::io_utils::read_to_string_lossy(&path) else {
         return Ok(String::new());
     };
     for line in contents.lines() {

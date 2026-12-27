@@ -260,3 +260,55 @@ fn bgzf_compress_bam_level0_eof() {
     }
     assert_eq!(star_rs::bam_functions::BGZF_EOF, BGZF_EOF);
 }
+
+// ---------------------------------------------------------------------------
+// a3-3: an index built by upstream from a GTF with non-UTF-8 bytes has raw
+// bytes in geneInfo.tab / transcriptInfo.tab; star-rs must load them (C++
+// reads bytes) instead of failing with "could not open input file".
+
+fn replace_bytes(path: &Path, from: &[u8], to: &[u8]) {
+    let b = std::fs::read(path).unwrap();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    assert_ne!(out, b, "{}", path.display());
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+fn annotation_tables_with_latin1_bytes_load() {
+    let gtf = "chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_name \"N1\";\n\
+               chr1\tt\texon\t1601\t1900\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_name \"N1\";\n";
+    let (dir, genome, chrs) = small_genome("latin1", Some(gtf));
+    replace_bytes(&genome.join("geneInfo.tab"), b"N1", b"N\xe9\xff1");
+    replace_bytes(&genome.join("transcriptInfo.tab"), b"T1", b"T\xe91");
+    let tr = format!("{}{}", &chrs[0][1000..1200], &chrs[0][1600..1900]);
+    let reads: Vec<(String, String)> = (0..20)
+        .map(|i| (format!("t{i}"), tr[i * 15..i * 15 + 80].to_string()))
+        .collect();
+    std::fs::write(dir.join("r.fq"), fastq(&reads)).unwrap();
+    let out = dir.join("o");
+    std::fs::create_dir_all(&out).unwrap();
+    run_cli(&args(&[
+        "--genomeDir",
+        &s(&genome),
+        "--readFilesIn",
+        &s(&dir.join("r.fq")),
+        "--outFileNamePrefix",
+        &format!("{}/", s(&out)),
+        "--quantMode",
+        "TranscriptomeSAM",
+        "GeneCounts",
+    ]))
+    .unwrap();
+    let counts = std::fs::read_to_string(out.join("ReadsPerGene.out.tab")).unwrap();
+    assert!(counts.lines().any(|l| l.starts_with("G1\t20\t")), "{counts}");
+}

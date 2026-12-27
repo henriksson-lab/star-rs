@@ -592,7 +592,7 @@ pub fn load_transcriptome_from_parameters(parameters: &Parameters) -> Result<Tra
         parameters.sjdb_insert_out_dir.clone()
     };
     let gene_info_path = format!("{}/geneInfo.tab", tr_info_dir);
-    let gene_info = std::fs::read_to_string(&gene_info_path).map_err(|_| {
+    let gene_info = crate::io_utils::read_to_string_lossy(&gene_info_path).map_err(|_| {
         crate::error_warning::fatal_error(
             crate::error_warning::EXIT_CODE_FILE_OPEN,
             format!(
@@ -602,10 +602,10 @@ pub fn load_transcriptome_from_parameters(parameters: &Parameters) -> Result<Tra
         )
     })?;
     let transcript_info =
-        std::fs::read_to_string(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
-    let exon_info = std::fs::read_to_string(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
+        crate::io_utils::read_to_string_lossy(Path::new(&tr_info_dir).join("transcriptInfo.tab")).ok();
+    let exon_info = crate::io_utils::read_to_string_lossy(Path::new(&tr_info_dir).join("exonInfo.tab")).ok();
     let exon_ge_tr_info =
-        std::fs::read_to_string(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
+        crate::io_utils::read_to_string_lossy(Path::new(&tr_info_dir).join("exonGeTrInfo.tab")).ok();
     let (mut transcriptome, _, _log) = transcriptome_l7_transcriptome_transcriptome(
         parameters.quant_yes,
         parameters.p_ge.transform.out_quant,

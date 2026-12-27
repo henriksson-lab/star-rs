@@ -17,7 +17,7 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
 
     if map_gen.sjdb_n > 0 && sjdb_loci.chr.is_empty() {
         let file_name = format!("{}/sjdbList.out.tab", p.p_ge.g_dir);
-        let contents = std::fs::read_to_string(&file_name).map_err(|_| {
+        let contents = crate::io_utils::read_to_string_lossy(&file_name).map_err(|_| {
             format!(
                 "ERROR_OUT: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: re-generate the genome in pGe.gDir={}\n",
                 file_name, p.p_ge.g_dir
@@ -38,7 +38,7 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
     }
 
     if p.two_pass_pass2 {
-        let contents = std::fs::read_to_string(&p.two_pass_pass1sj_file).map_err(|_| {
+        let contents = crate::io_utils::read_to_string_lossy(&p.two_pass_pass1sj_file).map_err(|_| {
             format!(
                 "FATAL INPUT error, could not open input file with junctions from the 1st pass={}\n",
                 p.two_pass_pass1sj_file
