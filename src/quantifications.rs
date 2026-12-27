@@ -79,7 +79,6 @@ pub struct AlignBamResult {
     pub sam_flags: [u16; 2],
     pub mapq: [i32; 2],
     pub n_cigar: [u32; 2],
-    pub signal_records: [Option<SignalFromBamRecord>; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -871,15 +871,6 @@ fn readalign_alignbam_core(
         result.sam_flags[imate] = flag_out;
         result.mapq[imate] = mapq;
         result.n_cigar[imate] = packed_cigar.len() as u32;
-        if align_type < 0 {
-            result.signal_records[imate] = Some(crate::parameters_chimeric::SignalFromBamRecord {
-                tid: core[1] as i32,
-                pos: core[2],
-                flag: flag_out,
-                cigar: packed_cigar,
-                nh: Some(n_tr_out as u32),
-            });
-        }
     }
 
     result.n_lines = if result.record_sizes[1] == 0 { 1 } else { 2 };

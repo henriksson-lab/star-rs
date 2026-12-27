@@ -336,8 +336,12 @@ pub fn bamoutput_l77_bamoutput_coordonealign(
             bin_stream_write(bam_output, i_bin)?;
         } else {
             bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
-            bamoutput_l77_bamoutput_coordonealign(bam_output, p, bam_in, bam_size, i_read)?;
-            return Ok(());
+            if bam_output.n_bins > 1 {
+                bamoutput_l77_bamoutput_coordonealign(bam_output, p, bam_in, bam_size, i_read)?;
+                return Ok(());
+            }
+            // bins still undetermined (bin 0 was empty): keep the record in
+            // bin 0, the next coordBins call bins it
         }
     }
 
@@ -438,10 +442,18 @@ pub fn bamoutput_l118_bamoutput_coordbins(
         }
         Ok(Some(bins))
     })?;
-    if let Some(bins) = bins {
-        bam_output.bin_start = bins;
-    }
     bam_output.log.push_str(&log);
+    match bins {
+        Some(bins) => bam_output.bin_start = bins,
+        None => {
+            // bins undetermined (bin 0 empty, no thread decided yet): stay
+            // with one bin so that a later coordBins call decides them,
+            // instead of binning later records against the initial starts
+            // (a7-6). Bin 0 is empty, nothing to redistribute.
+            bam_output.n_bins = 1;
+            return Ok(());
+        }
+    }
 
     let bin_total_n_old = bam_output.bin_total_n[0];
     let bin_start_old = bam_output.bin_buffers[0].clone();
@@ -493,7 +505,10 @@ pub fn bamoutput_l168_bamoutput_coordflush(
     if bam_output.n_bins == 1 {
         bamoutput_l118_bamoutput_coordbins(bam_output, p)?;
     }
-    for i_bin in 0..bam_output.n_bins as usize {
+    // all bins, including the unmapped one, also when the bins stayed
+    // undetermined (no mapped reads in this thread)
+    let n_bins = std::cmp::max(bam_output.n_bins, p.out_bam_coord_nbins) as usize;
+    for i_bin in 0..n_bins.min(bam_output.bin_buffers.len()) {
         bin_stream_write(bam_output, i_bin)?;
     }
     Ok(())

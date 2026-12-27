@@ -46,7 +46,6 @@ pub struct ReadAlignChunkMapChunkResult {
     pub chimeric_sam_output: String,
     pub chimeric_junction_output: String,
     pub unmapped_fastx_outputs: Vec<String>,
-    pub signal_records: Vec<SignalFromBamRecord>,
     pub quant_bam_output: Vec<u8>,
     /// Unsorted BAM bytes held for the ordered committer (empty otherwise).
     pub staged_bam_unsorted: Vec<u8>,

@@ -663,3 +663,37 @@ fn per_thread_transcriptomes_share_the_exon_gene_tables() {
     assert!(!copy.ex_g.shares_with(&tr.ex_g));
     assert_eq!(tr.ex_g.s, vec![1, 2, 3]);
 }
+
+// a7-6: coordBins with an empty bin 0 and undetermined bins keeps one bin,
+// so later records are binned once the bins are decided
+#[test]
+fn undetermined_sort_bins_stay_one_bin_until_decided() {
+    use star_rs::*;
+    let mut p = Parameters {
+        out_bam_coord_nbins: 4,
+        chunk_out_bam_size_bytes: 120,
+        out_bam_sorting_bin_start: vec![1, 0, 0, 0],
+        ..Default::default()
+    };
+    let mut out = bamoutput_l9_bamoutput_bamoutput(2, "/tmp/bam", &p);
+    bamoutput_l118_bamoutput_coordbins(&mut out, &p).unwrap();
+    assert_eq!(out.n_bins, 1, "bins must stay undetermined");
+    let rec = |pos: u32, payload: u8| -> Vec<u8> {
+        let mut r = vec![0u8; 40];
+        r[0..4].copy_from_slice(&36u32.to_le_bytes());
+        r[4..8].copy_from_slice(&0u32.to_le_bytes());
+        r[8..12].copy_from_slice(&pos.to_le_bytes());
+        r[39] = payload;
+        r
+    };
+    for (k, pos) in [100u32, 300, 500].into_iter().enumerate() {
+        let r = rec(pos, k as u8);
+        bamoutput_l77_bamoutput_coordonealign(&mut out, &mut p, &r, r.len() as u64, k as u64).unwrap();
+    }
+    bamoutput_l168_bamoutput_coordflush(&mut out, &mut p).unwrap();
+    assert_eq!(out.n_bins, 4);
+    // decided from the records (first coordBins call with data)
+    assert_eq!(out.bin_start, vec![0, 100, 100, 0]);
+    assert!(out.log.contains("BAM sorting: 1 mapped reads"));
+    assert_eq!(out.bin_total_n.iter().sum::<u64>(), 3);
+}
