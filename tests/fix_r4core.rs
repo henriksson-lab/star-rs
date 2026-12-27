@@ -351,3 +351,29 @@ fn crlf_gtf_warning_echo_keeps_cr() {
     let log = std::fs::read_to_string(out.join("Log.out")).unwrap();
     assert!(log.contains(expect), "{log}");
 }
+
+// ---------------------------------------------------------------------------
+// a7-2: the transcript tables are shared (Arc) between the per-thread
+// transcriptome copies, like the C++ copy constructor's pointers.
+
+#[test]
+fn transcriptome_clone_shares_tables() {
+    let mut tr = star_rs::transcriptome::Transcriptome::default();
+    tr.tr_id.push("T1".to_string());
+    tr.tr_s.push(5);
+    tr.ge_id.push("G1".to_string());
+    tr.ex_se.extend([1, 2]);
+    tr.ex_len_cum.push(0);
+    let c = tr.clone();
+    assert!(c.tr_id.shares_with(&tr.tr_id));
+    assert!(c.tr_s.shares_with(&tr.tr_s));
+    assert!(c.ge_id.shares_with(&tr.ge_id));
+    assert!(c.ex_se.shares_with(&tr.ex_se));
+    assert!(c.ex_len_cum.shares_with(&tr.ex_len_cum));
+    assert_eq!(c, tr);
+    // copy on write keeps clone semantics
+    let mut d = tr.clone();
+    d.tr_s.push(7);
+    assert_eq!(tr.tr_s.len(), 1);
+    assert_eq!(d.tr_s.len(), 2);
+}

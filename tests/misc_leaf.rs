@@ -4445,8 +4445,8 @@ fn solo_feature_output_results_writes_gene_barcodes_and_filtered_matrix() {
     };
     let trans = Transcriptome {
         n_ge: 2,
-        ge_id: vec!["g1".to_string(), "g2".to_string()],
-        ge_name: vec!["Gene1".to_string(), String::new()],
+        ge_id: vec!["g1".to_string(), "g2".to_string()].into(),
+        ge_name: vec!["Gene1".to_string(), String::new()].into(),
         ..Default::default()
     };
     let mut sf = SoloFeature {
@@ -4528,8 +4528,8 @@ fn solo_feature_output_results_merges_unique_and_multimapper_counts() {
     };
     let trans = Transcriptome {
         n_ge: 3,
-        ge_id: vec!["g1".to_string(), "g2".to_string(), "g3".to_string()],
-        ge_name: vec![String::new(), String::new(), String::new()],
+        ge_id: vec!["g1".to_string(), "g2".to_string(), "g3".to_string()].into(),
+        ge_name: vec![String::new(), String::new(), String::new()].into(),
         ..Default::default()
     };
     let mut sf = SoloFeature {
@@ -4598,8 +4598,8 @@ fn solo_feature_cell_filtering_top_cells_computes_stats_and_outputs_filtered_mat
     };
     let trans = Transcriptome {
         n_ge: 3,
-        ge_id: vec!["g1".to_string(), "g2".to_string(), "g3".to_string()],
-        ge_name: vec![String::new(), String::new(), String::new()],
+        ge_id: vec!["g1".to_string(), "g2".to_string(), "g3".to_string()].into(),
+        ge_name: vec![String::new(), String::new(), String::new()].into(),
         ..Default::default()
     };
     let mut sf = SoloFeature {
@@ -4690,8 +4690,8 @@ fn solo_feature_cell_filtering_knee_and_emptydrops_request_follow_simple_filter(
     };
     let trans = Transcriptome {
         n_ge: 1,
-        ge_id: vec!["g1".to_string()],
-        ge_name: vec![String::new()],
+        ge_id: vec!["g1".to_string()].into(),
+        ge_name: vec![String::new()].into(),
         ..Default::default()
     };
     let mut sf = SoloFeature {
@@ -6470,8 +6470,8 @@ fn solo_constructor_allocates_barcode_and_configured_features() {
 fn solo_cell_filtering_constructor_loads_matrix_filters_and_reports_exit() {
     let trans = Transcriptome {
         n_ge: 2,
-        ge_id: vec!["g1".to_string(), "g2".to_string()],
-        ge_name: vec![String::new(), String::new()],
+        ge_id: vec!["g1".to_string(), "g2".to_string()].into(),
+        ge_name: vec![String::new(), String::new()].into(),
         ..Default::default()
     };
     let dir = solo_test_dir("cellfilt-ctor");
@@ -7293,8 +7293,8 @@ fn solo_feature_process_records_orchestrates_standard_counting_and_outputs() {
     let mut read_bar_sum = solo_feature.read_bar_sum.clone().unwrap();
     let trans = Transcriptome {
         n_ge: 2,
-        ge_id: vec!["g0".to_string(), "g1".to_string()],
-        ge_name: vec!["G0".to_string(), "G1".to_string()],
+        ge_id: vec!["g0".to_string(), "g1".to_string()].into(),
+        ge_name: vec!["G0".to_string(), "G1".to_string()].into(),
         ..Default::default()
     };
     let g_stats = Stats {
@@ -7633,8 +7633,8 @@ fn solo_process_and_output_collects_barcodes_and_dispatches_features() {
     }];
     let trans = Transcriptome {
         n_ge: 1,
-        ge_id: vec!["g0".to_string()],
-        ge_name: vec!["G0".to_string()],
+        ge_id: vec!["g0".to_string()].into(),
+        ge_name: vec!["G0".to_string()].into(),
         ..Default::default()
     };
     let g_stats = Stats {
@@ -7790,10 +7790,10 @@ fn solo_feature_quant_transcript_builds_cluster_expression_matrix() {
     let trans = Transcriptome {
         n_tr: 2,
         n_ge: 2,
-        tr_id: vec!["tr0".to_string(), "tr1".to_string()],
-        tr_len: vec![20, 20],
-        tr_gene: vec![0, 1],
-        ge_name: vec!["gene0".to_string(), "gene1".to_string()],
+        tr_id: vec!["tr0".to_string(), "tr1".to_string()].into(),
+        tr_len: vec![20, 20].into(),
+        tr_gene: vec![0, 1].into(),
+        ge_name: vec!["gene0".to_string(), "gene1".to_string()].into(),
         ..Default::default()
     };
 
@@ -8337,14 +8337,14 @@ fn align_blocks_overlap_exons_tracks_overlap_protrusion_and_splice_concordance()
 fn transcriptome_align_exon_overlap_prioritizes_overlap_types_and_counts_sense_only() {
     let transcriptome = Transcriptome {
         n_tr: 3,
-        tr_s: vec![100, 120, 200],
-        tr_e: vec![180, 190, 260],
-        tr_e_max: vec![190, 190, 260],
-        tr_ex_n: vec![2, 1, 1],
-        tr_ex_i: vec![0, 2, 3],
-        tr_str: vec![1, 2, 1],
-        tr_gene: vec![10, 20, 30],
-        ex_se: vec![0, 29, 50, 59, 0, 69, 0, 59],
+        tr_s: vec![100, 120, 200].into(),
+        tr_e: vec![180, 190, 260].into(),
+        tr_e_max: vec![190, 190, 260].into(),
+        tr_ex_n: vec![2, 1, 1].into(),
+        tr_ex_i: vec![0, 2, 3].into(),
+        tr_str: vec![1, 2, 1].into(),
+        tr_gene: vec![10, 20, 30].into(),
+        ex_se: vec![0, 29, 50, 59, 0, 69, 0, 59].into(),
         ..Default::default()
     };
 
@@ -8425,7 +8425,7 @@ fn transcriptome_align_exon_overlap_prioritizes_overlap_types_and_counts_sense_o
 fn transcriptome_quants_allocate_and_output_match_gene_count_table() {
     let mut transcriptome = Transcriptome {
         n_ge: 2,
-        ge_id: vec!["geneA".to_string(), "geneB".to_string()],
+        ge_id: vec!["geneA".to_string(), "geneB".to_string()].into(),
         quants: quantifications_l3_quantifications_quantifications(1),
         ..Default::default()
     };
@@ -8510,22 +8510,22 @@ fn transcriptome_constructor_loads_star_tables_and_gene_full_ranges() {
         "Loaded transcript database, nTr=2\nLoaded exon database, nEx=3\n"
     );
     assert_eq!(transcriptome.n_ge, 3);
-    assert_eq!(transcriptome.ge_id, ["geneB", "geneA", "geneC"]);
-    assert_eq!(transcriptome.ge_name, ["nameB", "nameA", "nameC"]);
-    assert_eq!(transcriptome.ge_biotype, ["typeB", "typeA", "typeC"]);
+    assert_eq!(*transcriptome.ge_id, ["geneB", "geneA", "geneC"]);
+    assert_eq!(*transcriptome.ge_name, ["nameB", "nameA", "nameC"]);
+    assert_eq!(*transcriptome.ge_biotype, ["typeB", "typeA", "typeC"]);
 
     assert_eq!(transcriptome.n_tr, 2);
-    assert_eq!(transcriptome.tr_id, ["tr1", "tr2"]);
-    assert_eq!(transcriptome.tr_s, [100, 20]);
-    assert_eq!(transcriptome.tr_e, [180, 40]);
-    assert_eq!(transcriptome.tr_e_max, [180, 40]);
-    assert_eq!(transcriptome.tr_str, [1, 2]);
-    assert_eq!(transcriptome.tr_ex_n, [2, 1]);
-    assert_eq!(transcriptome.tr_ex_i, [0, 2]);
-    assert_eq!(transcriptome.tr_gene, [1, 0]);
-    assert_eq!(transcriptome.tr_len, [52, 21]);
-    assert_eq!(transcriptome.ex_se, [100, 120, 150, 180, 20, 40]);
-    assert_eq!(transcriptome.ex_len_cum, [0, 21, 0]);
+    assert_eq!(*transcriptome.tr_id, ["tr1", "tr2"]);
+    assert_eq!(*transcriptome.tr_s, [100, 20]);
+    assert_eq!(*transcriptome.tr_e, [180, 40]);
+    assert_eq!(*transcriptome.tr_e_max, [180, 40]);
+    assert_eq!(*transcriptome.tr_str, [1, 2]);
+    assert_eq!(*transcriptome.tr_ex_n, [2, 1]);
+    assert_eq!(*transcriptome.tr_ex_i, [0, 2]);
+    assert_eq!(*transcriptome.tr_gene, [1, 0]);
+    assert_eq!(*transcriptome.tr_len, [52, 21]);
+    assert_eq!(*transcriptome.ex_se, [100, 120, 150, 180, 20, 40]);
+    assert_eq!(*transcriptome.ex_len_cum, [0, 21, 0]);
 
     assert_eq!(transcriptome.ex_g.s, [300, 100, 150, 20]);
     assert_eq!(transcriptome.ex_g.e, [320, 120, 180, 40]);
@@ -8565,14 +8565,14 @@ fn transcriptome_constructor_loads_star_tables_and_gene_full_ranges() {
 fn transcriptome_quant_align_scans_candidate_transcripts_backwards() {
     let transcriptome = Transcriptome {
         n_tr: 2,
-        tr_s: vec![100, 100],
-        tr_e: vec![180, 180],
-        tr_e_max: vec![180, 180],
-        tr_ex_n: vec![2, 2],
-        tr_ex_i: vec![0, 2],
-        tr_str: vec![1, 2],
-        ex_se: vec![0, 29, 50, 59, 0, 29, 50, 59],
-        ex_len_cum: vec![0, 30, 0, 30],
+        tr_s: vec![100, 100].into(),
+        tr_e: vec![180, 180].into(),
+        tr_e_max: vec![180, 180].into(),
+        tr_ex_n: vec![2, 2].into(),
+        tr_ex_i: vec![0, 2].into(),
+        tr_str: vec![1, 2].into(),
+        ex_se: vec![0, 29, 50, 59, 0, 29, 50, 59].into(),
+        ex_len_cum: vec![0, 30, 0, 30].into(),
         ..Default::default()
     };
     let mut genomic = Transcript {
@@ -8609,14 +8609,14 @@ fn transcriptome_quant_align_scans_candidate_transcripts_backwards() {
 fn transcriptome_quant_align_returns_zero_outside_transcript_starts() {
     let transcriptome = Transcriptome {
         n_tr: 1,
-        tr_s: vec![100],
-        tr_e: vec![180],
-        tr_e_max: vec![180],
-        tr_ex_n: vec![1],
-        tr_ex_i: vec![0],
-        tr_str: vec![1],
-        ex_se: vec![0, 29],
-        ex_len_cum: vec![0],
+        tr_s: vec![100].into(),
+        tr_e: vec![180].into(),
+        tr_e_max: vec![180].into(),
+        tr_ex_n: vec![1].into(),
+        tr_ex_i: vec![0].into(),
+        tr_str: vec![1].into(),
+        ex_se: vec![0, 29].into(),
+        ex_len_cum: vec![0].into(),
         ..Default::default()
     };
     let mut genomic = Transcript {
@@ -8645,14 +8645,14 @@ fn transcriptome_quant_align_returns_zero_outside_transcript_starts() {
 fn read_align_quant_transcriptome_filters_extends_and_records_bam_requests() {
     let transcriptome = Transcriptome {
         n_tr: 1,
-        tr_s: vec![100],
-        tr_e: vec![130],
-        tr_e_max: vec![130],
-        tr_ex_n: vec![1],
-        tr_ex_i: vec![0],
-        tr_str: vec![1],
-        ex_se: vec![0, 30],
-        ex_len_cum: vec![0],
+        tr_s: vec![100].into(),
+        tr_e: vec![130].into(),
+        tr_e_max: vec![130].into(),
+        tr_ex_n: vec![1].into(),
+        tr_ex_i: vec![0].into(),
+        tr_str: vec![1].into(),
+        ex_se: vec![0, 30].into(),
+        ex_len_cum: vec![0].into(),
         ..Default::default()
     };
     let mut genome = Genome {
@@ -8755,15 +8755,15 @@ fn read_align_quant_transcriptome_filters_extends_and_records_bam_requests() {
 fn transcriptome_classify_align_records_gene_and_velocyto_annotations() {
     let transcriptome = Transcriptome {
         n_tr: 2,
-        tr_s: vec![100, 100],
-        tr_e: vec![180, 180],
-        tr_e_max: vec![180, 180],
-        tr_ex_n: vec![2, 2],
-        tr_ex_i: vec![0, 2],
-        tr_str: vec![1, 2],
-        tr_gene: vec![7, 7],
-        ex_se: vec![0, 29, 50, 59, 0, 29, 50, 59],
-        ex_len_cum: vec![0, 30, 0, 30],
+        tr_s: vec![100, 100].into(),
+        tr_e: vec![180, 180].into(),
+        tr_e_max: vec![180, 180].into(),
+        tr_ex_n: vec![2, 2].into(),
+        tr_ex_i: vec![0, 2].into(),
+        tr_str: vec![1, 2].into(),
+        tr_gene: vec![7, 7].into(),
+        ex_se: vec![0, 29, 50, 59, 0, 29, 50, 59].into(),
+        ex_len_cum: vec![0, 30, 0, 30].into(),
         ..Default::default()
     };
     let align = Transcript {
@@ -8810,7 +8810,7 @@ fn transcriptome_classify_align_records_gene_and_velocyto_annotations() {
     );
 
     let stranded_transcriptome = Transcriptome {
-        tr_gene: vec![7, 8],
+        tr_gene: vec![7, 8].into(),
         ..transcriptome.clone()
     };
     let mut stranded = ReadAnnotations {
@@ -9927,15 +9927,15 @@ fn read_align_aligned_annotation_dispatches_enabled_quantifiers() {
     let mut transcriptome = Transcriptome {
         n_tr: 1,
         n_ge: 3,
-        tr_s: vec![30],
-        tr_e: vec![80],
-        tr_e_max: vec![80],
-        tr_ex_n: vec![1],
-        tr_ex_i: vec![0],
-        tr_str: vec![1],
-        tr_gene: vec![0],
-        ex_se: vec![0, 50],
-        ex_len_cum: vec![0],
+        tr_s: vec![30].into(),
+        tr_e: vec![80].into(),
+        tr_e_max: vec![80].into(),
+        tr_ex_n: vec![1].into(),
+        tr_ex_i: vec![0].into(),
+        tr_str: vec![1].into(),
+        tr_gene: vec![0].into(),
+        ex_se: vec![0, 50].into(),
+        ex_len_cum: vec![0].into(),
         ex_g: star_rs::TranscriptomeExG {
             n_ex: 1,
             s: vec![70],
@@ -12707,7 +12707,7 @@ fn solo_feature_count_velocyto_intersects_umis_and_classifies_counts() {
         },
     ];
     let transcriptome = Transcriptome {
-        tr_gene: vec![0, 1, 2, 3, 3],
+        tr_gene: vec![0, 1, 2, 3, 3].into(),
         ..Default::default()
     };
 
@@ -12766,7 +12766,7 @@ fn solo_feature_count_velocyto_reports_malformed_records_without_panic() {
     };
     let gene_read_info = vec![SoloFeatureReadInfo { cb: 0, umi: 10 }];
     let transcriptome = Transcriptome {
-        tr_gene: vec![0],
+        tr_gene: vec![0].into(),
         ..Default::default()
     };
 
@@ -12966,11 +12966,11 @@ fn sam_headers_builds_main_and_transcriptome_bam_headers() {
         ..Default::default()
     };
     let transcriptome = Transcriptome {
-        tr_id: vec!["ENST00000335137".to_string(), "ENST00000448914".to_string()],
-        tr_ex_i: vec![0, 2],
-        tr_ex_n: vec![2, 1],
-        ex_len_cum: vec![0, 50, 0],
-        ex_se: vec![100, 149, 200, 249, 300, 319],
+        tr_id: vec!["ENST00000335137".to_string(), "ENST00000448914".to_string()].into(),
+        tr_ex_i: vec![0, 2].into(),
+        tr_ex_n: vec![2, 1].into(),
+        ex_len_cum: vec![0, 50, 0].into(),
+        ex_se: vec![100, 149, 200, 249, 300, 319].into(),
         ..Default::default()
     };
 
