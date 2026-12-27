@@ -2,8 +2,11 @@
 
 Rust translation of the STAR RNA-seq aligner 
 
-**more auditing needed; uint mistranslated**
-
+* 2026-12-27: Six rounds of audit and fixes against upstream STAR 2.7.11b
+  (no open medium/high findings): C++ `uint` handled as 64-bit, upstream memory
+  bugs not replicated, parallel mapping and BAM sorting, memory comparable to
+  upstream. See [docs/DECISIONS.md](docs/DECISIONS.md) and
+  [docs/UPSTREAM_BUGS.md](docs/UPSTREAM_BUGS.md)
 * 2026-08-01: CI added. Fixed tests. More audit pending
 * 2026-05-16: Restructured code, fixed STAR index bug + multithreading
 * 2026-05-13: Automatically detects gzip files if provided by name (not piped, CLI). Binary is now an optional feature
