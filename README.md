@@ -78,6 +78,15 @@ some Rust-specific CLI/filesystem glue where that makes use more practical.
   re-mapping (`--waspOutputMode`).
 - `--features validateinput` turns on extra input checks in hot loops. Cheaper
   checks are always on.
+- `--runThreadN` > 1: output is deterministic for a given thread count and
+  equals the 1-thread output, except where upstream itself depends on thread
+  scheduling: which alignment is primary with `--outMultimapperOrder Random`
+  (and the transcriptome BAM primary flag), the record order of BySJout
+  stage-2 reads, and the line order of Chimeric.out.junction / unmapped
+  output. See the R3THR decisions in [docs/DECISIONS.md](docs/DECISIONS.md).
+- Text inputs (GTF, annotation tables, whitelists, junction files) are read as
+  bytes; bytes that are not valid UTF-8 are carried as U+FFFD in names
+  (CORE-D9). Tokens are split on ASCII whitespace like C++ `>>`.
 
 ## Testing
 

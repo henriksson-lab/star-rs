@@ -317,7 +317,15 @@ impl DirectStarContext {
         stats_all.time_last_report = self.raw_time_map;
 
         let mut read_chunks = Vec::new();
+        let mut transcriptome = self.transcriptome_template.as_ref().clone();
         for mapped in mapped_chunks_in_order {
+            if self.parameters.quant_ge_count_yes {
+                // STAR.cpp:258-263: sum the per-worker gene counts
+                crate::quantifications::quantifications_l25_quantifications_addquants(
+                    &mut transcriptome.quants,
+                    &mapped.worker.transcriptome.quants,
+                );
+            }
             process.log_main.push_str(&mapped.map_result.log_main);
             process.map_chunks.push(mapped.map_result);
             process.chunks_read += 1;
@@ -333,7 +341,7 @@ impl DirectStarContext {
         // copy. The transcriptome clone shares its tables (`Shared`).
         result.parameters = self.result_parameters.clone();
         result.genome = None;
-        result.transcriptome = Some(self.transcriptome_template.as_ref().clone());
+        result.transcriptome = Some(transcriptome);
         result.stats_all = stats_all;
         result.read_chunks = read_chunks;
         result
@@ -712,6 +720,17 @@ impl DirectStarRun {
             );
         }
 
+        // refused before the tmp dir is touched
+        let run_mode = parameters.run_mode_in.first().cloned().unwrap_or_default();
+        if run_mode != "alignReads" {
+            // Upstream exits after genomeGenerate / liftOver / soloCellFiltering
+            // (STAR.cpp:83-140); the direct API only maps reads.
+            return Err(format!(
+                "EXITING because of fatal PARAMETERS error: --runMode {} is not supported by the direct in-memory STAR integration\nSOLUTION: use the STAR command line for this run mode",
+                run_mode
+            ));
+        }
+
         // Parameters.cpp:483-497 rules (P3): the default <prefix>_STARtmp/ is
         // cleared and re-created, an existing user --outTmpDir is refused.
         let mut tmp_dir = TmpDirGuard(None);
@@ -745,16 +764,6 @@ impl DirectStarRun {
             "{} ..... started STAR run\n",
             timefunctions_l14_timemonthdaytime(raw_time_start)
         ));
-
-        let run_mode = parameters.run_mode_in.first().cloned().unwrap_or_default();
-        if run_mode != "alignReads" {
-            // Upstream exits after genomeGenerate / liftOver / soloCellFiltering
-            // (STAR.cpp:83-140); the direct API only maps reads.
-            return Err(format!(
-                "EXITING because of fatal PARAMETERS error: --runMode {} is not supported by the direct in-memory STAR integration\nSOLUTION: use the STAR command line for this run mode",
-                run_mode
-            ));
-        }
 
         let mut genome = load_genome_from_parameters(&mut parameters)?;
 
@@ -817,6 +826,12 @@ impl DirectStarRun {
         if parameters.quant_tr_sam_yes && transcriptome.tr_id.is_empty() {
             transcriptome = Transcriptome::default();
         }
+        // ReadAlignChunk.cpp:46 (chunkTr->quantsAllocate): mapping counts genes
+        // into the transcriptome it is given, so its count tables must exist.
+        crate::transcriptome::transcriptome_l150_transcriptome_quantsallocate(
+            &mut transcriptome,
+            parameters.quant_ge_count_yes,
+        );
         if parameters.out_sam_type.is_empty() {
             parameters.out_sam_type.push("None".to_string());
         }

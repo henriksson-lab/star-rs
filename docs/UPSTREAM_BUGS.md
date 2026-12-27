@@ -199,3 +199,9 @@ Verified with `STAR/bin/MacOSX_x86_64/STAR` (2.7.11b) unless marked "source".
 |---|---|---|---|---|
 | R5-U1 | ParametersSolo.cpp:210-236, SoloFeature_sumThreads.cpp:16 | duplicate `--soloFeatures` entries are accepted; all copies read `readFeat[featureInd[type]]` (the last index), so e.g. `SJ SJ` writes empty matrices and the copies' stats are inconsistent | binary (SJ SJ, audit5/a4) + source | parameter error, exit 102 (R5-D3) |
 | R5-U2 | SoloFeature.cpp:25, SoloFeature.h:40 | VelocytoSimple sets uint32 `featuresNumber = -1`, so matrix.mtx headers print 4294967295 (and with VelocytoSimple as the only feature `Trans.nGe` is uninitialized when features.tsv is written) | source | header prints 4294967295 like upstream (not a memory bug, kept for parity); features.tsv empty |
+
+## Found in round 6
+
+| ID | upstream file:line | bug | verified? (binary/source) | star-rs behavior |
+|---|---|---|---|---|
+| R6-U1 | Chain.cpp:58 (Chain::liftOverGTF), called from STAR.cpp:109-114 | `--runMode liftOver`: a GTF line with exactly 5 fields puts the output ofstream into a fail state; that line's newline and every later lifted line are silently dropped, exit 0 | binary (audit6 a1 finding 4, a2-2; audit6/a2/lo) | all lines are written (not replicated) |

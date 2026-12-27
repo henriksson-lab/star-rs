@@ -500,6 +500,15 @@ fn direct_run_loads_the_transcriptome_for_quant_mode() {
     let tr = result.transcriptome.as_ref().unwrap();
     assert_eq!(tr.n_ge, 2);
     assert_eq!(tr.ge_id.as_slice(), ["G1".to_string(), "G2".to_string()]);
+    // gene counts are recorded (audit6 a2-1): all 10 reads are counted
+    // somewhere (a gene, N_noFeature, N_ambiguous or N_multimapping)
+    let gc = &tr.quants.gene_counts;
+    assert_eq!(gc.n_ge, 2);
+    let total: u64 = gc.c_multi
+        + gc.c_ambig[0]
+        + gc.c_none[0]
+        + gc.g_count[0].iter().sum::<u64>();
+    assert_eq!(total, 10, "{gc:?}");
 
     let err = DirectStarRun::new(&direct_args(&genome, &prefix, &["--runMode", "soloCellFiltering"]))
         .err()

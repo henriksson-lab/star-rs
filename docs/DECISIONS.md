@@ -734,3 +734,23 @@ Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisi
 ### R5-D5. Empty Aligned.out.sam after fatal errors (ROUND5_NOTES, R4CORE-D7)
 - cli.rs creates an empty `<prefix>Aligned.out.sam` (create_new, never truncates) when an alignReads run with `--outSAMtype SAM` and `--outStd Log` fails at the read-file check, genome load, or later in star_main (Parameters.cpp:672 opens it during parameter parsing). Verified against the upstream binary for a missing read file (exit 102) and a missing genome (exit 105). Upstream's header-only file after a pass-1 failure (twopbad) is approximated by an empty file.
 - Not done: "Thread #0 end of input stream" when the same chunk-fill hits the read error; star-rs raises the error inside the fill, upstream only at mapping after the fill finished, so emulating it would require continuing the fill past the error. Log.out only.
+
+## Round 6 (convergence check, no medium+ findings)
+
+- R6-D1: the direct library API (`DirectStarRun`, `DirectStarContext`) now
+  allocates gene-count tables in the transcriptome used for mapping and sums the
+  per-worker counts in `finish_mapped_chunks`, so `--quantMode GeneCounts`
+  through the library records counts (audit6 a2-1). An unsupported `--runMode`
+  is refused before the tmp dir is touched (a2-4).
+- Left open (low, revisit if wanted):
+  - `genome_genome_out_load.rs` is exported but unused by the CLI and parses
+    genomeParameters.txt as alternating key/value tokens; do not use it for
+    upstream-built indexes (audit6 a1-1).
+  - Errors raised during parameter parsing leave only Log.out; upstream also
+    leaves an empty Aligned.out.sam/.bam, Log.progress.out and `_STARtmp/`
+    (audit6 a1-2, a2-3). A stale Aligned.out.sam is not truncated (R5-D5).
+  - extraReferences.txt lines lose a trailing `\r` (audit6 a1-3).
+  - "Thread #0 end of input stream" Log.out line missing on read errors.
+  - Log.out "Input read files for mate" block position and `ls -lL` listing.
+  - `finish_mapped_chunks` clones the result template (incl. sjdb insertion
+    GTF tables) once per call (audit6 a2-5).
