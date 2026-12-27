@@ -4,6 +4,69 @@
 
 use crate::*;
 
+/// Destination of the statsOutput files: in memory (`SoloStatsOutput`, library API) or streamed
+/// to disk (a5-5: CellReads.stats has one row per observed CB, millions on 10x data).
+trait SoloStatsSink {
+    /// Starts the next file (C++ ofstrOpen); the previous one is finished.
+    fn open(&mut self, path: &str) -> Result<(), String>;
+    fn write(&mut self, s: &str) -> Result<(), String>;
+    fn finish(&mut self) -> Result<(), String>;
+}
+
+#[derive(Default)]
+struct SoloStatsMemory {
+    files: std::collections::BTreeMap<String, String>,
+    current: Option<String>,
+}
+
+impl SoloStatsSink for SoloStatsMemory {
+    fn open(&mut self, path: &str) -> Result<(), String> {
+        self.files.entry(path.to_string()).or_default();
+        self.current = Some(path.to_string());
+        Ok(())
+    }
+    fn write(&mut self, s: &str) -> Result<(), String> {
+        if let Some(path) = &self.current
+            && let Some(contents) = self.files.get_mut(path)
+        {
+            contents.push_str(s);
+        }
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<(), String> {
+        self.current = None;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct SoloStatsDisk {
+    current: Option<crate::solo_common::SoloOutFile>,
+}
+
+impl SoloStatsSink for SoloStatsDisk {
+    fn open(&mut self, path: &str) -> Result<(), String> {
+        self.finish()?;
+        self.current = Some(crate::solo_common::SoloOutFile::create(
+            path,
+            crate::solo_common::solo_output_error_id(path),
+        )?);
+        Ok(())
+    }
+    fn write(&mut self, s: &str) -> Result<(), String> {
+        match self.current.as_mut() {
+            Some(out) => out.write_str(s),
+            None => Ok(()),
+        }
+    }
+    fn finish(&mut self) -> Result<(), String> {
+        match self.current.take() {
+            Some(out) => out.close(),
+            None => Ok(()),
+        }
+    }
+}
+
 #[doc = "Original `SoloFeature::statsOutput` at STAR/source/SoloFeature_statsOutput.cpp:6. Args: "]
 pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
     solo_feature: &crate::solo_feature::SoloFeature,
@@ -12,7 +75,33 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
     g_stats_all: &crate::stats::Stats,
     ra_chunks: &[crate::read_align::ReadAlign],
 ) -> crate::solo_filtered_cells::SoloStatsOutput {
-    use std::collections::BTreeMap;
+    let mut sink = SoloStatsMemory::default();
+    // the memory sink never fails
+    let _ = stats_output_to(solo_feature, p, p_solo, g_stats_all, ra_chunks, &mut sink);
+    crate::solo_filtered_cells::SoloStatsOutput { files: sink.files }
+}
+
+/// `SoloFeature::statsOutput` writing Summary.csv, UMIperCellSorted.txt and CellReads.stats
+/// straight to their files, as C++ does.
+pub fn solofeature_statsoutput_write_files(
+    solo_feature: &crate::solo_feature::SoloFeature,
+    p: &crate::parameters_chimeric::Parameters,
+    p_solo: &crate::parameters_solo::ParametersSolo,
+    g_stats_all: &crate::stats::Stats,
+    ra_chunks: &[crate::read_align::ReadAlign],
+) -> Result<(), String> {
+    let mut sink = SoloStatsDisk::default();
+    stats_output_to(solo_feature, p, p_solo, g_stats_all, ra_chunks, &mut sink)
+}
+
+fn stats_output_to(
+    solo_feature: &crate::solo_feature::SoloFeature,
+    p: &crate::parameters_chimeric::Parameters,
+    p_solo: &crate::parameters_solo::ParametersSolo,
+    g_stats_all: &crate::stats::Stats,
+    ra_chunks: &[crate::read_align::ReadAlign],
+    sink: &mut dyn SoloStatsSink,
+) -> Result<(), String> {
     use std::fmt::Write;
 
     let default_bar_sum = SoloReadBarcode::default();
@@ -168,7 +257,7 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
     )
     .unwrap();
 
-    let mut umi_per_cell_sorted: Option<String> = None;
+    let mut umi_per_cell_sorted = false;
     if p_solo
         .cell_filter
         .type_
@@ -254,17 +343,28 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
         )
         .unwrap();
 
-        let mut sorted = String::new();
+        umi_per_cell_sorted = true;
+    }
+    // Summary.csv is complete here (a few lines)
+    sink.open(&format!("{}Summary.csv", solo_feature.output_prefix))?;
+    sink.write(&summary)?;
+    sink.finish()?;
+    drop(summary);
+
+    let mut line = String::new();
+    if umi_per_cell_sorted {
+        sink.open(&format!("{}UMIperCellSorted.txt", solo_feature.output_prefix))?;
         for n in &solo_feature.n_umi_per_cb_sorted {
             if *n == 0 {
                 break;
             }
-            writeln!(sorted, "{n}").unwrap();
+            line.clear();
+            writeln!(line, "{n}").unwrap();
+            sink.write(&line)?;
         }
-        umi_per_cell_sorted = Some(sorted);
+        sink.finish()?;
     }
 
-    let mut cell_reads_stats = String::new();
     if p_solo
         .read_stats_yes
         .get(solo_feature.feature_type as usize)
@@ -288,6 +388,8 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
             "countedU",
             "countedM",
         ];
+        sink.open(&format!("{}CellReads.stats", solo_feature.output_prefix))?;
+        let mut cell_reads_stats = String::new();
         cell_reads_stats.push_str("CB");
         for sn in stat_names {
             write!(cell_reads_stats, "\t{sn}").unwrap();
@@ -299,8 +401,10 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
             write!(cell_reads_stats, "\t{cc}").unwrap();
         }
         cell_reads_stats.push_str("\t0\t0\t0\t0\n");
+        sink.write(&cell_reads_stats)?;
 
         for (cb, counts) in &solo_feature.read_flag_counts.flag_counts {
+            cell_reads_stats.clear();
             cell_reads_stats.push_str(&p_solo.cb_wl_str[*cb as usize]);
             for cc in counts.iter().take(SOLO_READ_FLAG_N_BITS) {
                 write!(cell_reads_stats, "\t{cc}").unwrap();
@@ -334,25 +438,10 @@ pub fn solofeature_statsoutput_l6_solofeature_statsoutput(
                 }
             }
             cell_reads_stats.push('\n');
+            sink.write(&cell_reads_stats)?;
         }
+        sink.finish()?;
     }
 
-    let mut files = BTreeMap::new();
-    files.insert(
-        format!("{}Summary.csv", solo_feature.output_prefix),
-        summary,
-    );
-    if let Some(umi_per_cell_sorted) = umi_per_cell_sorted {
-        files.insert(
-            format!("{}UMIperCellSorted.txt", solo_feature.output_prefix),
-            umi_per_cell_sorted,
-        );
-    }
-    if !cell_reads_stats.is_empty() {
-        files.insert(
-            format!("{}CellReads.stats", solo_feature.output_prefix),
-            cell_reads_stats,
-        );
-    }
-    crate::solo_filtered_cells::SoloStatsOutput { files }
+    Ok(())
 }

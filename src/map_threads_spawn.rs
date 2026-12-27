@@ -72,8 +72,10 @@ where
 // - per-thread files that upstream concatenates when a thread finishes
 //   (Chimeric.out.*, Unmapped.out.mate*) are concatenated in thread order;
 // - run-wide decisions that upstream leaves to the first thread in time
-//   (sorting bin starts, solo umiL, --soloCBtype String indices) are taken by
-//   the first chunk in input order ([`chunk_turn_wait`]).
+//   (sorting bin starts, solo umiL) are taken by the first chunk in input
+//   order ([`chunk_turn_wait`]); --soloCBtype String indices are assigned at
+//   once and renumbered to first-seen input order after mapping
+//   (`parameterssolo_sync_shared_state`).
 // With N=1 everything runs on the calling thread exactly as before.
 
 /// Logical clock of the mapping threads: `next[t]` is the smallest chunk
@@ -125,7 +127,7 @@ fn chunk_turn_set(turn: Option<(std::sync::Arc<ChunkClock>, usize, u64)>) {
 }
 
 /// Called before a run-wide decision that upstream leaves to whichever thread
-/// gets there first (BAM sorting bins, solo umiL / CB string indices): waits
+/// gets there first (BAM sorting bins, solo umiL): waits
 /// until every chunk before the current one (input order) has been mapped or
 /// has made the decision itself, so the decision is the one a single thread
 /// would make. No-op outside multi-threaded mapping.

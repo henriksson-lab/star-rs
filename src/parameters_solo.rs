@@ -53,6 +53,10 @@ pub struct ParametersSolo {
     /// Value of --soloCBtype as given on the command line (empty = default "Sequence").
     pub cb_type_string: String,
     pub cb_type_str_map: std::collections::BTreeMap<String, u32>,
+    /// --soloCBtype String: provisional index (assigned during mapping, in thread timing order)
+    /// -> final index (first-seen input order), filled by `parameterssolo_sync_shared_state`.
+    /// Empty means identity. Apply with [`ParametersSolo::cb_type_final_index`].
+    pub cb_type_str_perm: Vec<u32>,
     /// State that C++ writes into the single shared `P.pSolo` while mapping. star-rs maps with
     /// per-chunk copies of the parameters, so it lives behind a shared handle (all clones of these
     /// parameters see the same object) and is published by `parameterssolo_sync_shared_state`.
@@ -86,8 +90,11 @@ pub struct ParametersSolo {
 
 #[derive(Debug, Default)]
 pub struct SoloSharedInner {
-    /// --soloCBtype String: barcode string -> index (C++ `CBtype.strMap`, guarded by `strMtx`).
-    pub cb_type_str_map: std::collections::HashMap<String, u32>,
+    /// --soloCBtype String: barcode string -> (provisional index, first-seen input position)
+    /// (C++ `CBtype.strMap`, guarded by `strMtx`). The provisional index is assigned at once in
+    /// thread timing order; the position is the smallest `solo_cb_string_position` of the reads
+    /// that carried the string, and orders the final indices (see `parameterssolo_sync_shared_state`).
+    pub cb_type_str_map: std::collections::HashMap<String, (u32, u64)>,
     /// CB_UMI_Complex: UMI length, defined by the first processed barcode read (C++ sets
     /// `pSolo.umiL` from the first read).
     pub umi_l: u32,
@@ -125,15 +132,20 @@ impl SoloSharedState {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Index of a --soloCBtype String barcode; new strings get the next free index.
-    pub fn cb_string_index(&self, cb: &str) -> u32 {
+    /// Provisional index of a --soloCBtype String barcode seen by the read at input position
+    /// `position` (`solo_cb_string_position`); new strings get the next free index. The
+    /// string's first-seen position is lowered to `position` if that is earlier.
+    pub fn cb_string_index(&self, cb: &str, position: u64) -> Result<u32, String> {
         let mut inner = self.lock();
-        if let Some(index) = inner.cb_type_str_map.get(cb) {
-            return *index;
+        if let Some(entry) = inner.cb_type_str_map.get_mut(cb) {
+            entry.1 = entry.1.min(position);
+            return Ok(entry.0);
         }
-        let index = inner.cb_type_str_map.len() as u32;
-        inner.cb_type_str_map.insert(cb.to_string(), index);
-        index
+        let index = u32::try_from(inner.cb_type_str_map.len()).map_err(|_| {
+            "EXITING because of FATAL ERROR: too many distinct --soloCBtype String cell barcodes (more than 2^32)\n".to_string()
+        })?;
+        inner.cb_type_str_map.insert(cb.to_string(), (index, position));
+        Ok(index)
     }
 
     /// CB_UMI_Complex: returns the run-wide UMI length, defining it as `len` if not yet defined.
@@ -155,18 +167,93 @@ pub fn parameterssolo_umi_mask_low(umi_l: u32) -> u32 {
     }
 }
 
+/// Input position of the read whose CB string is looked up, for the first-seen order of
+/// --soloCBtype String barcodes: BySJout stage-2 reads (mapped after all other reads, also with one
+/// thread) come after every stage-1 read, and reads within a stage are in input (iRead) order.
+pub fn solo_cb_string_position(out_filter_by_sjout_stage: i32, i_read_all: u64) -> u64 {
+    let stage2 = u64::from(out_filter_by_sjout_stage == 2) << 63;
+    stage2 | (i_read_all & !(1_u64 << 63))
+}
+
+/// The CB whitelist parts of `ParametersSolo` (C++ keeps one `P.pSolo`; star-rs moves these
+/// between holders instead of copying them, see `ParametersSolo::clone_without_whitelist`).
+#[derive(Debug, Default)]
+pub struct SoloWhitelist {
+    pub cb_wl: Vec<u64>,
+    pub cb_wl_str: Vec<String>,
+    pub cb_v: Vec<crate::solo_barcode::SoloBarcode>,
+}
+
+impl ParametersSolo {
+    /// Moves the CB whitelist out of these parameters (left empty).
+    pub fn take_whitelist(&mut self) -> SoloWhitelist {
+        SoloWhitelist {
+            cb_wl: std::mem::take(&mut self.cb_wl),
+            cb_wl_str: std::mem::take(&mut self.cb_wl_str),
+            cb_v: std::mem::take(&mut self.cb_v),
+        }
+    }
+
+    /// Puts a whitelist taken with `take_whitelist` back.
+    pub fn restore_whitelist(&mut self, wl: SoloWhitelist) {
+        self.cb_wl = wl.cb_wl;
+        self.cb_wl_str = wl.cb_wl_str;
+        self.cb_v = wl.cb_v;
+    }
+
+    /// A copy of these parameters without the CB whitelist (`cb_wl`, `cb_wl_str`, `cb_v`, which
+    /// can be millions of entries), for holders that only read the configuration.
+    pub fn clone_without_whitelist(&mut self) -> ParametersSolo {
+        let wl = self.take_whitelist();
+        let copy = self.clone();
+        self.restore_whitelist(wl);
+        copy
+    }
+
+    /// --soloCBtype String: final (first-seen order) index of the provisional barcode index
+    /// written into the solo records during mapping. Identity for other CB types.
+    pub fn cb_type_final_index(&self, provisional: u64) -> Result<u64, String> {
+        if self.cb_type_type != 2 || self.cb_type_str_perm.is_empty() {
+            return Ok(provisional);
+        }
+        usize::try_from(provisional)
+            .ok()
+            .and_then(|i| self.cb_type_str_perm.get(i))
+            .map(|&f| u64::from(f))
+            .ok_or_else(|| {
+                format!("Malformed STARsolo feature record: cell barcode string index {provisional} is unknown")
+            })
+    }
+}
+
 /// Publish the state collected during mapping (see `SoloSharedState`) into these parameters.
+///
+/// --soloCBtype String: mapping threads assign provisional indices in timing order (no waiting,
+/// as C++ `strMtx`). Here the strings are renumbered by their first-seen input position, which is
+/// the order in which one thread meets them, so every output equals the `--runThreadN 1` output.
+/// `cb_type_str_perm` maps the provisional indices in the solo records to the final ones.
 pub fn parameterssolo_sync_shared_state(p_solo: &mut crate::parameters_solo::ParametersSolo) {
     let inner = p_solo.shared.lock();
-    let str_map: std::collections::BTreeMap<String, u32> = inner
-        .cb_type_str_map
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .collect();
     let umi_l = inner.umi_l;
-    drop(inner);
     if p_solo.cb_type_type == 2 {
+        let mut order: Vec<(u64, u32, &String)> = inner
+            .cb_type_str_map
+            .iter()
+            .map(|(cb, &(prov, pos))| (pos, prov, cb))
+            .collect();
+        order.sort_unstable();
+        let mut perm = vec![0_u32; order.len()];
+        let mut str_map = std::collections::BTreeMap::new();
+        for (fin, (_, prov, cb)) in order.into_iter().enumerate() {
+            // fin < len <= 2^32 (cb_string_index refuses more)
+            perm[prov as usize] = fin as u32;
+            str_map.insert(cb.clone(), fin as u32);
+        }
+        drop(inner);
         p_solo.cb_type_str_map = str_map;
+        p_solo.cb_type_str_perm = perm;
+    } else {
+        drop(inner);
     }
     if p_solo.solo_type == SOLO_TYPE_CB_UMI_COMPLEX && p_solo.umi_l == 0 && umi_l > 0 {
         p_solo.umi_l = umi_l;
@@ -273,8 +360,9 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         out_file_names_check(&p_solo)?;
         p_solo.yes = true;
         p_solo.umi_dedup.types_in = vec!["NoDedup".to_string()];
-        let p_solo_for_dedup = p_solo.clone();
-        parameterssolo_l585_umidedup_initialize(&mut p_solo.umi_dedup, &p_solo_for_dedup)?;
+        let mut umi_dedup = std::mem::take(&mut p_solo.umi_dedup);
+        parameterssolo_l585_umidedup_initialize(&mut umi_dedup, &p_solo)?;
+        p_solo.umi_dedup = umi_dedup;
         p.p_solo = p_solo;
         return Ok(log_main);
     }
@@ -571,8 +659,10 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
     }
 
     parameterssolo_l675_parameterssolo_init_cbmatchwl(&mut p_solo)?;
-    let p_solo_for_dedup = p_solo.clone();
-    parameterssolo_l585_umidedup_initialize(&mut p_solo.umi_dedup, &p_solo_for_dedup)?;
+    // (no copy of p_solo: it holds the whitelist by now)
+    let mut umi_dedup = std::mem::take(&mut p_solo.umi_dedup);
+    parameterssolo_l585_umidedup_initialize(&mut umi_dedup, &p_solo)?;
+    p_solo.umi_dedup = umi_dedup;
 
     // ParametersSolo.cpp:277-285: make the output directory if needed
     if out_file_names_set
@@ -816,8 +906,9 @@ pub fn parameterssolo_l10_parameterssolo_initialize(
         ));
     }
 
-    let p_solo_for_multi = p_solo.clone();
-    parameterssolo_l624_multimappers_initialize(&mut p_solo.multi_map, &p_solo_for_multi)?;
+    let mut multi_map = std::mem::take(&mut p_solo.multi_map);
+    parameterssolo_l624_multimappers_initialize(&mut multi_map, &p_solo)?;
+    p_solo.multi_map = multi_map;
     if p_solo.multi_map.yes_multi {
         if p_solo.solo_type == SOLO_TYPE_CB_SAM_TAG_OUT || p_solo.solo_type == SOLO_TYPE_SMART_SEQ {
             return Err(format!(

@@ -357,6 +357,8 @@ fn run_cli_impl(
             return Err(err);
         }
     };
+    // the parsed whitelist lives in parameters.p_solo; do not keep the file text for the run
+    drop(whitelist_contents);
     ctx.log_main = scan_state.log_main.clone();
     if let Some(path) = &ctx.log_out_path {
         parameters.out_log_file_name = path.clone();

@@ -28,6 +28,9 @@ pub struct SoloReadBarcode {
     pub cb_read_count_exact: Vec<u32>,
     pub qual_hist: Vec<u64>,
     pub stats: SoloReadBarcodeStats,
+    /// iRead of the read being processed (set by the caller before getCBandUMI); orders the
+    /// --soloCBtype String barcodes by first appearance (`solo_cb_string_position`).
+    pub i_read_all: u64,
 }
 
 #[doc = "Original `SoloReadBarcode::SoloReadBarcode` at STAR/source/SoloReadBarcode.cpp:4. Args: P: Parameters"]

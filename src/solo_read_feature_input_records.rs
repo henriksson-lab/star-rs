@@ -78,8 +78,9 @@ pub fn soloreadfeature_inputrecords_l8_soloreadfeature_inputrecords(
             } else {
                 if !p_solo.cb_wl_yes {
                     // no whitelist: the record holds the full 2-bit CB, place it into the tentative WL
+                    // --soloCBtype String: provisional index -> first-seen order index
                     cb = servicefuns_l294_binarysearchexact(
-                        cb as u64,
+                        p_solo.cb_type_final_index(cb as u64)?,
                         &p_solo.cb_wl,
                         p_solo.cb_wl_size as u64,
                     );

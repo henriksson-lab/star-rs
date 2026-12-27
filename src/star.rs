@@ -78,10 +78,9 @@ pub fn star_l58_main_with_output(
     signal_records: &[crate::parameters_chimeric::SignalFromBamRecord],
     output: crate::in_out_streams::OutputMode,
 ) -> Result<crate::parameters_chimeric::StarMainResult, String> {
-    let mut result = crate::parameters_chimeric::StarMainResult {
-        parameters: p.clone(),
-        ..Default::default()
-    };
+    // result.parameters is filled with `p` (moved) on every return: a clone kept for the whole run
+    // would hold a second copy of e.g. the CB whitelist (a5-1)
+    let mut result = crate::parameters_chimeric::StarMainResult::default();
     star_main_into(
         arg_in,
         p,
@@ -122,11 +121,13 @@ pub fn star_main_into(
     if arg_in.len() <= 1 {
         result.usage = star_l36_usage(0, "2.7.11b", "COMPILATION_TIME_PLACE", parameters_default);
         result.exit_code = 0;
+        result.parameters = p;
         return Ok(());
     }
     if arg_in.len() == 2 && (arg_in[1] == "-h" || arg_in[1] == "--help") {
         result.usage = star_l36_usage(1, "2.7.11b", "COMPILATION_TIME_PLACE", parameters_default);
         result.exit_code = 0;
+        result.parameters = p;
         return Ok(());
     }
 
@@ -815,6 +816,15 @@ pub fn star_main_into(
             let mut out = crate::in_out_streams::OutStream::create_file(&path)?;
             out.write_all(sj.sj_out_tab.as_bytes())?;
             out.flush()?;
+            // outputSJ.cpp:128 also writes _STARtmp/SJ.start_gap.tsv (read back by the solo SJ
+            // feature; star-rs passes the rows in memory). Kept with --outTmpKeep All (a4-4);
+            // like the unchecked C++ ofstream, a failure to write it is not an error.
+            if !p.out_file_tmp.is_empty() {
+                let _ = std::fs::write(
+                    format!("{}SJ.start_gap.tsv", p.out_file_tmp),
+                    sj.sj_start_gap_tsv.as_bytes(),
+                );
+            }
         }
         result.output_sj = Some(sj);
     }
@@ -823,7 +833,7 @@ pub fn star_main_into(
     // UMI length, --soloCBtype String barcode map) lives in solo-owned shared structures; publish it
     // into the global parameters before post-mapping solo processing.
     parameterssolo_sync_shared_state(&mut p.p_solo);
-    let mut solo_main = solo_l5_solo_solo(&p, &transcriptome_main);
+    let mut solo_main = solo_l5_solo_solo_moving_whitelist(&mut p, &transcriptome_main);
     if solo_main.p_solo.solo_type != SOLO_TYPE_NONE {
         let current_dir = std::env::current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())

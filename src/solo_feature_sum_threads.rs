@@ -25,6 +25,15 @@ pub fn solofeature_sumthreads_l8_solofeature_sumthreads(
         soloreadfeature_l29_soloreadfeature_addcounts(read_feat_sum, read_feat);
     }
 
+    if !p_solo.cb_wl_yes && p_solo.cb_type_type == 2 && !p_solo.cb_type_str_perm.is_empty() {
+        // the records carry provisional --soloCBtype String indices: renumber to first-seen order
+        let provisional = std::mem::take(&mut read_feat_sum.cb_read_count_map);
+        for (cb, count) in provisional {
+            let cb = p_solo.cb_type_final_index(cb)?;
+            *read_feat_sum.cb_read_count_map.entry(cb).or_insert(0) += count;
+        }
+    }
+
     if !p_solo.cb_wl_yes {
         p_solo.cb_wl_size = read_feat_sum.cb_read_count_map.len() as u32;
         p_solo.cb_wl.resize(p_solo.cb_wl_size as usize, 0);
