@@ -650,3 +650,63 @@ Replace the "Effect" item of R3THR-D2 with:
 - Revisit: drop the two `!= 0.0` guards in solo_feature_quant_transcript.rs for strict parity.
 
 Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisions contain the corrected R3THR-D2 text (transcriptome BAM 0x100 flag and the alignWindowsPerReadNmax exception).
+
+## Round 4 — core / BAM / genome stream
+
+### R4CORE-D1. chimericDetectionOld: trMult identity by trAll origin (a1-1)
+- Context: C++ compares the pointer `trChim1` with `trMult[0]` / `trMult[1]` (pointers into trAll) when nTr==2 > chimMainSegmentMultNmax. star-rs compared full Transcript copies against `read_align.tr_mult`, which the main path never fills, so every such chimera was dropped with --chimMainSegmentMultNmax 0/1.
+- Choice: multMapSelect (`readalign_multmapselect_inner`) now records the (iW, iTr) origin of each trMult entry (`ReadAlign::tr_mult_origin`, swapped along with trMult), and chimericDetectionOld keeps (iW, iTr) of trChim1 and compares the indices. This is exactly the C++ pointer identity.
+- Verified: 7 harness seeds x SE/PE x chimMainSegmentMultNmax 0/1 (Junctions SeparateSAMold), plus chimJSx / chimMS1wb (WithinBAM HardClip) / peOverlap+WithinBAM with nmax 1 on 6 seeds: Chimeric.out.junction/sam, Aligned.out.sam/bam, SJ.out.tab, Log.final.out identical to upstream N=1 and N-invariant (N=3).
+- Revisit: if trBest identity (`*first == tr_best`, value equality) ever matters, the same origin indices could replace it.
+
+### R4CORE-D2. BGZF EOF marker is the constant 28-byte block (a7-1)
+- htslib bgzf_close deflates the empty block at the default level, so the marker never depends on --outBAMcompression / --quantTranscriptomeBAMcompression. star-rs now writes `bam_functions::BGZF_EOF` in both BgzfWriter::finish and bgzf_compress_bam.
+
+### R4CORE-D3. Annotation / chr / sjdb tables read as bytes at mapping (a3-3)
+- geneInfo.tab, transcriptInfo.tab, exonInfo.tab, exonGeTrInfo.tab, chrName/chrLength/chrStart.txt, sjdbInfo.txt, sjdbList.out.tab, the pass-1 SJ file, extraReferences.txt and --outSAMheaderCommentFile are read as bytes and converted lossily (`io_utils::read_to_string_lossy`, `read_to_string_auto_gzip` is now lossy too). Same revisit note as CORE-D9: non-UTF-8 names become U+FFFD in outputs (upstream writes the raw bytes).
+
+### R4CORE-D4. sjdbBuildIndex: one preallocated indArray, unstable sort (a3-2)
+- The SA search fills disjoint slices (nIndicesSJ1 per junction position) of one preallocated array (C++ indArray), skipped positions are marked and the array is compacted in place (order kept), then `sort_unstable_by`.
+- Why identical: funCompareUintAndSuffixes orders by (SA index, suffix up to the spacer, position); positions are distinct, so it is a total order without ties and the sorted permutation is unique. Self comparison is mapped to Equal (C++ returns -1).
+- Verified: audit4/a3 harness seeds 201-236 (genomeGenerate with/without GTF incl. chunked/limit runs; mapping with GTF insertion, sjdb files, 2-pass, Save All; N=1 and N=3): SA/SAindex/Genome/sjdb*/SAM/SJ identical to upstream; only the known Latin-1 (CORE-D9), R2M-U6 (sjdbPrepare qsort ties, seed 201 m201c) and error-path Aligned.out.sam differences.
+
+### R4CORE-D5. GTF lines keep '\r' (a3-1)
+- gtf_for_each_line splits on '\n' only, as getline; '\r' is whitespace for field parsing and stays in the echoed warning lines (stderr/Log.out). An unquoted last attribute value without ';' now keeps a trailing '\r' like upstream. Supersedes the "strips '\r'" sentence of R3PERF-D4. The GTF at the mapping step is now streamed from the file too (no whole-file read).
+
+### R4CORE-D6. Transcript tables shared via Arc (a7-2)
+- ge_id/ge_name/ge_biotype/tr_id/tr_s/tr_e/tr_e_max/tr_ex_n/tr_ex_i/tr_str/tr_gene/tr_len/ex_se/ex_len_cum are `Shared<Vec<..>>` (copy on write), like ex_g/gene_full (R3PERF-D7). Per-thread transcriptome copies no longer duplicate them. Struct-literal construction needs `.into()` (tests updated).
+
+### R4CORE-D7. Logs kept on more fatal-error points (a2-1, a6-1, a3-4)
+- `twopassrunpass1_into`, `sjdbinsertjunctions_into`, `genome_genomeload_into`, `load_genome_from_parameters_into` and `mapthreadsspawn_into` fill a caller-visible result as they go (star_main_into pattern); star.rs / cli.rs push the partial stdout / Log.out / Log.progress.out on error. The GTF loader at the mapping step writes into the sjdb result directly.
+- The ReadAlignChunk "Opening the file: ..._STARtmp//<stream>.thread<N> ... ok" lines (chunkFstreamOpen) were never written to Log.out, also on success; they are now emitted right after chunk creation (pass 1 and main pass), before "Created thread # N", as upstream.
+- Not done: the empty Aligned.out.sam that upstream leaves when it fails before mapping (pass 1, genome load, junction insertion) - cosmetic, star-rs opens its outputs after pass 1. "Thread #0 end of input stream" when the error is raised by the same read call (x30/x64) is still lost (it lives in the reader's per-chunk log).
+
+### R4CORE-D8. 2-pass pass 1 parameters without the CB whitelist (a4-6)
+- `p1` is cloned with the whitelist taken out of `p.p_solo` (and restored), and moved into `result.pass1_parameters` at the end instead of a second full clone.
+
+### R4CORE-D9. DirectStarRun tmp dir (a6-3)
+- DirectStarRun::new applies the P3 rules via `sysremovedir_prepare_tmp_dir` (default dir cleared and re-created; existing user --outTmpDir refused, exit-code 102 error). The parent of the default tmp dir (the output prefix directory) is still created for library callers. A guard removes the created dir when the run (or DirectStarContext) is finished or dropped.
+- `parameters` are moved into the result in finish() (no clone in new); junction insertion uses `genome_sjdb_insert_snapshot` instead of a full genome clone.
+
+## Round 4 — STARsolo stream
+
+### R4SOLO-D1. No-whitelist CB lists: BAM tags use the samAttrFeature's list, Velocyto uses Gene's (a4-1, R4SOLO-U1)
+- Context: without a whitelist C++ redefines the global CB list in every feature's sumThreads; the BAM CB tags and Velocyto then pair CB indices of one feature with another feature's list (upstream bug R4SOLO-U1).
+- Choice (solo.rs `solo_l48_solo_processandoutput`, solo_feature_sum_threads.rs):
+  - The feature whose list p_solo holds after the loop is Gene when Velocyto is requested (see below), else the last processed feature. If the samAttrFeature is not that feature, its `cb_wl_str` is cloned when it finishes and the BAM tag table takes that copy; otherwise the list is moved as before (no extra copy in the common cases `Gene`, `Gene SJ`, `Gene GeneFull`, `Gene Velocyto`).
+  - Velocyto's sumThreads does not redefine cb_wl / cb_wl_str / readBarSum.cbReadCountExact: it keeps Gene's list (as with a whitelist, where all features share one list) and adds Velocyto's cbReadCountMap counts at Gene's CB indices (binary search in cb_wl). Velocyto CBs absent from Gene's list are dropped: their reads have readInfo.cb = -1 and were never counted anyway; nReadsMapped (only an allocation hint for Velocyto) then counts only reads of Gene CBs. If VelocytoSimple sits between Gene and Velocyto, Gene's cb_wl / cb_wl_str are cloned when Gene finishes and put back before Velocyto.
+- Result: Velocyto/raw/barcodes.tsv = Gene/raw/barcodes.tsv; the Velocyto matrices equal those of a whitelist run with `--soloCBmatchWLtype Exact` and Gene's barcodes as whitelist (checked, also in tests/fix_r4solo.rs); every sorted-BAM CB tag equals CR (String and Sequence, `GeneFull Gene`, `Gene Velocyto`, `GeneFull Gene Velocyto`, `Gene GeneFull SJ Velocyto`, `Gene VelocytoSimple Velocyto`), N=1 = N=3. Whitelist runs and no-whitelist `Gene SJ` / `Gene GeneFull` are byte-identical to the pre-fix outputs (Solo.out and BAM records).
+- Revisit: to reproduce C++ exactly, drop the Velocyto branch in sumThreads and the `keep_tag_list` / `keep_gene_list` stashes in processAndOutput (C++ then reads out of bounds in some cases; star-rs would write "-" or return the "outside allocated cells" error).
+
+### R4SOLO-D2. Chimeric scratch barcode does not register CB strings (a4-2)
+- `soloreadbarcode_current_for_chimeric_output` runs getCBandUMI with `register_cb_strings = false` (private `soloreadbarcode_getcbandumi_inner`): for --soloCBtype String it fills cb_seq / umi_seq (all Chimeric.out.junction needs) without `cb_string_index`, so only reads that reach outputAlignments define the first-seen order, as in C++. Solo.out for String + BySJout + chimeric junctions (audit4 d/chimstr) is now identical to upstream (except the documented nan/-nan), N=1 = N=3.
+
+### R4SOLO-D3. CB string map: one copy, moved (a4-4; amends R3SOLO-D1)
+- `ParametersSolo::cb_type_str_map: BTreeMap<String,u32>` is replaced by `cb_type_strs: Vec<String>` (final index -> string). `parameterssolo_sync_shared_state` moves the strings out of the shared HashMap (left empty; a second sync keeps the published list) instead of cloning them. `cb_type_strs` moves with the whitelist (`take_whitelist` / `restore_whitelist`), so `clone_without_whitelist` (Solo.p_solo copies) no longer copies it; sumThreads reads `cb_type_strs[cb]` directly (no per-feature `cbiter` copy; an unknown index is an error instead of a panic).
+- Measured (audit4 mem2 setup, 320k distinct 30-char CR strings, SJ, N=2, debug): peak RSS 397 MB -> 328 MB (upstream 320 MB); gain over the 8k-read input +282 MB -> +214 MB (upstream +107 MB, but upstream's small-input baseline is 99 MB higher than star-rs's). Outputs unchanged.
+- Revisit: R3SOLO-D1 text naming `cb_type_str_map` (ParametersSolo field) now means `cb_type_strs`. tests/fix_r3solo.rs `provisional_cb_string_indices_are_renumbered_by_first_position` was adapted to the new field (same order assertion).
+
+### R4SOLO-D4. Small solo cleanups (a4-3, a4-5, a5-1)
+- a4-3: `solo_l23_solo_solo` checks `--runMode soloCellFiltering` before copying p.p_solo, and returns a default result otherwise (the result kept in star.rs / direct.rs for the whole run no longer holds a whitelist copy); in soloCellFiltering mode the second clone is a move. No change in star.rs / direct.rs was needed.
+- a4-5: CB_samTagOut's early return in processAndOutput moves the whitelist back into p.p_solo (result.parameters.p_solo has the whitelist after the run, as for other solo types).
+- a5-1: "Velocyto counting: allocated arrays" takes the time when the line is written (processRecords passes "" instead of its start time).
