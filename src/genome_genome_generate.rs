@@ -183,7 +183,8 @@ pub fn genome_genomegenerate_into(
         p.run_dir_perm,
         "--genomeDir",
     )?);
-    std::fs::create_dir_all(&genome.p_ge.g_dir).map_err(|e| e.to_string())?;
+    // createDirectory made the directory; an existing file there fails later
+    // at the first output file, like upstream (a6-5)
     // Genome_genomeGenerate.cpp:103-111: move Log.out into the genome directory
     if !p.out_log_file_name.is_empty() {
         let log_file_name = format!("{}Log.out", genome.p_ge.g_dir);
@@ -351,22 +352,38 @@ pub fn genome_genomegenerate_into(
         &mut result.log_main,
     );
     if main_gtf.gtf_yes {
-        std::fs::create_dir_all(&genome_dir).map_err(|e| e.to_string())?;
-        for (name, contents) in [
-            ("geneInfo.tab", gtf_tg_out.gene_info_tab.as_str()),
+        // an existing non-directory is reported by the first ofstrOpen below
+        let _ = std::fs::create_dir_all(&genome_dir);
+        // C++ open order (GTF_transcriptGeneSJ.cpp:47, 55, 86, 88, 160)
+        for (name, contents, error_id) in [
+            (
+                "exonGeTrInfo.tab",
+                gtf_tg_out.exon_ge_tr_info_tab.as_str(),
+                "GTF_transcriptGeneSJ.cpp:47:transcriptGeneSJ",
+            ),
+            (
+                "geneInfo.tab",
+                gtf_tg_out.gene_info_tab.as_str(),
+                "GTF_transcriptGeneSJ.cpp:55:transcriptGeneSJ",
+            ),
             (
                 "transcriptInfo.tab",
                 gtf_tg_out.transcript_info_tab.as_str(),
+                "GTF_transcriptGeneSJ.cpp:86:transcriptGeneSJ",
             ),
-            ("exonInfo.tab", gtf_tg_out.exon_info_tab.as_str()),
-            ("exonGeTrInfo.tab", gtf_tg_out.exon_ge_tr_info_tab.as_str()),
+            (
+                "exonInfo.tab",
+                gtf_tg_out.exon_info_tab.as_str(),
+                "GTF_transcriptGeneSJ.cpp:88:transcriptGeneSJ",
+            ),
             (
                 "sjdbList.fromGTF.out.tab",
                 gtf_tg_out.sjdb_list_from_gtf_out_tab.as_str(),
+                "GTF_transcriptGeneSJ.cpp:160:transcriptGeneSJ",
             ),
         ] {
             let path = format!("{}/{}", genome_dir, name);
-            std::fs::write(&path, contents).map_err(|e| e.to_string())?;
+            write_whole_file(&path, contents.as_bytes(), error_id)?;
             result.files_written.push(path);
         }
     }
@@ -895,12 +912,34 @@ pub fn genome_genomegenerate_l417_genome_writechrinfo(
         genome.chr_start[genome.n_chr_real as usize]
     ));
 
-    std::fs::write(format!("{}/chrName.txt", dir_out), chr_n).map_err(|err| err.to_string())?;
-    std::fs::write(format!("{}/chrStart.txt", dir_out), chr_s).map_err(|err| err.to_string())?;
-    std::fs::write(format!("{}/chrLength.txt", dir_out), chr_l).map_err(|err| err.to_string())?;
-    std::fs::write(format!("{}/chrNameLength.txt", dir_out), chr_nl)
-        .map_err(|err| err.to_string())?;
+    // ofstrOpen errors (Genome_genomeGenerate.cpp:419-422), exit 109
+    for (name, contents, line) in [
+        ("chrName.txt", chr_n, 419),
+        ("chrStart.txt", chr_s, 420),
+        ("chrLength.txt", chr_l, 421),
+        ("chrNameLength.txt", chr_nl, 422),
+    ] {
+        write_whole_file(
+            &format!("{}/{}", dir_out, name),
+            contents.as_bytes(),
+            &format!("Genome_genomeGenerate.cpp:{line}:writeChrInfo"),
+        )?;
+    }
     Ok(())
+}
+
+/// Create `path` with ofstrOpen's error (exit 109), then write `contents`.
+fn write_whole_file(path: &str, contents: &[u8], error_id: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut file = crate::stream_funs::streamfuns_l91_ofstropen(path, error_id)?;
+    file.write_all(contents).map_err(|err| {
+        crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_FILE_OPEN,
+            format!(
+                "EXITING because of fatal OUTPUT FILE error: could not write output file {path}: {err}\nSOLUTION: check that the disk is not full and you have write permission for this file.\n"
+            ),
+        )
+    })
 }
 
 #[doc = "Original `Genome::writeGenomeSequence` at STAR/source/Genome_genomeGenerate.cpp:433. Args: dirOut: string"]

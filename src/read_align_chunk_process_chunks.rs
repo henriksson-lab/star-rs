@@ -269,9 +269,16 @@ impl ChunkReader {
                     for (imate, sam_line) in lines.iter().enumerate() {
                         let toks = token_ranges(sam_line);
                         if toks.len() < 11 {
-                            return Err(format!(
-                                "EXITING because of FATAL ERROR in input reads: wrong SAM line format for read # {}\n",
-                                self.i_read_all
+                            // STAR-DEVIATION: C++ reads the fields with `>>`
+                            // across line ends and fails later in readLoad
+                            // ("short read sequence line", exit 104); same exit
+                            // code here, clearer text (a6-5)
+                            return Err(crate::error_warning::fatal_error(
+                                crate::error_warning::EXIT_CODE_INPUT_FILES,
+                                format!(
+                                    "EXITING because of FATAL ERROR in input reads: wrong SAM line format for read # {}\n",
+                                    self.i_read_all
+                                ),
                             ));
                         }
                         let field = |k: usize| &sam_line[toks[k].0..toks[k].1];

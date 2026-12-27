@@ -145,7 +145,7 @@ impl OutStream {
             crate::error_warning::fatal_error(
                 crate::error_warning::EXIT_CODE_FILE_OPEN,
                 format!(
-                    "EXITING because of fatal OUTPUT FILE error: could not create output file {}: {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check \"ulimit -n\" and increase it to allow more open files.\n",
+                    "EXITING because of fatal OUTPUT FILE error: could not create output file {}: {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check ulimit -n and increase it to allow more open files.\n",
                     path, err
                 ),
             )

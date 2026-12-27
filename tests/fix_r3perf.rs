@@ -697,3 +697,51 @@ fn undetermined_sort_bins_stay_one_bin_until_decided() {
     assert!(out.log.contains("BAM sorting: 1 mapped reads"));
     assert_eq!(out.bin_total_n.iter().sum::<u64>(), 3);
 }
+
+// a6-5: --genomeDir naming an existing file fails at the first output file
+// with ofstrOpen's error and exit 109 (checked against the upstream binary)
+#[test]
+fn genome_dir_that_is_a_file_fails_at_the_first_output_file() {
+    let dir = temp_dir("gdirfile");
+    let (fa, gtf_text) = small_genome_files(&dir);
+    let prefix = dir.join("p");
+    std::fs::create_dir_all(&prefix).unwrap();
+    let gfile = dir.join("gfile");
+    std::fs::write(&gfile, "").unwrap();
+    let mut args = generate_args(&gfile, &fa, &dir.join("unused.gtf"), &prefix);
+    let at = args.iter().position(|a| a == "--sjdbGTFfile").unwrap();
+    args.drain(at..at + 4);
+    assert_eq!(star_rs::cli::run_cli_binary(&args), 109);
+    let log = std::fs::read_to_string(prefix.join("Log.out")).unwrap();
+    assert!(log.contains(&format!(
+        "Genome_genomeGenerate.cpp:419:writeChrInfo: exiting because of *OUTPUT FILE* error: could not create output file {}//chrName.txt\nSOLUTION: check that the path exists and you have write permission for this file. Also check ulimit -n and increase it to allow more open files.\n",
+        s(&gfile)
+    )), "{log}");
+    // with a GTF the first output is exonGeTrInfo.tab
+    let gtf = dir.join("a.gtf");
+    std::fs::write(&gtf, gtf_text).unwrap();
+    assert_eq!(star_rs::cli::run_cli_binary(&generate_args(&gfile, &fa, &gtf, &prefix)), 109);
+    let log = std::fs::read_to_string(prefix.join("Log.out")).unwrap();
+    assert!(log.contains("GTF_transcriptGeneSJ.cpp:47:transcriptGeneSJ: exiting because of *OUTPUT FILE* error: could not create output file "), "{log}");
+}
+
+// a6-5: missing --inputBAMfile for duplicate removal keeps the SOLUTION text
+#[test]
+fn missing_input_bam_for_duplicate_removal_names_the_solution() {
+    let dir = temp_dir("rmdup");
+    let bam = s(&dir.join("nope.bam"));
+    let args: Vec<String> = [
+        "STAR", "--runMode", "inputAlignmentsFromBAM", "--inputBAMfile", &bam,
+        "--bamRemoveDuplicatesType", "UniqueIdentical",
+        "--outFileNamePrefix", &format!("{}/", s(&dir)),
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect();
+    assert_eq!(star_rs::cli::run_cli_binary(&args), 102);
+    let log = std::fs::read_to_string(dir.join("Log.out")).unwrap();
+    assert!(log.contains(" ..... reading from BAM, remove duplicates, output BAM\n"), "{log}");
+    assert!(log.contains(&format!(
+        "EXITING because of fatal ERROR: could not open --inputBAMfile {bam}SOLUTION: check that file   {bam}   exists and has proper read permissions.\n"
+    )), "{log}");
+}

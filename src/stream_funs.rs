@@ -119,7 +119,7 @@ pub fn streamfuns_l91_ofstropen(file_name: &str, error_id: &str) -> Result<std::
         .open(file_name)
         .map_err(|_| {
             format!(
-                "{}: exiting because of *OUTPUT FILE* error: could not create output file {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check \"ulimit -n\" and increase it to allow more open files.\n",
+                "{}: exiting because of *OUTPUT FILE* error: could not create output file {}\nSOLUTION: check that the path exists and you have write permission for this file. Also check ulimit -n and increase it to allow more open files.\n",
                 error_id, file_name
             )
         })

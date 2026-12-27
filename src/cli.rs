@@ -304,7 +304,8 @@ fn run_cli_impl(
         None
     } else {
         // ifstrOpen in Parameters_readFilesInit.cpp:98
-        Some(std::fs::read_to_string(&manifest_name).map_err(|_| {
+        // bytes, converted lossily: a non-UTF-8 byte is not an open error (a6-5)
+        Some(std::fs::read(&manifest_name).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|_| {
             crate::error_warning::fatal_error(
                 crate::error_warning::EXIT_CODE_FILE_OPEN,
                 format!(

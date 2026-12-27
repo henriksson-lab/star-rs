@@ -237,16 +237,9 @@ pub fn star_main_into(
         // The BAM is streamed (decompressed block by block), never loaded
         // whole: memory is bounded by one dedup group (upstream: bgzf_read into
         // a limitBAMsortRAM buffer).
-        let mut bam_in = crate::bam_functions::open_input_bam_stream(&bam_file_name)?;
-        let header = crate::signal_from_bam::bam_read_header(&mut *bam_in, &bam_err)?;
-        let header_bytes = header.bytes;
-        let target_names = header.names;
-        let target_lens = header.lens;
-
         let dedup_mode = !p.out_wig_flags.yes;
-        let processed_name = format!("{}Processed.out.bam", p.out_file_name_prefix);
-        let mut processed_out: Option<crate::in_out_streams::BgzfWriter> = None;
         if dedup_mode {
+            // STAR.cpp prints these before bamRemoveDuplicates opens the BAM
             result.log_stdout.push_str(&format!(
                 "{} ..... reading from BAM, remove duplicates, output BAM\n",
                 timefunctions_l4_timemonthdaytime()
@@ -255,6 +248,28 @@ pub fn star_main_into(
                 "{} ..... reading from BAM, remove duplicates, output BAM\n",
                 timefunctions_l4_timemonthdaytime()
             ));
+        }
+        let mut bam_in = crate::bam_functions::open_input_bam_stream(&bam_file_name).map_err(|err| {
+            if !dedup_mode {
+                return err;
+            }
+            // bamRemoveDuplicates.cpp:122-123 (no separator before SOLUTION)
+            crate::error_warning::fatal_error(
+                crate::error_warning::EXIT_CODE_PARAMETER,
+                format!(
+                    "EXITING because of fatal ERROR: could not open --inputBAMfile {0}SOLUTION: check that file   {0}   exists and has proper read permissions.",
+                    bam_file_name
+                ),
+            )
+        })?;
+        let header = crate::signal_from_bam::bam_read_header(&mut *bam_in, &bam_err)?;
+        let header_bytes = header.bytes;
+        let target_names = header.names;
+        let target_lens = header.lens;
+
+        let processed_name = format!("{}Processed.out.bam", p.out_file_name_prefix);
+        let mut processed_out: Option<crate::in_out_streams::BgzfWriter> = None;
+        if dedup_mode {
             if output.files {
                 processed_out = Some(crate::in_out_streams::BgzfWriter::create_with_header(
                     &processed_name,
