@@ -1010,7 +1010,7 @@ fn star_main_align_reads_sums_quant_gene_counts_from_chunks() {
         ReadAlignChunk {
             chunk_tr: Some(Transcriptome {
                 n_ge: 2,
-                ge_id: vec!["g0".to_string(), "g1".to_string()],
+                ge_id: vec!["g0".to_string(), "g1".to_string()].into(),
                 quants: q0,
                 ..Default::default()
             }),
@@ -1019,7 +1019,7 @@ fn star_main_align_reads_sums_quant_gene_counts_from_chunks() {
         ReadAlignChunk {
             chunk_tr: Some(Transcriptome {
                 n_ge: 2,
-                ge_id: vec!["g0".to_string(), "g1".to_string()],
+                ge_id: vec!["g0".to_string(), "g1".to_string()].into(),
                 quants: q1,
                 ..Default::default()
             }),

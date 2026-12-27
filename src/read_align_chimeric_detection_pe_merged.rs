@@ -37,6 +37,7 @@ pub fn readalign_chimericdetectionpemerged_l5_readalign_chimericdetectionpemerge
                 &p.out_sam_primary_flag,
                 &mut se_ra.rng_mult_order,
                 &mut se_ra.tr_mult,
+                &mut se_ra.tr_mult_origin,
             )?;
             readalign_mappedfilter_l3_readalign_mappedfilter(
                 se_ra,

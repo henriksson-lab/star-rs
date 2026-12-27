@@ -9,13 +9,29 @@ pub fn mapthreadsspawn_l6_mapthreadsspawn<F>(
     run_thread_n: i32,
     create_status: &[i32],
     join_status: &[i32],
-    mut process_chunks_main: F,
+    process_chunks_main: F,
 ) -> Result<String, String>
 where
     F: FnMut() -> Result<String, String>,
 {
     let mut log_main = String::new();
+    mapthreadsspawn_into(run_thread_n, create_status, join_status, &mut log_main, process_chunks_main)?;
+    Ok(log_main)
+}
 
+/// mapThreadsSpawn appending its Log.out lines to `log_main` as it goes, so
+/// the "Created thread # N" lines are kept when mapping fails (upstream
+/// streams them).
+pub fn mapthreadsspawn_into<F>(
+    run_thread_n: i32,
+    create_status: &[i32],
+    join_status: &[i32],
+    log_main: &mut String,
+    mut process_chunks_main: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Result<String, String>,
+{
     for ithread in 1..run_thread_n {
         let thread_status = create_status
             .get(ithread as usize)
@@ -46,7 +62,7 @@ where
         log_main.push_str(&format!("Joined thread # {}\n", ithread));
     }
 
-    Ok(log_main)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

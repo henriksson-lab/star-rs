@@ -54,15 +54,21 @@ pub enum GtfSource<'a> {
     File(&'a str),
 }
 
-/// Call `f` on every line of `source` (split on '\n', a trailing '\r'
-/// removed, as `str::lines`).
+/// Call `f` on every line of `source`, split on '\n' only (C++ getline: a
+/// trailing '\r' stays in the line).
 pub fn gtf_for_each_line(
     source: GtfSource<'_>,
     mut f: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     match source {
         GtfSource::Contents(contents) => {
-            for line in contents.lines() {
+            // C++ getline: split on '\n' only; a '\r' stays in the line (it is
+            // whitespace for `>>`, and visible in the echoed warning lines).
+            let body = contents.strip_suffix('\n').unwrap_or(contents);
+            if body.is_empty() {
+                return Ok(());
+            }
+            for line in body.split('\n') {
                 f(line)?;
             }
             Ok(())
@@ -79,9 +85,6 @@ pub fn gtf_for_each_line(
                 }
                 if buf.last() == Some(&b'\n') {
                     buf.pop();
-                    if buf.last() == Some(&b'\r') {
-                        buf.pop();
-                    }
                 }
                 f(&String::from_utf8_lossy(&buf))?;
             }

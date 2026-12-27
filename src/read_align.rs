@@ -62,6 +62,9 @@ pub struct ReadAlign {
     pub rng_mult_order: crate::std_random::Mt19937,
     /// Index in trMult of the alignment C++ `trBest` points to (set by multMapSelect).
     pub tr_mult_best_index: Option<usize>,
+    /// `(iW, iTr)` of the trAll entry each trMult[k] points to in C++ (set by
+    /// multMapSelect); used for the pointer-identity test in chimericDetectionOld.
+    pub tr_mult_origin: Vec<(usize, usize)>,
     pub align_tr_all: Vec<Transcript>,
     pub split_r: [Vec<u64>; 3],
     pub tr_array: Vec<Transcript>,

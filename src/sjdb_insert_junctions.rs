@@ -11,13 +11,25 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
     map_gen1: &crate::genome::Genome,
     sjdb_loci: &mut crate::sjdb_class::SjdbClass,
 ) -> Result<crate::parameters_chimeric::SjdbInsertJunctionsResult, String> {
-    use std::io::Write;
-
     let mut result = crate::parameters_chimeric::SjdbInsertJunctionsResult::default();
+    sjdbinsertjunctions_into(p, map_gen, map_gen1, sjdb_loci, &mut result)?;
+    Ok(result)
+}
+
+/// sjdbInsertJunctions filling `result` as it goes: on error, `result.log_main`
+/// holds the Log.out lines upstream has already written (it streams them).
+pub fn sjdbinsertjunctions_into(
+    p: &mut crate::parameters_chimeric::Parameters,
+    map_gen: &mut crate::genome::Genome,
+    map_gen1: &crate::genome::Genome,
+    sjdb_loci: &mut crate::sjdb_class::SjdbClass,
+    result: &mut crate::parameters_chimeric::SjdbInsertJunctionsResult,
+) -> Result<(), String> {
+    use std::io::Write;
 
     if map_gen.sjdb_n > 0 && sjdb_loci.chr.is_empty() {
         let file_name = format!("{}/sjdbList.out.tab", p.p_ge.g_dir);
-        let contents = std::fs::read_to_string(&file_name).map_err(|_| {
+        let contents = crate::io_utils::read_to_string_lossy(&file_name).map_err(|_| {
             format!(
                 "ERROR_OUT: exiting because of *INPUT FILE* error: could not open input file {}\nSolution: check that the file exists and you have read permission for this file\n          SOLUTION: re-generate the genome in pGe.gDir={}\n",
                 file_name, p.p_ge.g_dir
@@ -38,7 +50,7 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
     }
 
     if p.two_pass_pass2 {
-        let contents = std::fs::read_to_string(&p.two_pass_pass1sj_file).map_err(|_| {
+        let contents = crate::io_utils::read_to_string_lossy(&p.two_pass_pass1sj_file).map_err(|_| {
             format!(
                 "FATAL INPUT error, could not open input file with junctions from the 1st pass={}\n",
                 p.two_pass_pass1sj_file
@@ -61,24 +73,16 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
             .log_main
             .push_str(&sjdbloadfromfiles_l6_sjdbloadfromfiles(p, sjdb_loci)?);
 
-        let gtf_contents = if map_gen.p_ge.sjdb_gtf_file != "-" && map_gen.sjdb_overhang > 0 {
-            Some(
-                // Non-UTF-8 bytes (e.g. Latin-1 gene names) are accepted, as in C++.
-                crate::io_utils::read_bytes_auto_gzip(&map_gen.p_ge.sjdb_gtf_file)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .map_err(|_| {
-                        format!(
-                            "FATAL error, could not open file pGe.sjdbGTFfile={}\n",
-                            map_gen.p_ge.sjdb_gtf_file
-                        )
-                    })?,
-            )
-        } else {
-            None
-        };
-        let (mut gtf, gtf_log) =
-            gtf_l7_gtf_gtf(map_gen, p, &p.sjdb_insert_out_dir, gtf_contents.as_deref())?;
-        result.log_main.push_str(&gtf_log);
+        // The GTF is streamed from the file (GtfSource::File), as bytes; its
+        // Log.out lines go straight to result.log_main (kept on error).
+        let gtf_path = map_gen.p_ge.sjdb_gtf_file.clone();
+        let mut gtf = crate::gtf::gtf_load(
+            map_gen,
+            p,
+            &p.sjdb_insert_out_dir,
+            crate::gtf::GtfSource::File(&gtf_path),
+            &mut result.log_main,
+        )?;
         let gtf_out = gtf_transcriptgenesj_l23_gtf_transcriptgenesj(
             &mut gtf,
             map_gen,
@@ -245,7 +249,7 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
 
     result.sjdb_prepare = prepare;
     result.sjdb_build_index = build;
-    Ok(result)
+    Ok(())
 }
 
 pub fn genome_sjdb_insert_snapshot(

@@ -349,6 +349,7 @@ pub fn readalign_oneread_l8_readalign_oneread_loaded(
         &p.out_sam_primary_flag,
         &mut read_align.rng_mult_order,
         &mut result.tr_mult,
+        &mut read_align.tr_mult_origin,
     )?;
     readalign_mappedfilter_l3_readalign_mappedfilter(
         read_align,

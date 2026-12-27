@@ -14,11 +14,46 @@ pub fn genome_genomeload_l18_genome_genomeload(
     chr_start_contents: &str,
     genome_contents: Vec<u8>,
     sa_contents: Vec<u8>,
-    mut sa_index_contents: Vec<u8>,
+    sa_index_contents: Vec<u8>,
     sjdb_info_contents: Option<&str>,
     raw_time: libc::time_t,
 ) -> Result<crate::parameters_chimeric::GenomeLoadResult, String> {
     let mut result = crate::parameters_chimeric::GenomeLoadResult::default();
+    genome_genomeload_into(
+        genome,
+        p,
+        genome_parameters_contents,
+        chr_name_contents,
+        chr_length_contents,
+        chr_start_contents,
+        genome_contents,
+        sa_contents,
+        sa_index_contents,
+        sjdb_info_contents,
+        raw_time,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+/// Genome::genomeLoad filling `result` as it goes: on error, `result.log_main`
+/// and `log_stdout` hold the lines upstream has already written (it streams
+/// them to Log.out / stdout before exitWithError).
+#[allow(clippy::too_many_arguments)]
+pub fn genome_genomeload_into(
+    genome: &mut crate::genome::Genome,
+    p: &mut crate::parameters_chimeric::Parameters,
+    genome_parameters_contents: Option<&str>,
+    chr_name_contents: &str,
+    chr_length_contents: &str,
+    chr_start_contents: &str,
+    genome_contents: Vec<u8>,
+    sa_contents: Vec<u8>,
+    mut sa_index_contents: Vec<u8>,
+    sjdb_info_contents: Option<&str>,
+    raw_time: libc::time_t,
+    result: &mut crate::parameters_chimeric::GenomeLoadResult,
+) -> Result<(), String> {
     result.log_stdout.push_str(&format!(
         "{} ..... loading genome\n",
         timefunctions_l14_timemonthdaytime(raw_time)
@@ -29,7 +64,7 @@ pub fn genome_genomeload_l18_genome_genomeload(
         // never a genome to remove: the caller reports upstream's
         // "Did not find the genome in memory" error (Genome_genomeLoad.cpp:190-194).
         result.removed_shared_memory = true;
-        return Ok(result);
+        return Ok(());
     }
     if genome.p_ge.g_load == "LoadAndKeep" || genome.p_ge.g_load == "LoadAndRemove" {
         result.log_main.push_str(&format!(
@@ -460,7 +495,7 @@ pub fn genome_genomeload_l18_genome_genomeload(
         result.log_main.push_str(
             "pGe.gLoad=LoadAndExit: completed, the genome is loaded and kept in RAM, EXITING now.\nWARNING: --genomeLoad LoadAndExit: shared memory is not supported in star-rs, the genome was loaded and checked but is NOT kept in RAM for later jobs\n",
         );
-        return Ok(result);
+        return Ok(());
     }
 
     if genome.p_ge.g_fasta_files.first().is_some_and(|f| f != "-") {
@@ -553,7 +588,7 @@ pub fn genome_genomeload_l18_genome_genomeload(
         ));
     }
 
-    Ok(result)
+    Ok(())
 }
 
 #[doc = "Original `Genome::loadSJDB` at STAR/source/Genome_genomeLoad.cpp:471. Args: genDir: string"]

@@ -131,6 +131,7 @@ pub fn readalign_waspmap_l3_readalign_waspmap(
                 &p.out_sam_primary_flag,
                 &mut wasp_ra.rng_mult_order,
                 &mut wasp_ra.tr_mult,
+                &mut wasp_ra.tr_mult_origin,
             )?;
             readalign_mappedfilter_l3_readalign_mappedfilter(
                 wasp_ra,

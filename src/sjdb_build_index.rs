@@ -61,9 +61,15 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
     let n_sa_search_high = map_gen.n_sa.saturating_sub(1);
     let n_threads = std::cmp::max(1, p.run_thread_n as usize);
 
-    type IterOut = (u64, Option<(usize, u32)>, Vec<[u64; 2]>);
+    // sjdbBuildIndex.cpp:49-102: one preallocated indArray (nIndicesSJ1
+    // entries per junction position); each iteration fills its own slice and
+    // marks skipped positions, then the array is compacted in place (in isj,
+    // istart order, as in C++).
+    const SKIPPED: u64 = u64::MAX;
+    type IterOut = (u64, Option<(usize, u32)>);
+    let n_per = n_indices_sj1 as usize;
 
-    let compute_one = |isj: u32| -> IterOut {
+    let compute_one = |isj: u32, slot: &mut [[u64; 2]]| -> IterOut {
         let isj1 = if isj < sjdb_n {
             isj
         } else {
@@ -80,10 +86,11 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
                 map_gen1.sjdb_n as i32,
             )
         };
-        let mut entries: Vec<[u64; 2]> = Vec::new();
+        for e in slot.iter_mut() {
+            e[1] = SKIPPED;
+        }
         if sjdb_ind < 0 {
-            for istart1 in 0..n_indices_sj1 {
-                let istart = istart1;
+            for (istart, e) in slot.iter_mut().enumerate() {
                 let seq_offset = isj as u64 * sjdb_length as u64 + istart as u64;
                 if gsj[seq_offset as usize] > 3 {
                     continue;
@@ -100,36 +107,48 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
                     n_sa_search_high,
                     &mut l,
                 );
-                entries.push([sa_index, (isj as u64) * sjdb_length as u64 + istart as u64]);
+                *e = [sa_index, seq_offset];
             }
-            (1, None, entries)
+            (1, None)
         } else if (sjdb_ind as usize) < old_sj_ind.len() {
-            (0, Some((sjdb_ind as usize, isj1)), entries)
+            (0, Some((sjdb_ind as usize, isj1)))
         } else {
-            (0, None, entries)
+            (0, None)
         }
     };
 
-    let per_iter: Vec<IterOut> = if n_threads <= 1 || n_outer <= 1 {
-        (0..n_outer).map(compute_one).collect()
+    ind_array.resize(n_outer as usize * n_per, [0, SKIPPED]);
+    let per_iter: Vec<IterOut> = if n_per == 0 {
+        Vec::new()
+    } else if n_threads <= 1 || n_outer <= 1 {
+        ind_array
+            .chunks_mut(n_per)
+            .enumerate()
+            .map(|(isj, slot)| compute_one(isj as u32, slot))
+            .collect()
     } else {
-        use rayon::iter::IntoParallelIterator;
+        use rayon::iter::IndexedParallelIterator;
         use rayon::iter::ParallelIterator;
+        use rayon::slice::ParallelSliceMut;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n_threads)
             .build()
             .map_err(|e| e.to_string())?;
-        pool.install(|| (0..n_outer).into_par_iter().map(&compute_one).collect())
+        pool.install(|| {
+            ind_array
+                .par_chunks_mut(n_per)
+                .enumerate()
+                .map(|(isj, slot)| compute_one(isj as u32, slot))
+                .collect()
+        })
     };
 
-    let total_entries: usize = per_iter.iter().map(|r| r.2.len()).sum();
-    ind_array.reserve(total_entries);
-    for (inc, write, entries) in per_iter.into_iter() {
+    ind_array.retain(|e| e[1] != SKIPPED);
+    for (inc, write) in per_iter.into_iter() {
         sj_new += inc;
         if let Some((sjdb_ind, isj1)) = write {
             old_sj_ind[sjdb_ind] = isj1;
         }
-        ind_array.extend(entries);
     }
     sj_new /= 2;
     result.sj_new = sj_new;
@@ -140,7 +159,15 @@ pub fn sjdbbuildindex_l16_sjdbbuildindex(
         map_gen.sjdb_n as u64 - sj_new
     ));
 
-    ind_array.sort_by(|a, b| {
+    // funCompareUintAndSuffixes orders by (SA index, suffix up to the spacer,
+    // position): a total order in which distinct entries (distinct positions)
+    // never compare equal, so the sorted permutation is unique and an unstable
+    // in-place sort (C++ qsort) gives the same order as a stable one. Self
+    // comparison is mapped to Equal (C++ returns -1 there).
+    ind_array.sort_unstable_by(|a, b| {
+        if a[1] == b[1] {
+            return std::cmp::Ordering::Equal;
+        }
         let cmp = funcompareuintandsuffixes_l6_funcompareuintandsuffixes(a, b, gsj);
         cmp.cmp(&0)
     });
