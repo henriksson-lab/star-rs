@@ -4,6 +4,15 @@
 
 use crate::*;
 
+/// `m`, or `linuxProcMemory()` now when `m` is empty (a5-3).
+pub fn linux_proc_memory_or_now(m: &str) -> String {
+    if m.is_empty() {
+        systemfunctions_l6_linuxprocmemory()
+    } else {
+        m.to_string()
+    }
+}
+
 #[doc = "Original `linuxProcMemory` at STAR/source/systemFunctions.cpp:6. Args: "]
 pub fn systemfunctions_l6_linuxprocmemory() -> String {
     let input = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

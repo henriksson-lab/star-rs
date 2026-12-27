@@ -580,3 +580,35 @@ fn record_stream_memory_and_file_modes() {
     bad.push_str("1\n");
     assert!(bad.finish().is_err());
 }
+
+// r3perf a5-2: the Transcript3p EM lines are part of the stdout timeline, before
+// "finished Solo counting" (C++ prints them to cout while counting)
+#[test]
+fn a5_2_transcript3p_em_lines_come_before_finished_solo_counting() {
+    let fx = fixture();
+    let out = fx.dir.join("t3p_stdout");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = |p: &str| fx.dir.join(p).to_str().unwrap().to_string();
+    let a = vec![
+        "--genomeDir".to_string(), d("gen"),
+        "--readFilesIn".to_string(), d("R2.fq"), d("R1.fq"),
+        "--soloType".to_string(), "CB_UMI_Simple".to_string(),
+        "--soloCBwhitelist".to_string(), d("wl.txt"),
+        "--soloUMIlen".to_string(), "12".to_string(),
+        "--outSAMtype".to_string(), "None".to_string(),
+        "--outFileNamePrefix".to_string(), format!("{}/", out.to_str().unwrap()),
+        "--soloFeatures".to_string(), "Gene".to_string(), "Transcript3p".to_string(),
+        "--soloClusterCBfile".to_string(), d("clusters.txt"),
+    ];
+    let r = run_cli(&args(&a.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    let so = &r.log_stdout;
+    let started = so.find("..... started Solo counting").expect(so);
+    let finished = so.find("..... finished Solo counting").expect(so);
+    let between = &so[started..finished];
+    let between = &between[between.find('\n').unwrap() + 1..];
+    let em_lines: Vec<&str> = between.lines().collect();
+    // the last line before "finished" is only the timestamp prefix of that line
+    assert!(em_lines.len() > 1, "{so}");
+    assert!(!so[finished..].lines().skip(1).any(|l| !l.contains(" ..... ")), "{so}");
+}

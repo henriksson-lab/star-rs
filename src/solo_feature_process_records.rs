@@ -229,7 +229,7 @@ where
 
     result.log_main.push_str(&format!(
         "{} ... Solo: writing raw matrix\n",
-        time_writing_raw_matrix
+        crate::time_functions::time_month_day_time_or_now(time_writing_raw_matrix)
     ));
     let raw = solofeature_outputresults_l12_solofeature_outputresults(
         solo_feature,
@@ -245,7 +245,7 @@ where
 
     result.log_main.push_str(&format!(
         "{} ... Solo: cell filtering\n",
-        time_cell_filtering
+        crate::time_functions::time_month_day_time_or_now(time_cell_filtering)
     ));
     let cell_filtering = solofeature_cellfiltering_l5_solofeature_cellfiltering(
         solo_feature,
@@ -281,6 +281,8 @@ where
 
     solofeature_l29_solofeature_clearlarge(solo_feature);
     result.log_main.push_str("RAM after completing solo:\n");
-    result.log_main.push_str(linux_proc_memory);
+    result
+        .log_main
+        .push_str(&crate::system_functions::linux_proc_memory_or_now(linux_proc_memory));
     Ok(result)
 }

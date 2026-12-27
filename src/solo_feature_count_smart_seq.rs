@@ -26,7 +26,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
         p.run_thread_n,
         &p.out_file_tmp,
     )?;
-    log_main.push_str(time_finished_redistribution);
+    log_main.push_str(&crate::time_functions::time_month_day_time_or_now(time_finished_redistribution));
     log_main.push_str(" ... Finished redistribution of reads from Solo read files\n");
 
     solo_feature
@@ -128,7 +128,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
         }
     }
 
-    log_main.push_str(time_finished_collapsing);
+    log_main.push_str(&crate::time_functions::time_month_day_time_or_now(time_finished_collapsing));
     log_main.push_str(" ... Finished reading / collapsing\n");
 
     solo_feature
@@ -196,7 +196,7 @@ pub fn solofeature_countsmartseq_l9_solofeature_countsmartseq(
             read_feat_sum.stats.v[SOLO_READ_FEATURE_STAT_YES_WL_MATCH];
     }
 
-    log_main.push_str(time_finished_counting);
+    log_main.push_str(&crate::time_functions::time_month_day_time_or_now(time_finished_counting));
     log_main.push_str(" ... Finished SmartSeq counting\n");
     Ok(log_main)
 }

@@ -13,6 +13,16 @@ pub fn timefunctions_l4_timemonthdaytime() -> String {
     format_local_time_month_day_time(now)
 }
 
+/// `t`, or the current time when `t` is empty: callers that log later
+/// (Solo) take the time at the moment they write the line (a5-3).
+pub fn time_month_day_time_or_now(t: &str) -> String {
+    if t.is_empty() {
+        timefunctions_l4_timemonthdaytime()
+    } else {
+        t.to_string()
+    }
+}
+
 #[doc = "Original `timeMonthDayTime` at STAR/source/TimeFunctions.cpp:14. Args: rawTime: time_t"]
 pub fn timefunctions_l14_timemonthdaytime(raw_time: libc::time_t) -> String {
     format_local_time_month_day_time(raw_time)

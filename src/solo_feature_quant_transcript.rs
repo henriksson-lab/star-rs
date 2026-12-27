@@ -196,7 +196,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     }
     result.log_main.push_str(&format!(
         "{} ... Transcript3p counting: finished input\n",
-        time_finished_input
+        crate::time_functions::time_month_day_time_or_now(time_finished_input)
     ));
 
     let mut cluster_expression = std::collections::BTreeMap::<u32, Vec<f64>>::new();
@@ -237,7 +237,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         }
         result.log_main.push_str(&format!(
             "{} ... Transcript3p counting: cluster {} nUMItot={} nUMI0={} nUMI1={}\n",
-            time_finished_input, cluster, n_umi_tot, n_umi0, n_umi1
+            crate::time_functions::time_month_day_time_or_now(time_finished_input), cluster, n_umi_tot, n_umi0, n_umi1
         ));
 
         let mut th_old_new = [tr_initial, vec![0.0_f64; trans.n_tr as usize]];
@@ -324,7 +324,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
         cluster_expression.insert(cluster, th_out);
         result.log_main.push_str(&format!(
             "{} ... Transcript3p counting: finished cluster{}\n",
-            time_finished_cluster_prefix, cluster
+            crate::time_functions::time_month_day_time_or_now(time_finished_cluster_prefix), cluster
         ));
     }
 
@@ -379,7 +379,7 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     );
     result.log_main.push_str(&format!(
         "{} ... Transcript3p counting: finished transcript quantification\n",
-        time_finished_quantification
+        crate::time_functions::time_month_day_time_or_now(time_finished_quantification)
     ));
     result.cluster_expression = cluster_expression;
     Ok(result)

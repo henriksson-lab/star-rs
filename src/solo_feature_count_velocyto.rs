@@ -157,7 +157,7 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
     writeln!(
         log_main,
         "{} ... Velocyto counting: finished input",
-        time_finished_input
+        crate::time_functions::time_month_day_time_or_now(time_finished_input)
     )
     .unwrap();
 
@@ -273,13 +273,13 @@ pub fn solofeature_countvelocyto_l12_solofeature_countvelocyto(
     writeln!(
         log_main,
         "{} ... Velocyto counting: finished collapsing UMIs",
-        time_finished_collapsing
+        crate::time_functions::time_month_day_time_or_now(time_finished_collapsing)
     )
     .unwrap();
     write!(
         log_main,
         "RAM for solo feature Velocyto\n{}",
-        linux_proc_memory
+        crate::system_functions::linux_proc_memory_or_now(linux_proc_memory)
     )
     .unwrap();
     Ok(log_main)

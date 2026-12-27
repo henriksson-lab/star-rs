@@ -813,9 +813,9 @@ pub fn star_main_into(
         let current_dir = std::env::current_dir()
             .map(|dir| dir.to_string_lossy().into_owned())
             .unwrap_or_else(|_| ".".to_string());
+        let quant_stdout = std::cell::RefCell::new(String::new());
         let time_counting_start = timefunctions_l4_timemonthdaytime();
-        let time_now = timefunctions_l4_timemonthdaytime();
-        let linux_proc_memory = systemfunctions_l6_linuxprocmemory();
+        // a5-3: empty times / memory = taken when each line is written
         let solo_process = solo_l48_solo_processandoutput(
             &mut solo_main,
             &mut p,
@@ -826,13 +826,13 @@ pub fn star_main_into(
             &[],
             &time_counting_start,
             "",
-            &time_now,
-            &time_now,
-            &time_now,
-            &time_now,
-            &time_now,
-            &time_now,
-            &linux_proc_memory,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
             |_, solo_feature, count_p, count_p_solo| {
                 let raw_time_solo = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -869,16 +869,16 @@ pub fn star_main_into(
                 } else {
                     String::new()
                 };
-                let time_quant = timefunctions_l4_timemonthdaytime();
+                // a5-3: empty = time taken as each line is written
                 let quant = solofeature_quanttranscript_l12_solofeature_quanttranscript(
                     solo_feature,
                     quant_p_solo,
                     &transcriptome_main,
                     quant_p.run_thread_n,
                     &quant_cluster_contents,
-                    &time_quant,
-                    &time_quant,
-                    &time_quant,
+                    "",
+                    "",
+                    "",
                 )?;
                 // a5-1: C++ writes transcriptEndDistanceDistribution.txt, matrix.mtx and
                 // features.tsv, and prints the EM iterations to cout
@@ -889,16 +889,23 @@ pub fn star_main_into(
                         crate::solo_common::solo_output_error_id(path),
                     )?;
                 }
-                if !quant.stdout.is_empty() {
-                    use std::io::Write as _;
-                    let mut stdout = std::io::stdout().lock();
-                    let _ = stdout.write_all(quant.stdout.as_bytes());
-                    let _ = stdout.flush();
-                }
+                // a5-2: the EM iteration lines belong to the stdout timeline,
+                // between "started" and "finished Solo counting"
+                quant_stdout.borrow_mut().push_str(&quant.stdout);
                 Ok(quant.log_main)
             },
         )?;
-        result.log_stdout.push_str(&solo_process.log_stdout);
+        let quant_stdout = quant_stdout.into_inner();
+        let mut solo_stdout = solo_process.log_stdout.clone();
+        if !quant_stdout.is_empty() {
+            let marker = " ..... finished Solo counting\n";
+            let at = solo_stdout
+                .find(marker)
+                .map(|pos| solo_stdout[..pos].rfind('\n').map(|nl| nl + 1).unwrap_or(0))
+                .unwrap_or(solo_stdout.len());
+            solo_stdout.insert_str(at, &quant_stdout);
+        }
+        result.log_stdout.push_str(&solo_stdout);
         result.log_main.push_str(&solo_process.log_main);
         result.solo_process_and_output = Some(solo_process);
     }
