@@ -710,3 +710,27 @@ Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisi
 - a4-3: `solo_l23_solo_solo` checks `--runMode soloCellFiltering` before copying p.p_solo, and returns a default result otherwise (the result kept in star.rs / direct.rs for the whole run no longer holds a whitelist copy); in soloCellFiltering mode the second clone is a move. No change in star.rs / direct.rs was needed.
 - a4-5: CB_samTagOut's early return in processAndOutput moves the whitelist back into p.p_solo (result.parameters.p_solo has the whitelist after the run, as for other solo types).
 - a5-1: "Velocyto counting: allocated arrays" takes the time when the line is written (processRecords passes "" instead of its start time).
+
+## Round 5 stream
+
+### R5-D1. C-locale whitespace everywhere upstream uses `>>` (a3-1)
+- Context: `str::split_whitespace` / `char::is_whitespace` split on Unicode whitespace (U+00A0, U+2009, U+3000, U+0085...), C++ `>>` / `isspace` in the "C" locale only on space, \t, \n, \v, \f, \r. A NBSP in gene_name shifted ReadsPerGene gene IDs; U+2009 in transcript_id made TranscriptomeSAM exit 102.
+- Choice: `io_utils::{is_c_space, is_c_space_byte, CWhitespace::split_c_whitespace}`; every `split_whitespace()` in src/ was replaced (transcriptome tables, sjdb files, GTF, chain, genome/sjdbInfo/genomeParameters loaders, solo readers/whitelists, variation, sam_headers, parameter values). gtf.rs attribute field: the 8 leading fields are skipped as `>>` tokens and the rest of the line is the attribute field (was `splitn(9, char::is_whitespace)`, which also mis-split on repeated separators). geneInfo.tab is read per line as Transcriptome.cpp:24-29 (missing fields stay empty instead of an error).
+- Revisit: if a non-C locale behaviour is ever wanted (upstream never calls setlocale).
+
+### R5-D2. Lossy chromosome-name collisions are fatal (a3-3)
+- Context: CORE-D9 converts names lossily; `a\xe9` and `a\xe8` both became `a\u{FFFD}` and lookups silently used different chromosomes.
+- Choice: `genome::check_lossy_chr_name_collisions` after the FASTA scan (genomeGenerate), and after reading chrName.txt (genome load, Genome::chrInfoLoad): duplicate names that contain U+FFFD -> exit 104 "EXITING because of FATAL INPUT ERROR: chromosome name ... identical to another chromosome name after the invalid bytes are replaced with U+FFFD". Exact duplicate valid names are left as upstream. chrInfoLoad now splits chrName.txt on '\n' only (getline; was `.lines()`, which dropped '\r').
+- Revisit: keep names as bytes end to end (larger change across Genome/sjdb/GTF/SAM header).
+
+### R5-D3. Duplicate --soloFeatures entries rejected (a4-2)
+- Upstream accepts duplicates and writes broken output for the copies (see R5-U1). star-rs: exit 102 "EXITING because of fatal PARAMETERS error: --soloFeatures contains duplicate feature X in: ...".
+
+### R5-D4. Direct API (a5-1, a5-2, a5-3)
+- `DirectStarContext::finish_mapped_chunks`: `result.genome = None` (new accessors `DirectStarContext::genome()` / `parameters()`), `result.parameters` is a copy without the CB whitelist made once in `new`; the transcriptome clone shares its tables. No per-result genome copy.
+- Tmp dir: the guard removes the created tmp dir only with `--outTmpKeep None` (STAR.cpp:297). The default `<prefix>_STARtmp/` is still cleared at start, as the CLI and upstream do (P3): several direct runs alive at once in one process need distinct `--outFileNamePrefix` or `--outTmpDir`, exactly like several STAR processes.
+- `DirectStarRun::new` refuses every `--runMode` other than alignReads with a parameter error (soloCellFiltering, genomeGenerate, ... exit before mapping upstream), and loads the transcriptome after junction insertion when `quant_yes` (--quantMode, solo Gene*), as star.rs does.
+
+### R5-D5. Empty Aligned.out.sam after fatal errors (ROUND5_NOTES, R4CORE-D7)
+- cli.rs creates an empty `<prefix>Aligned.out.sam` (create_new, never truncates) when an alignReads run with `--outSAMtype SAM` and `--outStd Log` fails at the read-file check, genome load, or later in star_main (Parameters.cpp:672 opens it during parameter parsing). Verified against the upstream binary for a missing read file (exit 102) and a missing genome (exit 105). Upstream's header-only file after a pass-1 failure (twopbad) is approximated by an empty file.
+- Not done: "Thread #0 end of input stream" when the same chunk-fill hits the read error; star-rs raises the error inside the fill, upstream only at mapping after the fill finished, so emulating it would require continuing the fill past the error. Log.out only.
