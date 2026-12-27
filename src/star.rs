@@ -441,16 +441,21 @@ pub fn star_main_into(
     // mapping step (sjdbInsert.pass1), not for 2-pass alone (a6-3)
     if p.sjdb_insert_pass1 {
         let genome_main1 = genome_sjdb_insert_snapshot(&genome_main);
-        let sjdb = sjdbinsertjunctions_l11_sjdbinsertjunctions(
+        let mut sjdb = crate::parameters_chimeric::SjdbInsertJunctionsResult::default();
+        // the partial log is kept on error (upstream streams it)
+        let inserted = crate::sjdb_insert_junctions::sjdbinsertjunctions_into(
             &mut p,
             &mut genome_main,
             &genome_main1,
             &mut sjdb_loci,
-        )?;
+            &mut sjdb,
+        );
+        drop(genome_main1);
         result.log_main.push_str(&sjdb.log_main);
         result
             .log_stdout
             .push_str(&sjdb_insert_stdout_lines(&sjdb));
+        inserted?;
         result.sjdb_insert = Some(sjdb);
     }
 
@@ -458,17 +463,21 @@ pub fn star_main_into(
         .log_progress
         .push_str(&stats_l62_stats_progressreportheader());
 
-    let two_pass = twopassrunpass1_l9_twopassrunpass1(
+    let mut two_pass = crate::parameters_chimeric::TwoPassRunPass1Result::default();
+    // the pass-1 logs are kept on error (upstream streams them)
+    let pass1 = crate::two_pass_run_pass1::twopassrunpass1_into(
         &mut p,
         &mut genome_main,
         transcriptome_main_in.as_ref(),
         &mut sjdb_loci,
         pass1_chunks_in,
         existing_read_files,
-    )?;
+        &mut two_pass,
+    );
     result.log_progress.push_str(&two_pass.log_progress);
     result.log_stdout.push_str(&two_pass.log_stdout);
     result.log_main.push_str(&two_pass.log_main);
+    pass1?;
     if two_pass.sjdb_insert.is_some() || !two_pass.log_progress.is_empty() {
         result.two_pass = Some(two_pass);
     }
@@ -536,12 +545,15 @@ pub fn star_main_into(
     } else {
         let mut chunks = Vec::with_capacity(p.run_thread_n.max(0) as usize);
         for ii in 0..p.run_thread_n {
-            chunks.push(readalignchunk_l5_readalignchunk_readalignchunk(
+            let mut chunk = readalignchunk_l5_readalignchunk_readalignchunk(
                 &p,
                 &genome_main,
                 Some(&transcriptome_main),
                 ii,
-            )?);
+            )?;
+            // ReadAlignChunk.cpp:116 chunkFstreamOpen "Opening the file" lines
+            result.log_main.push_str(&std::mem::take(&mut chunk.log_main));
+            chunks.push(chunk);
         }
         chunks
     };
@@ -614,10 +626,11 @@ pub fn star_main_into(
             Some(streams)
         };
         let mut reader_counters = None;
-        let phase_log = mapthreadsspawn_l6_mapthreadsspawn(
+        crate::map_threads_spawn::mapthreadsspawn_into(
             p.run_thread_n,
             &vec![0; p.run_thread_n.max(0) as usize],
             &vec![0; p.run_thread_n.max(0) as usize],
+            &mut result.log_main,
             || {
                 if map_chunks_injected || ra_chunks.is_empty() {
                     return Ok(String::new());
@@ -653,7 +666,6 @@ pub fn star_main_into(
                 result.log_progress.push_str(&std::mem::take(&mut st.log_progress));
             });
         })?;
-        result.log_main.push_str(&phase_log);
         if let Some((i_read_all, read_files_index)) = reader_counters {
             p.i_read_all = i_read_all;
             p.read_files_index = read_files_index;
@@ -680,10 +692,11 @@ pub fn star_main_into(
             }
         }
         let mut stage2_results = Vec::new();
-        let phase_log = mapthreadsspawn_l6_mapthreadsspawn(
+        crate::map_threads_spawn::mapthreadsspawn_into(
             p.run_thread_n,
             &vec![0; p.run_thread_n.max(0) as usize],
             &vec![0; p.run_thread_n.max(0) as usize],
+            &mut result.log_main,
             || {
                 if map_chunks_injected || ra_chunks.is_empty() {
                     return Ok(String::new());
@@ -714,7 +727,6 @@ pub fn star_main_into(
                 result.log_progress.push_str(&std::mem::take(&mut st.log_progress));
             });
         })?;
-        result.log_main.push_str(&phase_log);
         result
             .log_progress
             .push_str(&committer.with_state(|st| std::mem::take(&mut st.log_progress)));

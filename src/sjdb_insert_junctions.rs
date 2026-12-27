@@ -11,9 +11,21 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
     map_gen1: &crate::genome::Genome,
     sjdb_loci: &mut crate::sjdb_class::SjdbClass,
 ) -> Result<crate::parameters_chimeric::SjdbInsertJunctionsResult, String> {
-    use std::io::Write;
-
     let mut result = crate::parameters_chimeric::SjdbInsertJunctionsResult::default();
+    sjdbinsertjunctions_into(p, map_gen, map_gen1, sjdb_loci, &mut result)?;
+    Ok(result)
+}
+
+/// sjdbInsertJunctions filling `result` as it goes: on error, `result.log_main`
+/// holds the Log.out lines upstream has already written (it streams them).
+pub fn sjdbinsertjunctions_into(
+    p: &mut crate::parameters_chimeric::Parameters,
+    map_gen: &mut crate::genome::Genome,
+    map_gen1: &crate::genome::Genome,
+    sjdb_loci: &mut crate::sjdb_class::SjdbClass,
+    result: &mut crate::parameters_chimeric::SjdbInsertJunctionsResult,
+) -> Result<(), String> {
+    use std::io::Write;
 
     if map_gen.sjdb_n > 0 && sjdb_loci.chr.is_empty() {
         let file_name = format!("{}/sjdbList.out.tab", p.p_ge.g_dir);
@@ -61,10 +73,16 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
             .log_main
             .push_str(&sjdbloadfromfiles_l6_sjdbloadfromfiles(p, sjdb_loci)?);
 
-        // The GTF is streamed from the file (GtfSource::File), as bytes.
-        let (mut gtf, gtf_log) =
-            gtf_l7_gtf_gtf(map_gen, p, &p.sjdb_insert_out_dir, None)?;
-        result.log_main.push_str(&gtf_log);
+        // The GTF is streamed from the file (GtfSource::File), as bytes; its
+        // Log.out lines go straight to result.log_main (kept on error).
+        let gtf_path = map_gen.p_ge.sjdb_gtf_file.clone();
+        let mut gtf = crate::gtf::gtf_load(
+            map_gen,
+            p,
+            &p.sjdb_insert_out_dir,
+            crate::gtf::GtfSource::File(&gtf_path),
+            &mut result.log_main,
+        )?;
         let gtf_out = gtf_transcriptgenesj_l23_gtf_transcriptgenesj(
             &mut gtf,
             map_gen,
@@ -231,7 +249,7 @@ pub fn sjdbinsertjunctions_l11_sjdbinsertjunctions(
 
     result.sjdb_prepare = prepare;
     result.sjdb_build_index = build;
-    Ok(result)
+    Ok(())
 }
 
 pub fn genome_sjdb_insert_snapshot(

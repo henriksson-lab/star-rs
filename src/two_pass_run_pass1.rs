@@ -14,12 +14,40 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     existing_read_files: &std::collections::BTreeSet<String>,
 ) -> Result<crate::parameters_chimeric::TwoPassRunPass1Result, String> {
     let mut result = crate::parameters_chimeric::TwoPassRunPass1Result::default();
+    twopassrunpass1_into(
+        p,
+        genome_main,
+        transcriptome_main,
+        sjdb_loci,
+        pass1_chunks_in,
+        existing_read_files,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+/// twoPassRunPass1 filling `result` as it goes: on error, `result.log_main`,
+/// `log_stdout` and `log_progress` hold what upstream has already written to
+/// Log.out, stdout and Log.progress.out (it streams them).
+pub fn twopassrunpass1_into(
+    p: &mut crate::parameters_chimeric::Parameters,
+    genome_main: &mut crate::genome::Genome,
+    transcriptome_main: Option<&crate::transcriptome::Transcriptome>,
+    sjdb_loci: &mut crate::sjdb_class::SjdbClass,
+    pass1_chunks_in: Option<Vec<crate::read_align_chunk::ReadAlignChunk>>,
+    existing_read_files: &std::collections::BTreeSet<String>,
+    result: &mut crate::parameters_chimeric::TwoPassRunPass1Result,
+) -> Result<(), String> {
     if !p.two_pass_yes {
-        return Ok(result);
+        return Ok(());
     }
 
     let genome_main1 = genome_sjdb_insert_snapshot(genome_main);
+    // C++ makes a local copy P1 (freed at the end); the 1st pass has no solo,
+    // so the CB whitelist is not copied (a4-6).
+    let whitelist = p.p_solo.take_whitelist();
     let mut p1 = p.clone();
+    p.p_solo.restore_whitelist(whitelist);
     if p1.out_sam_type.is_empty() {
         p1.out_sam_type.push("None".to_string());
     } else {
@@ -51,7 +79,6 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     p1.p_ge.transform.out_quant = false;
     p1.p_ge.transform.out_sam = false;
     p1.p_ge.transform.out_sj = false;
-    result.pass1_parameters = p1.clone();
 
     let mut stats_all = crate::stats::Stats::default();
     stats_l4_stats_resetn(&mut stats_all);
@@ -79,12 +106,11 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
     } else {
         let mut chunks = Vec::with_capacity(p1.run_thread_n.max(0) as usize);
         for ii in 0..p1.run_thread_n {
-            chunks.push(readalignchunk_l5_readalignchunk_readalignchunk(
-                &p1,
-                genome_main,
-                transcriptome_main,
-                ii,
-            )?);
+            let mut chunk =
+                readalignchunk_l5_readalignchunk_readalignchunk(&p1, genome_main, transcriptome_main, ii)?;
+            // ReadAlignChunk.cpp:116 chunkFstreamOpen "Opening the file" lines
+            result.log_main.push_str(&std::mem::take(&mut chunk.log_main));
+            chunks.push(chunk);
         }
         chunks
     };
@@ -102,12 +128,11 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
         raw_time_start,
     ));
     let mut mapped = false;
-    result
-        .log_main
-        .push_str(&mapthreadsspawn_l6_mapthreadsspawn(
+    crate::map_threads_spawn::mapthreadsspawn_into(
             p1.run_thread_n,
             &vec![0; p1.run_thread_n.max(0) as usize],
             &vec![0; p1.run_thread_n.max(0) as usize],
+            &mut result.log_main,
             || {
                 if mapping_injected || pass1_chunks.is_empty() {
                     return Ok(String::new());
@@ -132,7 +157,15 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
                 mapped = true;
                 Ok(committer.with_state(|st| std::mem::take(&mut st.log_main)))
             },
-        )?);
+        )
+        .inspect_err(|_| {
+            // keep the Log.out / Log.progress.out lines of the pass-1 chunks
+            // committed before the error (upstream streams them)
+            committer.with_state(|st| {
+                result.log_main.push_str(&std::mem::take(&mut st.log_main));
+                result.log_progress.push_str(&std::mem::take(&mut st.log_progress));
+            });
+        })?;
     // Stats::progressReport lines of the 1st pass (ReadAlignChunk_mapChunk.cpp:126)
     let st = committer.take_state();
     stats_all = st.stats_all;
@@ -180,21 +213,29 @@ pub fn twopassrunpass1_l9_twopassrunpass1(
         .map_err(|_| output_file_error(&p.two_pass_pass1sj_file))?;
     result.pass1_sj_file = p.two_pass_pass1sj_file.clone();
 
-    let sjdb_insert =
-        sjdbinsertjunctions_l11_sjdbinsertjunctions(p, genome_main, &genome_main1, sjdb_loci)?;
+    let mut sjdb_insert = crate::parameters_chimeric::SjdbInsertJunctionsResult::default();
+    let inserted = crate::sjdb_insert_junctions::sjdbinsertjunctions_into(
+        p,
+        genome_main,
+        &genome_main1,
+        sjdb_loci,
+        &mut sjdb_insert,
+    );
     result.log_main.push_str(&sjdb_insert.log_main);
     result
         .log_stdout
         .push_str(&crate::star::sjdb_insert_stdout_lines(&sjdb_insert));
+    inserted?;
 
     result.killed_read_command_pids = parameters_closereadsfiles_l5_parameters_closereadsfiles(p);
     result.reopened_reads =
         parameters_openreadsfiles_l5_parameters_openreadsfiles(p, existing_read_files)?;
     result.log_main.push_str(&result.reopened_reads.log_main);
 
+    result.pass1_parameters = p1;
     result.pass1_chunks = std::mem::take(&mut pass1_chunks);
     result.output_sj = output_sj;
     result.sjdb_insert = Some(sjdb_insert);
-    Ok(result)
+    Ok(())
 }
 

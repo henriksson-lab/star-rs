@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::{
-    genome_genomeload_l18_genome_genomeload, genome_l15_genome_genome,
+    genome_l15_genome_genome,
     star_l58_main,
     transcriptome_l7_transcriptome_transcriptome, transcriptome_l156_transcriptome_quantsoutput,
 };
@@ -391,16 +391,20 @@ fn run_cli_impl(
 
     let mut genome_load_stdout = String::new();
     let genome = if align_reads_mode {
-        let (genome, load) = match load_genome_from_parameters_with_result(&mut parameters) {
-            Ok(loaded) => loaded,
+        let mut load = crate::parameters_chimeric::GenomeLoadResult::default();
+        let genome = match load_genome_from_parameters_into(&mut parameters, &mut load) {
+            Ok(genome) => genome,
             Err(err) => {
-                // STAR.cpp:77-79 header, then Genome::genomeLoad's first line
+                // STAR.cpp:77-79 header, then what Genome::genomeLoad has
+                // already written to stdout and Log.out (a3-4)
                 let raw_time = now_raw_time();
-                let stdout = format!(
-                    "{}{} ..... loading genome\n",
-                    stdout_run_header(&parameters.command_line, raw_time),
-                    crate::timefunctions_l14_timemonthdaytime(raw_time)
-                );
+                let load_stdout = if load.log_stdout.is_empty() {
+                    format!("{} ..... loading genome\n", crate::timefunctions_l14_timemonthdaytime(raw_time))
+                } else {
+                    std::mem::take(&mut load.log_stdout)
+                };
+                let stdout = format!("{}{}", stdout_run_header(&parameters.command_line, raw_time), load_stdout);
+                ctx.log_main.push_str(&load.log_main);
                 keep_logs_on_error(ctx, write_files, &out_prefix, &out_std, stdout, None);
                 return Err(err);
             }
@@ -1063,6 +1067,17 @@ fn read_file_with_reserve(path: &Path, reserve: u64) -> std::io::Result<Vec<u8>>
 pub fn load_genome_from_parameters_with_result(
     parameters: &mut Parameters,
 ) -> Result<(crate::Genome, crate::parameters_chimeric::GenomeLoadResult), String> {
+    let mut load = crate::parameters_chimeric::GenomeLoadResult::default();
+    let genome = load_genome_from_parameters_into(parameters, &mut load)?;
+    Ok((genome, load))
+}
+
+/// Load the genome filling `load` as it goes: on error, `load.log_main` and
+/// `load.log_stdout` hold what Genome::genomeLoad has already written.
+pub fn load_genome_from_parameters_into(
+    parameters: &mut Parameters,
+    load: &mut crate::parameters_chimeric::GenomeLoadResult,
+) -> Result<crate::Genome, String> {
     let mut genome = genome_l15_genome_genome(parameters.p_ge.clone());
     let genome_dir = Path::new(&parameters.p_ge.g_dir);
     // Genome_genomeLoad.cpp opens genomeParameters.txt first (a3-6)
@@ -1132,7 +1147,7 @@ pub fn load_genome_from_parameters_with_result(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as libc::time_t)
         .unwrap_or(0);
-    let load = genome_genomeload_l18_genome_genomeload(
+    crate::genome_genome_load::genome_genomeload_into(
         &mut genome,
         parameters,
         genome_parameters.as_deref(),
@@ -1144,6 +1159,7 @@ pub fn load_genome_from_parameters_with_result(
         sa_index,
         sjdb_info.as_deref(),
         raw_time,
+        load,
     )?;
-    Ok((genome, load))
+    Ok(genome)
 }

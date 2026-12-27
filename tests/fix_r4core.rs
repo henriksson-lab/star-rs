@@ -377,3 +377,88 @@ fn transcriptome_clone_shares_tables() {
     assert_eq!(tr.tr_s.len(), 1);
     assert_eq!(d.tr_s.len(), 2);
 }
+
+// ---------------------------------------------------------------------------
+// a2-1 / a6-1 / a3-4: fatal errors in the 2-pass 1st pass, in junction
+// insertion at the mapping step, in genome loading and at N>1 keep the
+// stdout / Log.out / Log.progress.out lines written so far (upstream streams
+// them).
+
+fn run_binary(args: &[&str]) -> Option<(i32, String)> {
+    let bin = option_env!("CARGO_BIN_EXE_star-rs")?;
+    let out = std::process::Command::new(bin).args(args).output().unwrap();
+    Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+#[test]
+fn fatal_errors_keep_streamed_logs() {
+    let gtf = "chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n\
+               chr1\tt\texon\t1601\t1900\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n";
+    let (dir, genome, chrs) = small_genome("fatallogs", Some(gtf));
+    let (_d2, plain, _) = small_genome("fatallogs_plain", None);
+    let mut fq = String::new();
+    for i in 0..300 {
+        let p = (i * 13) % 4800;
+        fq.push_str(&format!("@r{i}\n{}\n+\n{}\n", &chrs[i % 2][p..p + 80], "I".repeat(80)));
+    }
+    fq.push_str("Xbad\nACGT\n+\nIIII\n");
+    std::fs::write(dir.join("bad.fq"), fq).unwrap();
+    let bad = s(&dir.join("bad.fq"));
+    let g = s(&genome);
+    let prefix = |name: &str| {
+        let o = dir.join(name);
+        std::fs::create_dir_all(&o).unwrap();
+        (o.clone(), format!("{}/", s(&o)))
+    };
+
+    // 2-pass, bad read in the 1st pass
+    let (o, pf) = prefix("tp");
+    let Some((code, stdout)) = run_binary(&[
+        "--genomeDir", &g, "--readFilesIn", &bad, "--outFileNamePrefix", &pf, "--twopassMode", "Basic",
+    ]) else {
+        return;
+    };
+    assert_eq!(code, 104);
+    assert!(stdout.contains(" ..... started 1st pass mapping\n"), "{stdout}");
+    let progress = std::fs::read_to_string(o.join("Log.progress.out")).unwrap();
+    assert!(progress.contains("\tStarted 1st pass mapping\n"), "{progress}");
+
+    // missing GTF at the mapping step
+    let (o, pf) = prefix("gtf");
+    let (code, stdout) = run_binary(&[
+        "--genomeDir", &g, "--readFilesIn", &bad, "--outFileNamePrefix", &pf, "--sjdbGTFfile",
+        "/nonexistent/x.gtf",
+    ])
+    .unwrap();
+    assert_eq!(code, 104);
+    assert!(stdout.contains(" ..... processing annotations GTF\n"), "{stdout}");
+    let log = std::fs::read_to_string(o.join("Log.out")).unwrap();
+    assert!(log.contains("Loaded database junctions from the generated genome"), "{log}");
+    assert!(log.contains("FATAL error, could not open file pGe.sjdbGTFfile=/nonexistent/x.gtf"), "{log}");
+
+    // genome-load error after genomeParameters.txt was read
+    let (o, pf) = prefix("ovh");
+    let (code, stdout) = run_binary(&[
+        "--genomeDir", &g, "--readFilesIn", &bad, "--outFileNamePrefix", &pf, "--sjdbOverhang", "30",
+    ])
+    .unwrap();
+    assert_eq!(code, 105);
+    assert!(stdout.contains(" ..... loading genome\n"), "{stdout}");
+    let log = std::fs::read_to_string(o.join("Log.out")).unwrap();
+    assert!(log.contains("Reading genome generation parameters:"), "{log}");
+    assert!(log.contains("present --sjdbOverhang=30 is not equal"), "{log}");
+
+    // N=2 with BySJout: the thread / temp-file lines precede the error
+    let (o, pf) = prefix("n2");
+    let (code, _) = run_binary(&[
+        "--genomeDir", &s(&plain), "--readFilesIn", &bad, "--outFileNamePrefix", &pf, "--runThreadN", "2",
+        "--outFilterType", "BySJout",
+    ])
+    .unwrap();
+    assert_eq!(code, 104);
+    let log = std::fs::read_to_string(o.join("Log.out")).unwrap();
+    let open = log.find("FilterBySJoutFiles.mate1.thread1 ... ok\n").expect(&log);
+    let created = log.find("Created thread # 1\n").expect(&log);
+    let err = log.find("wrong read ID line format").expect(&log);
+    assert!(open < created && created < err, "{log}");
+}
