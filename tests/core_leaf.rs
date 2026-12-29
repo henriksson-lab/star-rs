@@ -505,6 +505,19 @@ fn transcript_state_primitives_match_original_methods() {
 }
 
 #[test]
+fn local_extension_keeps_the_earliest_tie_but_allows_a_better_suffix() {
+    let read = [0; 5];
+    let genome = [0, 0, 1, 0, 0];
+    for (len, expected_len, expected_score) in [(4, 2, 2), (5, 5, 3)] {
+        let mut tr = Transcript::default();
+        assert!(extendalign_l6_extendalign(
+            &read, &genome, 0, 0, 1, 1, len, 0, 0, 3, 1.0, false, &mut tr,
+        ));
+        assert_eq!((tr.extend_l, tr.max_score), (expected_len, expected_score));
+    }
+}
+
+#[test]
 fn extend_align_matches_scoring_boundaries_and_end_to_end_modes() {
     let read = [0u8, 1, 2, 3, 0, MARK_FRAG_SPACER_BASE, 2];
     let genome = [0u8, 1, 3, 3, 0, 2, 5];
@@ -728,6 +741,44 @@ fn stitch_window_aligns_records_single_window_alignment() {
     assert_eq!(w_tr[0].max_score, 4);
     assert_eq!(w_tr[0].i_frag, 0);
     assert_eq!(ra.max_score_mate[0], 4);
+}
+
+#[test]
+fn contained_seed_can_only_be_skipped_if_the_anchor_rule_allows_it() {
+    let genome = Genome {
+        g: vec![0; 64],
+        n_genome: 64,
+        chr_start: vec![0],
+        chr_length: vec![64],
+        ..Default::default()
+    };
+    let p = Parameters {
+        out_filter_intron_motifs: "None".into(),
+        align_transcripts_per_window_nmax: 4,
+        align_soft_clip_at_reference_ends_yes: true,
+        ..Default::default()
+    };
+    for (anchor, expected) in [(0, 1), (2, 0)] {
+        let mut tr = Transcript::default();
+        tr.n_exons = 1;
+        tr.g_start = 10;
+        tr.exons[0] = [0, 10, 4, 0, u64::MAX];
+        tr.n_match = 4;
+        let mut contained = [0; WA_SIZE];
+        contained[WA_G_START] = 10;
+        contained[WA_SJ_A] = u64::MAX;
+        contained[WA_LENGTH] = 2;
+        contained[WA_ANCHOR] = anchor;
+        let mut count = 0;
+        let mut output = vec![Transcript::default()];
+        stitchwindowaligns_l8_stitchwindowaligns(
+            0, 1, 4, &mut [false], 3, 13, tr, 4,
+            &[contained], &[0, 1, 2, 3], &genome, &p, &mut output,
+            &mut count, 0, &[4], &mut vec![i32::MIN],
+        )
+        .unwrap();
+        assert_eq!(count, expected);
+    }
 }
 
 #[test]

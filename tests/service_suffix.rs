@@ -470,6 +470,20 @@ fn suffix_find_mult_range_and_max_mappable_length_expand_exact_match_range() {
     );
     assert_eq!(l, 3);
     assert_eq!(range, [0, 1]);
+
+    // Both endpoints match the two-base prefix. The third suffix then
+    // matches only that prefix when queried on its own for all three bases.
+    for (lo, hi, length, expected) in [(0, 2, 2, 3), (2, 2, 3, 1)] {
+        l = 1;
+        assert_eq!(
+            suffixarrayfuns_l133_maxmappablelength(
+                &genome, [&query, &query], 0, length, lo, hi, true, &mut l, &mut range,
+            ),
+            expected
+        );
+        assert_eq!(l, 2);
+        assert_eq!(range, [lo, hi]);
+    }
 }
 
 #[test]

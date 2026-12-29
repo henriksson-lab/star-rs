@@ -121,55 +121,54 @@ The preparation script uses original STAR to select real reads whose alignments
 contain splice-junction CIGARs, and the test requires at least one splice event
 unless `STAR_RS_REAL_MIN_SPLICES=0` is set.
 
-## Benchmarking
+## Benchmarking splice-aware RNA-seq alignment
 
-Original benchmark baseline: vendored upstream STAR commit `b1edc1208d91` (`2.7.11b`).
+We mapped the first 1,000,000 single-end 45-base reads from the modENCODE
+*Drosophila melanogaster* RNA-seq run [SRR031708](https://www.ebi.ac.uk/ena/browser/view/SRR031708)
+against the full [Ensembl release 113 genome](https://ftp.ensembl.org/pub/release-113/fasta/drosophila_melanogaster/dna/Drosophila_melanogaster.BDGP6.46.dna.toplevel.fa.gz)
+(BDGP6.46). Both programs used the same STAR index without gene annotations
+and inferred splice junctions from the reads.
 
-The included benchmark helpers are smoke checks for translation work, not
-published performance claims. Build the release binary first:
+Both programs reported **725,933 uniquely mapped reads**, 52,154 reads
+mapping to multiple loci and **29,681 splice events** in every trial.
+After excluding SAM headers, all 1,020,503 alignment records were
+byte-identical across the six single-thread runs.
+
+| Threads | Program | Median wall time | Wall time range | Median peak RSS |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | STAR | 138.1 s | 136.5–177.1 s | 1,610.9 MiB |
+| 1 | star-rs | 110.5 s | 101.2–114.9 s | 1,594.7 MiB |
+| 4 | STAR | 42.2 s | 42.0–44.5 s | 2,019.3 MiB |
+| 4 | star-rs | 33.3 s | 27.7–37.8 s | 1,997.7 MiB |
+
+On this workload, star-rs used 20% less wall time with one thread and
+21% less with four threads, based on the medians. Peak memory was within
+2% at both thread counts. Load on the shared host varied during testing.
+
+Wall time includes loading the index, reading uncompressed FASTQ, mapping
+and writing SAM. It excludes downloads and index construction. We ran three
+trials per thread count and varied program order between trials. The four-thread
+trials also included an earlier Rust build, omitted from the table.
+
+We compared vendored STAR 2.7.11b (static Linux binary) with star-rs
+(`4ff3960` plus the mapping optimizations in this revision, Rust 1.98.1,
+release build) on 2026-12-29. The host ran Linux 6.8 x86_64 on an Intel
+Xeon Gold 6138.
+
+### Reproduce the comparison
+
+Run from the repository root on Linux with Python 3.10+ and GNU time installed.
+The preparation script downloads and verifies the inputs and builds the
+shared index in `.tmp/fly`.
 
 ```sh
 cargo build --release --features binary
+python3 tools/prepare_fly_benchmark.py
+python3 -B tools/bench_mapping.py .tmp/fly/index .tmp/fly/reads.fq
 ```
 
-Run the small read-mapping baseline with:
-
-```sh
-tools/perf_baseline.py
-```
-
-The output includes both wall-time and peak RSS comparisons:
-
-```text
-ratio_star_rs_over_original_wall    ...
-ratio_star_rs_over_original_rss     ...
-```
-
-Current smoke result from this fixture, measured on 2026-07-07 with original
-STAR 2.7.11b and `cargo build --release --features binary` on Linux 6.8
-(`x86_64`, Intel Xeon Gold 6138):
-
-| benchmark | original STAR | star-rs | star-rs / original |
-| --- | ---: | ---: | ---: |
-| read mapping wall time, median of 5 | 0.125 s | 0.068 s | 0.537 |
-| read mapping peak RSS | 156,160 KB | 79,360 KB | 0.508 |
-
-The wall-time ratio varied from 0.387 to 0.580 across the five runs, so treat
-the numbers as a regression smoke signal rather than a stable throughput
-benchmark.
-
-Run a genome-generation comparison on a chosen FASTA with:
-
-```sh
-tools/bench_genome_generate.py --fasta path/to/genome.fa
-```
-
-When both binaries finish successfully, it reports:
-
-```text
-ratio_rust_over_cpp_wall    ...
-ratio_rust_over_cpp_rss     ...
-```
+To benchmark index construction separately, run
+`python3 tools/bench_genome_generate.py --fasta .tmp/fly/fly.fa --sa-index-nbases 12 --chr-bin-nbits 16`.
 
 ## Citing
 

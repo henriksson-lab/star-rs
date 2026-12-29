@@ -11272,6 +11272,23 @@ fn read_align_stitch_pieces_records_single_anchor_window() {
     assert_eq!(ra.tr_all[0][0].exons[0][EX_G], 10);
     assert_eq!(ra.tr_all[0][0].exons[0][EX_L], 4);
     assert_eq!(ra.tr_best.max_score, 4);
+
+    // A previous high score in the reused slot must not filter this window.
+    // Keep the mate score high too, so it cannot bypass the window filter.
+    let expected = ra.tr_all[0][0].clone();
+    ra.tr_all[0][0].max_score = 100;
+    ra.tr_all[0][0].n_mm = 12;
+    ra.max_score_mate[0] = 100;
+    readalign_stitchpieces_l12_readalign_stitchpieces(
+        &mut ra,
+        [&reads[0], &reads[1], &reads[2]],
+        4,
+        &genome,
+        &p,
+    )
+    .unwrap();
+    assert_eq!(ra.n_tr, 1);
+    assert_eq!(ra.tr_all[0][0], expected);
 }
 
 #[test]

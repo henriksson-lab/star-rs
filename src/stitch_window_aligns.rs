@@ -12,7 +12,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
     wa_incl: &mut [bool],
     t_r2: u64,
     t_g2: u64,
-    tr_a: crate::transcript::Transcript,
+    mut tr_a: crate::transcript::Transcript,
     l_read: u64,
     wa: &[[u64; WA_SIZE]],
     r: &[u8],
@@ -24,16 +24,81 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
     read_length: &[u64],
     max_score_mate: &mut Vec<i32>,
 ) -> Result<(), String> {
+    stitch_window(
+        i_a,
+        n_a,
+        score,
+        wa_incl,
+        t_r2,
+        t_g2,
+        &mut tr_a,
+        &mut Transcript::default(),
+        l_read,
+        wa,
+        r,
+        map_gen,
+        p,
+        w_tr,
+        n_win_tr,
+        out_filter_mismatch_nmax_total,
+        read_length,
+        max_score_mate,
+    )
+}
+
+// A branch consumes its candidate. Borrow it in place through recursion and
+// share the extension scratch space, which is only used at a leaf.
+pub(crate) fn stitch_window(
+    i_a: u64,
+    n_a: u64,
+    score: i32,
+    wa_incl: &mut [bool],
+    t_r2: u64,
+    t_g2: u64,
+    tr_a: &mut Transcript,
+    tr_step: &mut Transcript,
+    l_read: u64,
+    wa: &[[u64; WA_SIZE]],
+    r: &[u8],
+    map_gen: &crate::genome::Genome,
+    p: &crate::parameters_chimeric::Parameters,
+    w_tr: &mut Vec<crate::transcript::Transcript>,
+    n_win_tr: &mut u64,
+    out_filter_mismatch_nmax_total: u64,
+    read_length: &[u64],
+    max_score_mate: &mut Vec<i32>,
+) -> Result<(), String> {
+    // stitchAlignToTranscript rejects same-mate seeds that cannot extend
+    // both endpoints. Skip them before copying the candidate. Annotated
+    // junctions and mate transitions have their own stitching rules.
+    let mut i_a = i_a;
+    if tr_a.n_exons > 0 && tr_a.n_exons <= MAX_N_EXONS as u64 {
+        let mate = tr_a.exons[tr_a.n_exons as usize - 1][EX_IFRAG];
+        while i_a < n_a {
+            let seed = &wa[i_a as usize];
+            if seed[WA_I_FRAG] != mate || seed[WA_SJ_A] != u64::MAX {
+                break;
+            }
+            let end = |start: u64| start.wrapping_add(seed[WA_LENGTH]).wrapping_sub(1);
+            if end(seed[WA_R_START]) > t_r2 && end(seed[WA_G_START]) > t_g2 {
+                break;
+            }
+            if seed[WA_ANCHOR] == 2 && tr_a.n_anchor == 0 {
+                return Ok(());
+            }
+            wa_incl[i_a as usize] = false;
+            i_a += 1;
+        }
+    }
+
     if i_a >= n_a && t_r2 == 0 {
         return Ok(());
     }
 
     if i_a >= n_a {
-        let mut tr_a = tr_a;
         let mut score = score;
         let mut t_r2 = t_r2;
         let mut t_g2 = t_g2;
-        let mut tr_step = crate::transcript::Transcript::default();
         let v_order = if tr_a.ro_str == 0 { [0, 1] } else { [1, 0] };
 
         for ord in v_order {
@@ -41,11 +106,8 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 0 => {
                     // C++ has no gStart>0 test: at gStart==0 it reads the
                     // genome padding (spacer), which extendAlign handles.
-                    if tr_a.r_start > 0
-                        && t_r2 >= tr_a.r_start
-                        && tr_a.n_exons > 0
-                    {
-                        transcript_l8_transcript_reset(&mut tr_step);
+                    if tr_a.r_start > 0 && t_r2 >= tr_a.r_start && tr_a.n_exons > 0 {
+                        transcript_l8_transcript_reset(tr_step);
                         let imate = tr_a.exons[0][EX_IFRAG] as usize;
                         let ext = p
                             .align_ends_type
@@ -67,9 +129,9 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                             out_filter_mismatch_nmax_total,
                             p.out_filter_mismatch_nover_lmax,
                             ext,
-                            &mut tr_step,
+                            tr_step,
                         ) {
-                            transcript_l28_transcript_add(&mut tr_a, &tr_step);
+                            transcript_l28_transcript_add(tr_a, tr_step);
                             score += tr_step.max_score;
                             tr_a.exons[0][EX_R] = tr_a.r_start - tr_step.extend_l;
                             tr_a.r_start = tr_a.exons[0][EX_R];
@@ -81,7 +143,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 }
                 1 => {
                     if t_r2 < l_read && t_r2 >= tr_a.r_start && tr_a.n_exons > 0 {
-                        transcript_l8_transcript_reset(&mut tr_step);
+                        transcript_l8_transcript_reset(tr_step);
                         let last = tr_a.n_exons as usize - 1;
                         let imate = tr_a.exons[last][EX_IFRAG] as usize;
                         let ext = p
@@ -104,9 +166,9 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                             out_filter_mismatch_nmax_total,
                             p.out_filter_mismatch_nover_lmax,
                             ext,
-                            &mut tr_step,
+                            tr_step,
                         ) {
-                            transcript_l28_transcript_add(&mut tr_a, &tr_step);
+                            transcript_l28_transcript_add(tr_a, tr_step);
                             score += tr_step.max_score;
                             t_r2 += tr_step.extend_l;
                             t_g2 += tr_step.extend_l;
@@ -356,7 +418,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
         } else {
             tr_a.i_frag = -1;
         }
-        score += transcript_variationadjust_l4_transcript_variationadjust(&mut tr_a, map_gen, r);
+        score += transcript_variationadjust_l4_transcript_variationadjust(tr_a, map_gen, r);
         tr_a.max_score = score;
 
         let best_score = w_tr.first().map(|tr| tr.max_score).unwrap_or(i32::MIN);
@@ -379,7 +441,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 .sum();
             let mut i_tr = 0usize;
             while i_tr < *n_win_tr as usize {
-                let n_overlap = blocksoverlap_l3_blocksoverlap(&tr_a, &w_tr[i_tr]);
+                let n_overlap = blocksoverlap_l3_blocksoverlap(tr_a, &w_tr[i_tr]);
                 let u_new = tr_a.mapped_length - n_overlap;
                 let u_old = w_tr[i_tr].mapped_length - n_overlap;
                 if u_new == 0 && score < w_tr[i_tr].max_score {
@@ -408,7 +470,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 }
                 let n_win = *n_win_tr as usize;
                 w_tr[insert_at..=n_win].rotate_right(1);
-                w_tr[insert_at] = tr_a;
+                std::mem::swap(&mut w_tr[insert_at], tr_a);
                 if *n_win_tr < p.align_transcripts_per_window_nmax as u64 {
                     *n_win_tr += 1;
                 }
@@ -419,10 +481,13 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
 
     let skip_allowed = wa[i_a as usize][WA_ANCHOR] != 2 || tr_a.n_anchor > 0;
     let mut d_score = 0_i32;
-    let (mut tr_ai, tr_a_skip) = if skip_allowed {
-        (tr_a.clone(), Some(tr_a))
+    // Only the exclude branch needs the original state preserved.
+    let mut included;
+    let tr_ai = if skip_allowed {
+        included = tr_a.clone();
+        &mut included
     } else {
-        (tr_a, None)
+        &mut *tr_a
     };
     if tr_ai.n_exons > 0 {
         d_score = stitchaligntotranscript_l9_stitchaligntotranscript(
@@ -436,7 +501,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
             p,
             r,
             map_gen,
-            &mut tr_ai,
+            tr_ai,
             out_filter_mismatch_nmax_total,
         );
     } else {
@@ -469,7 +534,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
         if wa[i_a as usize][WA_ANCHOR] > 0 {
             tr_ai.n_anchor += 1;
         }
-        stitchwindowaligns_l8_stitchwindowaligns(
+        stitch_window(
             i_a + 1,
             n_a,
             score + d_score,
@@ -481,6 +546,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
                 .wrapping_add(wa[i_a as usize][WA_LENGTH])
                 .wrapping_sub(1),
             tr_ai,
+            tr_step,
             l_read,
             wa,
             r,
@@ -494,9 +560,9 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
         )?;
     }
 
-    if let Some(tr_a) = tr_a_skip {
+    if skip_allowed {
         wa_incl[i_a as usize] = false;
-        stitchwindowaligns_l8_stitchwindowaligns(
+        stitch_window(
             i_a + 1,
             n_a,
             score,
@@ -504,6 +570,7 @@ pub fn stitchwindowaligns_l8_stitchwindowaligns(
             t_r2,
             t_g2,
             tr_a,
+            tr_step,
             l_read,
             wa,
             r,

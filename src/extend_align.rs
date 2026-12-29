@@ -133,6 +133,7 @@ pub fn extendalign_l6_extendalign(
     let l_safe = l.min(r_safe).min(g_safe);
     let mut r_pos = r_start_usize;
     let mut g_pos = g_start_usize;
+    let mismatch_limit = (p_mm_max * l_prev.wrapping_add(l) as f64).min(n_mm_max as f64);
     for i in 0..l_safe {
         let rb = unsafe { *r.get_unchecked(r_pos) };
         let gb = unsafe { *g.get_unchecked(g_pos) };
@@ -166,11 +167,15 @@ pub fn extendalign_l6_extendalign(
                 tr_a.n_mm = n_mm;
             }
         } else {
-            if (n_mm + n_mm_prev) as f64 >= (p_mm_max * l_prev.wrapping_add(l) as f64).min(n_mm_max as f64) {
+            // Ties never replace the best extension. Even a perfect suffix
+            // can recover at most one point per remaining base.
+            score -= 1;
+            if score + ((l_safe - i - 1) as i32) <= tr_a.max_score
+                || (n_mm + n_mm_prev) as f64 >= mismatch_limit
+            {
                 break;
             }
             n_mm += 1;
-            score -= 1;
         }
         if d_r > 0 {
             r_pos += 1;

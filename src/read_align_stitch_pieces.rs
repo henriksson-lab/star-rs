@@ -331,6 +331,7 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
     let mut i_w1 = 0usize;
     let mut tr_n_total = 0u64;
 
+    let mut tr_step = Transcript::default();
     for i_w in 0..read_align.n_w as usize {
         if read_align.n_wa[i_w] == 0 {
             continue;
@@ -367,8 +368,10 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
         }
 
         let mut w_tr = std::mem::take(&mut read_align.tr_all[i_w1]);
-        w_tr.clear();
-        w_tr.push(crate::transcript::Transcript::default());
+        // Before the first accepted candidate only the initial score is read.
+        // Reuse the slot instead of zeroing a full Transcript for each window.
+        w_tr.resize_with(1, Transcript::default);
+        w_tr[0].max_score = 0;
         let mut n_win_tr = 0u64;
         let read_index = if tr_a.ro_str == 0 { 0 } else { 2 };
         let read_bases: &[u8] = if read_index < r.len() {
@@ -383,14 +386,15 @@ pub fn readalign_stitchpieces_l12_readalign_stitchpieces(
         let out_filter_mismatch_nmax_total = read_align.out_filter_mismatch_nmax_total;
         let read_length = &read_align.read_length;
         let max_score_mate = &mut read_align.max_score_mate;
-        stitchwindowaligns_l8_stitchwindowaligns(
+        stitch_window(
             0,
             read_align.n_wa[i_w],
             0,
             wa_incl,
             0,
             0,
-            tr_a,
+            &mut tr_a,
+            &mut tr_step,
             l_read,
             wa_row,
             read_bases,

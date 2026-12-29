@@ -152,6 +152,11 @@ pub fn suffixarrayfuns_l133_maxmappablelength(
         dir_r,
         &mut comp_res,
     );
+    if i1 == i2 {
+        *l = l1;
+        *ind_start_end = [i1, i2];
+        return 1;
+    }
     let mut l2 = suffixarrayfuns_l10_compareseqtogenome(
         map_gen,
         s,
@@ -164,6 +169,11 @@ pub fn suffixarrayfuns_l133_maxmappablelength(
     );
 
     *l = std::cmp::min(l1, l2);
+    // All suffixes between two exact matches have the same prefix.
+    if *l == n {
+        *ind_start_end = [i1, i2];
+        return i2 - i1 + 1;
+    }
 
     let mut l1a = l1;
     let mut l1b = l1;

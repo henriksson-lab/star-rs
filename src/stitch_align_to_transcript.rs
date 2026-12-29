@@ -4,6 +4,29 @@
 
 use crate::*;
 
+// STAR encodes A, C, G, T as 0..=3. Pack the two donor and two acceptor
+// bases into a byte, keeping ambiguous bases and genome padding noncanonical.
+#[inline]
+fn splice_motif(d1: u8, d2: u8, a1: u8, a2: u8) -> i32 {
+    const fn key(d1: u8, d2: u8, a1: u8, a2: u8) -> usize {
+        ((d1 << 6) | (d2 << 4) | (a1 << 2) | a2) as usize
+    }
+    const MOTIFS: [u8; 256] = {
+        let mut table = [0; 256];
+        table[key(2, 3, 0, 2)] = 1; // GT-AG
+        table[key(1, 3, 0, 1)] = 2; // CT-AC
+        table[key(2, 1, 0, 2)] = 3; // GC-AG
+        table[key(1, 3, 2, 1)] = 4; // CT-GC
+        table[key(0, 3, 0, 1)] = 5; // AT-AC
+        table[key(2, 3, 0, 3)] = 6; // GT-AT
+        table
+    };
+    if (d1 | d2 | a1 | a2) > 3 {
+        return 0;
+    }
+    MOTIFS[key(d1, d2, a1, a2)] as i32
+}
+
 #[doc = "Original `stitchAlignToTranscript` at STAR/source/stitchAlignToTranscript.cpp:9. Args: rAend: uint, gAend: uint, rBstart: uint, gBstart: uint, L: uint, iFragB: uint, sjAB: uint, P: Parameters, R: char, mapGen: Genome, trA: Transcript, outFilterMismatchNmaxTotal: uint"]
 pub fn stitchaligntotranscript_l9_stitchaligntotranscript(
     r_aend: u64,
@@ -193,30 +216,16 @@ pub fn stitchaligntotranscript_l9_stitchaligntotranscript(
                             let d2 = g[d2_i as usize];
                             let a1 = g[a1_i as usize];
                             let a2 = g[a2_i as usize];
-                            if d1 == 2 && d2 == 3 && a1 == 0 && a2 == 2 {
-                                j_can1 = 1;
-                            } else if d1 == 1 && d2 == 3 && a1 == 0 && a2 == 1 {
-                                j_can1 = 2;
-                            } else if d1 == 2 && d2 == 1 && a1 == 0 && a2 == 2 {
-                                j_can1 = 3;
-                                j_pen1 = p.score_gap_gcag;
-                            } else if d1 == 1 && d2 == 3 && a1 == 2 && a2 == 1 {
-                                j_can1 = 4;
-                                j_pen1 = p.score_gap_gcag;
-                            } else if d1 == 0 && d2 == 3 && a1 == 0 && a2 == 1 {
-                                j_can1 = 5;
-                                j_pen1 = p.score_gap_atac;
-                            } else if d1 == 2 && d2 == 3 && a1 == 0 && a2 == 3 {
-                                j_can1 = 6;
-                                j_pen1 = p.score_gap_atac;
-                            } else {
-                                j_can1 = 0;
-                                j_pen1 = p.score_gap_noncan;
-                            }
+                            j_can1 = splice_motif(d1, d2, a1, a2);
                         } else {
                             j_can1 = 0;
-                            j_pen1 = p.score_gap_noncan;
                         }
+                        j_pen1 = match j_can1 {
+                            1 | 2 => 0,
+                            3 | 4 => p.score_gap_gcag,
+                            5 | 6 => p.score_gap_atac,
+                            _ => p.score_gap_noncan,
+                        };
                         score2 += j_pen1;
                     }
 
@@ -531,4 +540,23 @@ pub fn stitchaligntotranscript_l9_stitchaligntotranscript(
     tr_a.exons[last_new][EX_IFRAG] = i_frag_b;
     tr_a.exons[last_new][EX_SJA] = sj_ab;
     score
+}
+
+#[test]
+fn splice_motifs_match_star_including_ambiguous_bases_and_padding() {
+    // All four positions can contain A/C/G/T, N or the genome spacer.
+    for i in 0..6_u16.pow(4) {
+        let [d1, d2, a1, a2] = [216, 36, 6, 1].map(|div| ((i / div) % 6) as u8);
+        let bases = [d1, d2, a1, a2].map(|b| b"ACGTN-"[b as usize]);
+        let expected = match &bases {
+            b"GTAG" => 1,
+            b"CTAC" => 2,
+            b"GCAG" => 3,
+            b"CTGC" => 4,
+            b"ATAC" => 5,
+            b"GTAT" => 6,
+            _ => 0,
+        };
+        assert_eq!(splice_motif(d1, d2, a1, a2), expected, "{bases:?}");
+    }
 }
