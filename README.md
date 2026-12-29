@@ -2,6 +2,7 @@
 
 Rust translation of the STAR RNA-seq aligner 
 
+* 2026-12-29: Optimized splice-aware mapping and added a [benchmark on 1 million Drosophila RNA-seq reads](#benchmarking-splice-aware-rna-seq-alignment).
 * 2026-12-27: Six audit/fix rounds vs STAR 2.7.11b: uint fixed, upstream bugs not replicated ([list](docs/UPSTREAM_BUGS.md)), faster multithreading, memory on par with upstream
 * 2026-08-01: CI added. Fixed tests. More audit pending
 * 2026-05-16: Restructured code, fixed STAR index bug + multithreading
@@ -131,29 +132,30 @@ and inferred splice junctions from the reads.
 
 Both programs reported **725,933 uniquely mapped reads**, 52,154 reads
 mapping to multiple loci and **29,681 splice events** in every trial.
-After excluding SAM headers, all 1,020,503 alignment records were
-byte-identical across the six single-thread runs.
+In a separate single-thread check, all 1,020,503 SAM alignment records
+were byte-identical after excluding headers.
 
-| Threads | Program | Median wall time | Wall time range | Median peak RSS |
+| Threads | Metric | STAR | star-rs | star-rs / STAR |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | STAR | 138.1 s | 136.5–177.1 s | 1,610.9 MiB |
-| 1 | star-rs | 110.5 s | 101.2–114.9 s | 1,594.7 MiB |
-| 4 | STAR | 42.2 s | 42.0–44.5 s | 2,019.3 MiB |
-| 4 | star-rs | 33.3 s | 27.7–37.8 s | 1,997.7 MiB |
+| 1 | Wall time | 103.46 s (101.44–106.94) | 68.61 s (68.12–72.10) | 0.663 |
+| 1 | CPU time | 103.43 s | 68.58 s | 0.663 |
+| 1 | Peak RSS | 1,613.1 MiB | 1,597.6 MiB | 0.990 |
+| 4 | Wall time | 39.41 s (38.61–42.89) | 24.65 s (24.32–25.70) | 0.626 |
+| 4 | CPU time | 104.73 s | 68.38 s | 0.653 |
+| 4 | Peak RSS | 2,020.3 MiB | 1,998.9 MiB | 0.989 |
 
-On this workload, star-rs used 20% less wall time with one thread and
-21% less with four threads, based on the medians. Peak memory was within
-2% at both thread counts. Load on the shared host varied during testing.
+Values are medians of three trials per program and thread count. Parentheses
+show the wall time range. Ratios divide the unrounded star-rs median by
+the STAR median. A ratio of 0.65 means star-rs used 35% less.
 
-Wall time includes loading the index, reading uncompressed FASTQ, mapping
-and writing SAM. It excludes downloads and index construction. We ran three
-trials per thread count and varied program order between trials. The four-thread
-trials also included an earlier Rust build, omitted from the table.
+CPU time sums user and system time across all threads. The measurements
+include loading the index, reading uncompressed FASTQ, mapping and writing
+SAM. They exclude downloads and index construction. We alternated program
+order between trials on a shared host.
 
 We compared vendored STAR 2.7.11b (static Linux binary) with star-rs
-(`4ff3960` plus the mapping optimizations in this revision, Rust 1.98.1,
-release build) on 2026-12-29. The host ran Linux 6.8 x86_64 on an Intel
-Xeon Gold 6138.
+at `f8668b4` (Rust 1.98.1, release build) on 2026-12-29. The host ran
+Linux 6.8 x86_64 on an Intel Xeon Gold 6138.
 
 ### Reproduce the comparison
 

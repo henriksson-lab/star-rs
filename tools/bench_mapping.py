@@ -21,6 +21,9 @@ def measure(binary, index, fastq, threads):
         ], log)
         if result["returncode"] or not result["rss_kb"]:
             raise RuntimeError(f"{binary} failed or missing RSS: {log.read_text()}")
+        if result["user_s"] is None or result["sys_s"] is None:
+            raise RuntimeError(f"Missing CPU time for {binary} in GNU time output")
+        result["cpu_s"] = result["user_s"] + result["sys_s"]
         lines = (Path(work) / "Log.final.out").read_text().splitlines()
         fields = {k.strip(): v.strip() for k, sep, v in
                   (line.partition("|") for line in lines) if sep}
@@ -56,14 +59,23 @@ def main():
                     raise RuntimeError(f"{name} ({threads} threads) differs: {counts}")
                 results[name].append(result)
                 print(f"{label}, trial {trial + 1}, {name}: "
-                      f"{result['elapsed_s']:.3f} s, {result['rss_kb']} KiB", flush=True)
+                      f"{result['elapsed_s']:.3f} s wall, {result['cpu_s']:.2f} s CPU, "
+                      f"{result['rss_kb']} KiB", flush=True)
             binaries.reverse()
+        medians = {}
         for name, runs in results.items():
             times = [r["elapsed_s"] for r in runs]
+            cpu = median(r["cpu_s"] for r in runs)
             rss = median(r["rss_kb"] for r in runs)
-            print(f"{label}, {name} median: {median(times):.3f} s "
-                  f"(range {min(times):.3f}–{max(times):.3f}), {rss / 1024:.1f} MiB",
+            medians[name] = (median(times), cpu, rss)
+            print(f"{label}, {name} median: {median(times):.3f} s wall "
+                  f"(range {min(times):.3f}–{max(times):.3f}), "
+                  f"{cpu:.2f} s CPU, {rss / 1024:.1f} MiB",
                   flush=True)
+        ratios = [f"{metric} {rust / star:.3f}" if star else f"{metric} n/a"
+                  for metric, rust, star in zip(("wall", "CPU", "RSS"),
+                                                medians["star-rs"], medians["STAR"])]
+        print(f"{label}, star-rs / STAR: {', '.join(ratios)}", flush=True)
 
 
 if __name__ == "__main__":
