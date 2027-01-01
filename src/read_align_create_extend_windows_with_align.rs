@@ -101,6 +101,9 @@ pub fn readalign_createextendwindowswithalign_l7_readalign_createextendwindowswi
             read_align.n_w += 1;
             if read_align.n_w >= p.align_windows_per_read_nmax as u64 {
                 read_align.n_w = p.align_windows_per_read_nmax as u64 - 1;
+                // Upstream leaves the bin pointing at the dropped window, whose
+                // contents persist between reads (STAR-B105).
+                read_align.win_bin[strand][a_bin as usize] = UINT_WIN_BIN_MAX;
                 return EXIT_CREATE_EXTEND_WINDOWS_WITH_ALIGN_TOO_MANY_WINDOWS;
             }
         } else {

@@ -11255,6 +11255,8 @@ fn read_align_create_extend_windows_merges_neighbors_and_limits_window_count() {
         EXIT_CREATE_EXTEND_WINDOWS_WITH_ALIGN_TOO_MANY_WINDOWS
     );
     assert_eq!(limited.n_w, 1);
+    // STAR-B105: no bin may point to the window that was dropped.
+    assert_eq!(limited.win_bin[0], [UINT_WIN_BIN_MAX; 8]);
 }
 
 #[test]

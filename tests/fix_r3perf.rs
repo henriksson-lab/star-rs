@@ -779,3 +779,45 @@ fn streamed_fasta_scan_keeps_line_semantics() {
     let err = scan(b"", false, &mut g).unwrap_err();
     assert!(err.contains("could not read from genomeFastaFile"), "{err}");
 }
+
+// ---------------------------------------------------------------------------
+// STAR-B105: when a read reaches alignWindowsPerReadNmax, nothing of it may
+// remain for later reads.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reads_at_the_window_limit_do_not_depend_on_earlier_reads() {
+    let data = test_data("window_limit", 1_500);
+    let reads = String::from_utf8(read(&data.se)).unwrap();
+    let lines: Vec<&str> = reads.lines().collect();
+    let reversed: String = lines
+        .chunks(4)
+        .rev()
+        .map(|record| record.join("\n") + "\n")
+        .collect();
+    let backwards = data.dir.join("backwards.fq");
+    std::fs::write(&backwards, reversed).unwrap();
+
+    let records = |prefix: PathBuf| {
+        let body = sam_body(&prefix.join("Aligned.out.sam"));
+        let mut lines: Vec<String> = body
+            .lines()
+            .filter(|l| !l.starts_with('@'))
+            .map(str::to_string)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let unlimited = records(align(&data, "unlimited", 1, &[&data.se], &[]));
+    for limit in ["2", "3"] {
+        let extra = ["--alignWindowsPerReadNmax", limit];
+        let run = |name: &str, threads, reads: &Path| {
+            records(align(&data, &format!("{name}{limit}"), threads, &[reads], &extra))
+        };
+        let forwards = run("forwards", 1, &data.se);
+        assert_ne!(forwards, unlimited, "the limit is not reached");
+        assert!(forwards == run("backwards", 1, &backwards), "limit {limit}: order");
+        assert!(forwards == run("threads", 3, &data.se), "limit {limit}: threads");
+    }
+    std::fs::remove_dir_all(&data.dir).unwrap();
+}

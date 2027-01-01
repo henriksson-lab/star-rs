@@ -619,10 +619,10 @@ whether to fix these (possibly behind an option) at the cost of SAM parity.
 
 ### R3THR-D2 corrected text (a7-2, a3-7, a1-2)
 Replace the "Effect" item of R3THR-D2 with:
-- Effect: for every N, Aligned.out.sam/bam, SJ.out.tab, Log.final.out counts, ReadsPerGene, sorted BAM, Solo outputs and signal files are byte-identical to N=1. There are three exceptions, all as in upstream:
+- Effect: for every N, Aligned.out.sam/bam, SJ.out.tab, Log.final.out counts, ReadsPerGene, sorted BAM, Solo outputs and signal files are byte-identical to N=1. There are two exceptions, both as in upstream:
   1. Random multimapper order (`--outMultimapperOrder Random`) uses the per-thread RNG.
   2. Aligned.toTranscriptome.out.bam differs across N only in the 0x100 primary flag of reads with more than one transcriptomic alignment. ReadAlign_quantTranscriptome.cpp:69 picks the primary with the per-thread rngMultOrder (seeded runRNGseed*(t+1)). With the flag masked, the files are identical. Making this N-invariant would need per-chunk seeding, which would break N=1 parity with upstream.
-  3. When `--alignWindowsPerReadNmax` is reached, window state leaks across reads (upstream bug R3PERF-U1). Output then depends on which earlier reads the same thread mapped, so on N and chunking. star-rs matches upstream for the same chunk-to-thread assignment.
+  3. (Removed: window state no longer leaks across reads when `--alignWindowsPerReadNmax` is reached. Upstream bug STAR-B105 is fixed here, so reads that reach the limit can differ from upstream.)
 - This is still stricter than upstream: deterministic for a given N, and equal to upstream at N=1.
 
 ## Round 3 — STARsolo CB strings and whitelist memory stream
@@ -650,7 +650,7 @@ Replace the "Effect" item of R3THR-D2 with:
 - Choice: keep star-rs's guards (skip the EM update term when denom1 == 0, skip renormalisation when norm == 0), giving finite values. Reachable only when every transcript of a multi-transcript UMI has thOld == 0, or all transcripts of a cluster have factor/likelihood 0; not constructible with real data per audit a5. NaN cases from -inf log-probabilities already match C++.
 - Revisit: drop the two `!= 0.0` guards in solo_feature_quant_transcript.rs for strict parity.
 
-Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisions contain the corrected R3THR-D2 text (transcriptome BAM 0x100 flag and the alignWindowsPerReadNmax exception).
+Note: R3SOLO-D1 supersedes the CB-string part of R3THR-D5, and the R3PERF decisions contain the corrected R3THR-D2 text (transcriptome BAM 0x100 flag).
 
 ## Round 4 — core / BAM / genome stream
 

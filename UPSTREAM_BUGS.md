@@ -1958,13 +1958,14 @@ With runThreadN>1 the record order of Aligned.out.sam/bam, the sorted-BAM bin bo
 - Evidence: reproduced
 - Location: ReadAlign_createExtendWindowsWithAlign.cpp:65-72, ReadAlign_stitchPieces.cpp:113-115
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: reproduced
+- Port: fixed
 - Old ID: R3PERF-U1 (a1-2)
 
 When a read reaches `--alignWindowsPerReadNmax`, `wB[aBin]=iWin=nW` is recorded before `nW` is capped. Later aligns in that bin go to window slot `alignWindowsPerReadNmax-1`, whose nWA/WA/WALrec/nWAP are never re-initialized, so they persist across reads. Mapping then depends on the earlier reads of the same thread (e.g. `--alignWindowsPerReadNmax 3`: r47 is unmapped after r44-r46 and maps as 7S19M4D74M alone). The comment says "do not record".
 
 **Checked:** binary (audit a1, upstream N=1/N=3 vs star-rs N=1/N=3).
-**star-rs:** Same as upstream: star-rs N=1 is byte-identical to upstream N=1, and N=3 with the same chunking gives upstream's N=3 output. Kept for parity; listed as an exception in the corrected R3THR-D2 text. Minimal fix if parity is traded: reset `win_bin[a_str][a_bin]` before returning TOO_MANY_WINDOWS.
+
+**star-rs:** The bin is reset before TOO_MANY_WINDOWS is returned, so a read no longer depends on earlier reads or on the number of threads (test `reads_at_the_window_limit_do_not_depend_on_earlier_reads`). Only reads that reach the limit (10,000 windows by default) can differ from upstream.
 
 ### STAR-B106: Missing `--inputBAMfile` dereferences a null pointer
 - Type: error-handling
