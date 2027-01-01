@@ -3,7 +3,7 @@
 Rust translation of the STAR RNA-seq aligner 
 
 * 2026-12-29: Optimized splice-aware mapping and added a [benchmark on 1 million Drosophila RNA-seq reads](#benchmarking-splice-aware-rna-seq-alignment).
-* 2026-12-27: Six audit/fix rounds vs STAR 2.7.11b: uint fixed, upstream bugs not replicated ([list](docs/UPSTREAM_BUGS.md)), faster multithreading, memory on par with upstream
+* 2026-12-27: Six audit/fix rounds vs STAR 2.7.11b: uint fixed, upstream bugs not replicated ([list](UPSTREAM_BUGS.md)), faster multithreading, memory on par with upstream
 * 2026-08-01: CI added. Fixed tests. More audit pending
 * 2026-05-16: Restructured code, fixed STAR index bug + multithreading
 * 2026-05-13: Automatically detects gzip files if provided by name (not piped, CLI). Binary is now an optional feature
@@ -70,7 +70,7 @@ some Rust-specific CLI/filesystem glue where that makes use more practical.
   values, overflow), star-rs does the evidently intended thing or exits with a
   clear error instead. A few deterministic upstream logic quirks are kept on
   purpose so that alignments stay identical. See
-  [docs/UPSTREAM_BUGS.md](docs/UPSTREAM_BUGS.md) and
+  [UPSTREAM_BUGS.md](UPSTREAM_BUGS.md), [DEVIATIONS.md](DEVIATIONS.md) and
   [docs/DECISIONS.md](docs/DECISIONS.md).
 - Not supported (they exit with a "not supported in star-rs" error): System V
   shared-memory genomes, genome transformation (`--genomeTransformType`), the
