@@ -271,13 +271,13 @@ The port uses u64 indices (recorded under STAR-B065 (U-B11) and as decision B11)
 - Evidence: read
 - Location: Parameters.cpp:732-735
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: reproduced
+- Port: fixed
 - Old ID: U14
 
 `limitGenomeGenerateRAM=0` writes the error only to Log.out and calls `exit(1)` (no stderr, exit code 1 instead of 102).
 
 **Checked:** source.
-**star-rs:** Replicated (exit 1, message in Log.out only): harmless and documented behaviour.
+**star-rs:** Ordinary parameter error: message on stderr and in Log.out, exit 102.
 
 ### STAR-B015: Two-pass mode writes the input SAM header lines twice
 - Type: logic
@@ -993,15 +993,17 @@ SAM-input attributes written into `char attrOutArray[10000]` without bound: stac
 - Evidence: reproduced
 - Location: Parameters_openReadsFiles.cpp (script)
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: partial
+- Port: fixed
 - Old ID: IO-U14, R2M-U7
 
 Multi-file input without trailing newline: `echo FILE i` output is glued to the last line of the previous file.
 
 **Checked:** source.
-**star-rs:** Newline inserted between files.
+**star-rs:** Newline inserted between files, with and without `--readFilesCommand`. The command is run once per file,
+and star-rs writes the markers itself. STAR runs one script for all files; a command that changes the shell for the
+following files (such as a counter in a variable, or `exit`) therefore acts on its own file only.
 
-**Duplicate.** Also listed as R2M-U7 (found again by another audit stream), at docs: IO-U14: IO-U14 ("missing final newline glued to the FILE marker") is fixed only for the built-in multi-file reader; with `--readFilesCommand` the shell script `echo FILE i` still glues the marker to the last line (same as upstream: "quality string length is not equal..." exit 104). Checked: binary (audit2 a2-10). star-rs: Unchanged (cannot be detected from the shell output); IO-U14 should read "built-in multi-file input only".
+**Duplicate.** Also listed as R2M-U7 (found again by another audit stream), at docs: IO-U14: IO-U14 ("missing final newline glued to the FILE marker") is fixed only for the built-in multi-file reader; with `--readFilesCommand` the shell script `echo FILE i` still glues the marker to the last line (same as upstream: "quality string length is not equal..." exit 104). Checked: binary (audit2 a2-10). star-rs: Fixed here as well, see above.
 
 ### STAR-B054: Integer BAM tags outside 32 bits are truncated silently
 - Type: integer
@@ -1827,13 +1829,14 @@ Cluster-file CB lookup uses lower_bound and checks only `cb1ind < cbWL.size()`: 
 - Evidence: read
 - Location: SoloFeature_quantTranscript.cpp (transcriptEndDistanceDistribution)
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: reproduced
+- Port: fixed
 - Old ID: R2SOLO-U5
 
 Divides by the total unconditionally; with no counted reads output is -nan.
 
 **Checked:** source.
-**star-rs:** Kept (parity): prints -nan like glibc/libc++.
+**star-rs:** The distribution is 0 at every distance if nothing was counted. `matrix.mtx` is as in STAR: it has no
+entries then, as abundances cannot be estimated without a distribution.
 
 ### STAR-B099: Minus-strand transcripts are read before the reverse strand exists
 - Type: memory
@@ -2101,15 +2104,16 @@ Duplicate `--soloFeatures` entries are accepted; all copies read `readFeat[featu
 - Evidence: read
 - Location: SoloFeature.cpp:25
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: reproduced
+- Port: fixed
 - Old ID: R5-U2
 
 VelocytoSimple sets uint32 `featuresNumber = -1`, so matrix.mtx headers print 4294967295.
 
 **Checked:** source.
-**star-rs:** Header prints 4294967295 like upstream (not a memory bug, kept for parity); features.tsv empty.
+**star-rs:** Header has the number of genes, as for Gene and Velocyto, which is the number of lines in features.tsv.
+With VelocytoSimple as the only feature no genes are loaded: features.tsv is empty and the header says 0 (see STAR-B114).
 
-Split from R5-U2, which also covered `Trans.nGe`. Header prints 4294967295 like upstream (not a memory bug, kept for parity).
+Split from R5-U2, which also covered `Trans.nGe`.
 
 ### STAR-B114: Gene count is uninitialized with VelocytoSimple as the only feature
 - Type: uninitialized
@@ -2127,9 +2131,9 @@ Split from R5-U2, which also covered `Trans.nGe`. Header prints 4294967295 like 
 With VelocytoSimple as the only feature, `Trans.nGe` is uninitialized when features.tsv is written.
 
 **Checked:** source.
-**star-rs:** Header prints 4294967295 like upstream (not a memory bug, kept for parity); features.tsv empty.
+**star-rs:** No genes are loaded: features.tsv is empty, and the matrix header says 0 features.
 
-Split from R5-U2. In star-rs features.tsv is empty.
+Split from R5-U2.
 
 ### STAR-B115: A five-field GTF line silently ends lift-over output
 - Type: error-handling
@@ -2197,10 +2201,11 @@ Also recorded as decision SOLO-D7 in docs/DECISIONS.md.
 - Evidence: read
 - Location: Parameters_openReadsFiles.cpp:52,70, Parameters::openReadsFiles
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2027-01-01); reported: unknown
-- Port: partial
+- Port: fixed
 
 With `--readFilesCommand`, each name from `--readFilesIn` is put without quotes into an `ls -lL` command run by `system`, and in double quotes into a shell script. The shell interprets special characters in both, so a name with spaces fails to be listed, and a name chosen by someone else could contain commands. The risk is greatest where file names come from users, such as a web service. Found by reading; not tested.
 
-**star-rs:** runs no `ls`, but still puts the name in double quotes into the script, where the shell expands `$` and backquotes.
+**star-rs:** runs no `ls`, and passes the name to the shell as an argument (`"$1"`), so that the command gets it literally.
+The command itself is still shell code, as documented. Log.out shows the script as STAR writes it.
 
 **Fix:** open the file without a shell, or pass the name as an argument to the script.

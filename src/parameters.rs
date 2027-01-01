@@ -844,9 +844,9 @@ fn parameters_inputparameters_body(
     parametersgenome_l5_parametersgenome_initialize(&mut p.p_ge)?;
 
     if p.limit_genome_generate_ram == 0 {
-        // C++ writes this only to Log.out and calls exit(1)
-        return Err(crate::error_warning::fatal_error_log_only(
-            1,
+        // C++ writes this only to Log.out and calls exit(1) (STAR-B014)
+        return Err(crate::error_warning::fatal_error(
+            crate::error_warning::EXIT_CODE_PARAMETER,
             "EXITING because of FATAL PARAMETER ERROR: limitGenomeGenerateRAM=0\nSOLUTION: please specify a >0 value for limitGenomeGenerateRAM\n",
         ));
     } else if p.limit_genome_generate_ram > 1_000_000_000_000 {

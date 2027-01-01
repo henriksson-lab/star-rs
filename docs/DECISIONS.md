@@ -164,8 +164,9 @@ IDs are prefixed by fix stream (CORE, IO, B=bam, SOLO, params, M=merge).
   - several files per mate, no command (STAR uses `cat`): built-in lazy concatenation with
     `FILE i` markers and per-file gzip detection; a missing final newline is added so the next
     `FILE` marker stays on its own line (STAR would glue it to the last line).
-  - readFilesCommand: `<sysShell or /bin/sh> -c "echo FILE i\n<cmd>   \"file\"\n..."`, stdout piped
-    and streamed; stdin/stderr inherited; exit status ignored (as STAR); the child is killed and
+  - readFilesCommand: `<sysShell or /bin/sh> -c '<cmd>   "$1"' <shell> <file>`, once per file, stdout
+    piped and streamed with the same `FILE i` markers and added newline (STAR-B053); the file name is
+    an argument, so the shell does not interpret it (STAR-B118); stdin/stderr inherited; exit status ignored (as STAR); the child is killed and
     reaped when the stream is dropped (STAR's closeReadsFiles kills too). No FIFO / readsCommand
     file is created in _STARtmp; Log.out gets the script text but not the `ls -lL` listing.
 - All files are checked for openability up front (STAR's `rftry`), with STAR's error text.
@@ -298,7 +299,7 @@ IDs are prefixed by fix stream (CORE, IO, B=bam, SOLO, params, M=merge).
 
 ### P1. Exit codes carried in error strings
 - Context: star-rs propagates fatal errors as `Err(String)` everywhere; C++ exits with 102/104/105/109/... (F14).
-- Choice: `error_warning::fatal_error(code, msg)` prefixes a marker (`\u{1}STAR_EXIT_CODE=<code>\u{1}`) that `cli::report_fatal_error` strips. Unmarked errors are classified by matching the longest upstream `exitWithError` message literal (table generated from STAR/source, 192 entries) contained in the message; unmatched messages default to 102 (EXIT_CODE_PARAMETER, 141 of 190 upstream calls). `fatal_error_log_only` covers `limitGenomeGenerateRAM=0` (C++: message only in Log.out, `exit(1)`).
+- Choice: `error_warning::fatal_error(code, msg)` prefixes a marker (`\u{1}STAR_EXIT_CODE=<code>\u{1}`) that `cli::report_fatal_error` strips. Unmarked errors are classified by matching the longest upstream `exitWithError` message literal (table generated from STAR/source, 192 entries) contained in the message; unmatched messages default to 102 (EXIT_CODE_PARAMETER, 141 of 190 upstream calls). `limitGenomeGenerateRAM=0` is an ordinary parameter error, exit 102 (C++: message only in Log.out, `exit(1)`; STAR-B014).
 - Why: no signature churn across streams; messages copied verbatim from C++ get the right code automatically.
 - Revisit: other streams can wrap their errors with `fatal_error(EXIT_CODE_..., msg)` where the message text differs from C++. A typed error enum would be cleaner long term. Library callers that compare error strings with `==` must strip the marker (`fatal_error_code_and_message`); no existing test does.
 
@@ -473,7 +474,7 @@ whether to fix these (possibly behind an option) at the cost of SAM parity.
 - Rust uses stable sorts where STAR uses qsort with comparators that look only at the first two words (GTF exon loci by (trID,start), junction loci by (start,end), sjdbPrepare). This equals glibc < 2.37 (merge sort, stable) builds; macOS qsort and glibc >= 2.37 (introsort) are not stable, so upstream itself is platform dependent for exact ties (same as U-B13 / B4). No code change.
 
 ### R2M-D7 SAM input header (a2-6, a2-7)
-- `parameters_read_sam_header::parameters_read_input_sam_header` (moved from star.rs): no command and one file -> first file; several files without a command (C++ "cat   ") -> every file of mate 1, opened directly; --readFilesCommand -> `<sysShell> -c "<cmd>   \"file\""` per file, stdout streamed until the first non-@ line, then the command is killed and reaped. No full decompression into memory.
+- `parameters_read_sam_header::parameters_read_input_sam_header` (moved from star.rs): no command and one file -> first file; several files without a command (C++ "cat   ") -> every file of mate 1, opened directly; --readFilesCommand -> `<sysShell> -c '<cmd>   "$1"' <shell> <file>` per file, stdout streamed until the first non-@ line, then the command is killed and reaped. No full decompression into memory.
 
 ### R2M-D8 Read files checked before the genome is loaded (a6-8)
 - cli.rs stats (not opens: opening/closing a FIFO would discard data) every read file before genome loading, with the upstream messages/exit code; "Could not ls" warning on stderr and Log.out. Permission errors are still reported when the streams are opened. Like Parameters.cpp:827, the check runs only for --runMode alignReads without --genomeLoad Remove/LoadAndExit, and a one-line manifest checks the manifest's file (R2M-U3).

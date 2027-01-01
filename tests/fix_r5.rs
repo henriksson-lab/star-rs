@@ -399,7 +399,7 @@ fn duplicate_solo_features_are_refused() {
 }
 
 #[test]
-fn velocyto_simple_matrix_header_prints_uint32_feature_count() {
+fn velocyto_simple_matrix_header_has_the_number_of_genes() {
     let (dir, genome, chrs) = genome_with_gtf("vsimple", Some(gene_gtf("N1", "T2").as_bytes()));
     let (cdna, bc, wl) = solo_inputs(&dir, &chrs);
     let out = dir.join("m");
@@ -426,7 +426,11 @@ fn velocyto_simple_matrix_header_prints_uint32_feature_count() {
     assert_eq!(res.exit_code, 0);
     let mtx = std::fs::read_to_string(out.join("Solo.out/VelocytoSimple/raw/matrix.mtx")).unwrap();
     let header = mtx.lines().find(|l| !l.starts_with('%')).unwrap();
-    assert_eq!(header, "4294967295 4 0", "{mtx}");
+    // upstream prints 4294967295 (STAR-B113)
+    let features =
+        std::fs::read_to_string(out.join("Solo.out/VelocytoSimple/raw/features.tsv")).unwrap();
+    assert!(features.lines().count() > 0);
+    assert_eq!(header, format!("{} 4 0", features.lines().count()), "{mtx}");
     let gene = std::fs::read_to_string(out.join("Solo.out/Gene/raw/matrix.mtx")).unwrap();
     assert!(gene.lines().any(|l| l.starts_with("2 4 ")), "{gene}");
 }

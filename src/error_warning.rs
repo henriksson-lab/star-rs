@@ -90,8 +90,9 @@ pub fn fatal_error(code: i32, message: impl AsRef<str>) -> String {
     )
 }
 
-/// Fatal error that upstream writes only to Log.out (not stderr) before
-/// `exit(code)`, e.g. limitGenomeGenerateRAM=0 (Parameters.cpp:213-216).
+/// Fatal error that is written only to Log.out (not stderr) before
+/// `exit(code)`. No longer used here: upstream does this for
+/// limitGenomeGenerateRAM=0, which is reported normally in star-rs.
 pub fn fatal_error_log_only(code: i32, message: impl AsRef<str>) -> String {
     format!(
         "{}{}{}{}{}",

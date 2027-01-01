@@ -75,6 +75,8 @@ pub fn solofeature_l4_solofeature_solofeature(
         | SOLO_FEATURE_GENE_FULL
         | SOLO_FEATURE_GENE_FULL_EX50P_AS
         | SOLO_FEATURE_GENE_FULL_EXON_OVER_INTRON
+        // C++ leaves VelocytoSimple undefined and prints 4294967295 (STAR-B113)
+        | SOLO_FEATURE_VELOCYTO_SIMPLE
         | SOLO_FEATURE_VELOCYTO => trans_n_ge as i64,
         SOLO_FEATURE_SJ => p.sj_all[0].len() as i64,
         _ => -1,

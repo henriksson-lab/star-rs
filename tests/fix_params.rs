@@ -459,9 +459,10 @@ fn f14_exit_codes_and_error_text() {
     let text = exit_with_error_text("EXITING: x\nSOLUTION: y\n", 0);
     assert!(text.starts_with("\nEXITING: x\nSOLUTION: y\n\n"));
     assert!(text.ends_with(" ...... FATAL ERROR, exiting\n"));
-    // limitGenomeGenerateRAM=0 is exit(1) with the message only in Log.out
+    // limitGenomeGenerateRAM=0 is an ordinary parameter error, also on stderr (STAR-B014;
+    // upstream: exit(1) with the message only in Log.out)
     let (code, msg) = param_error(&["--limitGenomeGenerateRAM", "0"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 102);
     assert!(msg.contains("limitGenomeGenerateRAM=0"));
     let err = run_cli(&[
         s("STAR"),
@@ -471,7 +472,7 @@ fn f14_exit_codes_and_error_text() {
         s("0"),
     ])
     .unwrap_err();
-    assert!(fatal_error_parts(&err).2);
+    assert!(!fatal_error_parts(&err).2);
 }
 
 #[test]

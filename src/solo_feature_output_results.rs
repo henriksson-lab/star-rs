@@ -132,7 +132,6 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
         count_matrix_stream.write_str("%%MatrixMarket matrix coordinate integer general\n%\n")?;
         count_matrix_stream.write_fmt_args(format_args!(
             "{} {} {}\n",
-            // C++ featuresNumber is uint32 (SoloFeature.h:40): -1 prints as 4294967295
             solo_feature.features_number as u32,
             if cell_filter_yes {
                 solo_feature.filtered_cells.n_cells
@@ -271,7 +270,6 @@ pub fn solofeature_outputresults_l12_solofeature_outputresults(
                 count_matrix_stream.write_str("%%MatrixMarket matrix coordinate real general\n%\n")?;
                 count_matrix_stream.write_fmt_args(format_args!(
                     "{} {} {}\n",
-                    // C++ featuresNumber is uint32 (SoloFeature.h:40): -1 prints as 4294967295
                     solo_feature.features_number as u32, p_solo.cb_wl_size, n_cell_gene_entries
                 ))?;
                 count_matrix_stream.write_str(&mat_out_string_stream)?;

@@ -118,6 +118,49 @@ fn multi_file_input_is_streamed_with_file_markers_and_gzip() {
     );
 }
 
+/// STAR-B053: with --readFilesCommand too, a file without a final newline must
+/// not swallow the next FILE marker. STAR-B118: file names reach the command
+/// literally, while the command itself is shell code.
+#[cfg(unix)]
+#[test]
+fn read_files_command_keeps_markers_apart_and_file_names_literal() {
+    let dir = tmp_dir("cmd_names");
+    let names: Vec<String> = ["a.fq", "b $HOME.fq", "c \"q\" 'r' \\ `x`.fq"]
+        .iter()
+        .map(|n| dir.join(n).to_string_lossy().to_string())
+        .collect();
+    std::fs::write(&names[0], b"@a\nAC\n+\nII").unwrap();
+    std::fs::write(&names[1], b"@b\nGT\n+\nII\n").unwrap();
+    std::fs::write(&names[2], b"@c\nTT\n+\nII").unwrap();
+    let mut p = stream_params(vec![names.clone()]);
+    p.read_files_command = vec!["cat".to_string()];
+    let expected =
+        "FILE 0\n@a\nAC\n+\nII\nFILE 1\n@b\nGT\n+\nII\nFILE 2\n@c\nTT\n+\nII\n";
+    for command in ["cat   ", "x=-u; cat $x   "] {
+        p.read_files_command_string = command.to_string();
+        let (mut streams, log) = parameters_open_read_input_streams(&p).unwrap();
+        assert!(log.contains(&format!("echo FILE 0\n{command}   \"{}\"\n", names[0])));
+        assert_eq!(
+            String::from_utf8(read_all(streams.remove(0))).unwrap(),
+            expected
+        );
+    }
+    p.sys_shell = dir.join("no_shell").to_string_lossy().to_string();
+    let err = parameters_open_read_input_streams(&p).err().unwrap();
+    assert!(err.contains("Failed vforking readFilesCommand"), "{err}");
+
+    // the header of SAM input is read with the same command
+    let sam = dir.join("$HOME x.sam").to_string_lossy().to_string();
+    std::fs::write(&sam, b"@HD\tVN:1.4\n@CO\thello\nr\t4\n").unwrap();
+    let mut p = stream_params(vec![vec![sam]]);
+    p.read_files_command = vec!["cat".to_string()];
+    p.read_files_command_string = "cat   ".to_string();
+    assert_eq!(
+        parameters_read_input_sam_header(&p).unwrap(),
+        "@CO\thello\n"
+    );
+}
+
 #[test]
 fn missing_read_file_in_a_list_is_a_clean_error() {
     let dir = tmp_dir("missing");

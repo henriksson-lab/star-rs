@@ -96,8 +96,11 @@ pub fn solofeature_quanttranscript_l12_solofeature_quanttranscript(
     let norm1: f64 = tr_dist_fun.iter().sum();
     let mut dist_file = String::new();
     for ff in &mut tr_dist_fun {
-        // C++ divides unconditionally (0/0 -> -nan when no unique 3' distances were counted)
-        *ff /= norm1;
+        // C++ divides unconditionally and writes -nan if no distances were counted (STAR-B098);
+        // here the distribution is then 0
+        if norm1 != 0.0 {
+            *ff /= norm1;
+        }
         dist_file.push_str(&solo_format_double(*ff));
         dist_file.push('\n');
     }

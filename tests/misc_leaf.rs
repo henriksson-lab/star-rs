@@ -7839,6 +7839,63 @@ fn solo_feature_quant_transcript_builds_cluster_expression_matrix() {
     assert!(result.cluster_expression[&2][1] > 0.0);
 }
 
+/// STAR-B098: upstream writes -nan in the distribution if no distance was counted.
+#[test]
+fn solo_feature_quant_transcript_without_counted_reads_has_a_zero_distribution() {
+    let mut solo_feature = SoloFeature {
+        output_prefix: "/tmp/Transcript3p/".to_string(),
+        read_feat_sum: Some(SoloReadFeature {
+            transcript_dist_count: vec![0; 1105],
+            ..Default::default()
+        }),
+        read_feat_all: vec![SoloReadFeature {
+            stream_reads: crate_stream("0 7 2 0 10 1 10".to_string()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let p_solo = ParametersSolo {
+        cluster_cb_file: "clusters.tsv".to_string(),
+        cb_wl: vec![0, 1],
+        out_file_names: vec![
+            "Solo.out/".to_string(),
+            "features.tsv".to_string(),
+            "barcodes.tsv".to_string(),
+            "matrix.mtx".to_string(),
+        ],
+        ..Default::default()
+    };
+    let trans = Transcriptome {
+        n_tr: 2,
+        n_ge: 2,
+        tr_id: vec!["tr0".to_string(), "tr1".to_string()].into(),
+        tr_len: vec![20, 2000].into(),
+        tr_gene: vec![0, 1].into(),
+        ge_name: vec!["gene0".to_string(), "gene1".to_string()].into(),
+        ..Default::default()
+    };
+    let result = solofeature_quanttranscript_l12_solofeature_quanttranscript(
+        &mut solo_feature,
+        &p_solo,
+        &trans,
+        1,
+        "AAAAAAAAAAAAAAAA 1\n",
+        "t-input",
+        "t-cluster",
+        "t-done",
+    )
+    .unwrap();
+    assert_eq!(
+        result.files["/tmp/Transcript3p/transcriptEndDistanceDistribution.txt"],
+        "0\n".repeat(1000)
+    );
+    // without a distribution no transcript abundance can be estimated, as before
+    assert_eq!(
+        result.files["/tmp/Transcript3p/matrix.mtx"],
+        "%%MatrixMarket matrix coordinate real general\n%\n2 1 0\n"
+    );
+}
+
 #[test]
 fn solo_feature_quant_transcript_returns_without_cluster_file() {
     let mut solo_feature = SoloFeature::default();

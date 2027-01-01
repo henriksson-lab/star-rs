@@ -96,25 +96,18 @@ pub fn parameters_read_input_sam_header(
             })?;
             read_sam_header_lines(&mut reader, &mut extra)?;
         } else {
-            let shell = if p.sys_shell.is_empty() || p.sys_shell == "-" {
-                "/bin/sh"
-            } else {
-                p.sys_shell.as_str()
-            };
-            let command = format!("{}   \"{}\"", p.read_files_command_string, file_name);
-            let mut child = std::process::Command::new(shell)
-                .arg("-c")
-                .arg(&command)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::inherit())
-                .spawn()
-                .map_err(|e| {
-                    format!(
-                        "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {}\n{}\n",
-                        command, e
-                    )
-                })?;
+            let mut child = crate::parameters_open_reads_files::spawn_read_files_command(
+                crate::parameters_open_reads_files::read_files_command_shell(p),
+                &p.read_files_command_string,
+                file_name,
+                std::process::Stdio::null(),
+            )
+            .map_err(|e| {
+                format!(
+                    "EXITING: because of fatal EXECUTION error: failed to execute readFilesCommand {}   \"{}\"\n{}\n",
+                    p.read_files_command_string, file_name, e
+                )
+            })?;
             let stdout = child.stdout.take();
             let mut guard = KillOnDrop { child };
             if let Some(stdout) = stdout {

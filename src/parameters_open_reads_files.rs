@@ -111,14 +111,66 @@ pub fn parameters_openreadsfiles_l5_parameters_openreadsfiles(
 /// before each file (like the `echo FILE i` lines of STAR's readsCommand
 /// script) and the file contents, decompressing gzip files transparently.
 /// Files are opened lazily, one at a time, so memory use is independent of
-/// input size.
+/// input size. With `command` (shell, --readFilesCommand) each file is read
+/// through its own run of the command instead.
 struct MultiFileRead {
     files: Vec<String>,
+    command: Option<(String, String)>,
     next_file: usize,
     current: Option<crate::io_utils::ReadStream>,
     pending: Vec<u8>,
     pending_pos: usize,
     last_byte: u8,
+}
+
+impl MultiFileRead {
+    fn new(files: Vec<String>, command: Option<(String, String)>) -> Self {
+        Self {
+            files,
+            command,
+            next_file: 0,
+            current: None,
+            pending: Vec::new(),
+            pending_pos: 0,
+            last_byte: b'\n',
+        }
+    }
+
+    /// Open the next file (or start the command on it) and queue its marker.
+    fn open_next_file(&mut self) -> std::io::Result<()> {
+        let file_name = &self.files[self.next_file];
+        let stream: crate::io_utils::ReadStream = match &self.command {
+            Some((shell, command)) => {
+                let mut child =
+                    spawn_read_files_command(shell, command, file_name, std::process::Stdio::inherit())
+                        .map_err(|e| {
+                            std::io::Error::new(
+                                e.kind(),
+                                format!(
+                                    "EXITING: because of fatal EXECUTION error: Failed vforking readFilesCommand\n{}: {}\n",
+                                    e.raw_os_error().unwrap_or(0),
+                                    e
+                                ),
+                            )
+                        })?;
+                let stdout = child.stdout.take();
+                Box::new(std::io::BufReader::with_capacity(
+                    1 << 16,
+                    CommandRead { child, stdout },
+                ))
+            }
+            None => crate::io_utils::open_bufread_auto_gzip(file_name)
+                .map_err(|e| std::io::Error::new(e.kind(), read_file_openable_error(file_name)))?,
+        };
+        self.current = Some(stream);
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.pending
+            .extend_from_slice(format!("FILE {}\n", self.next_file).as_bytes());
+        self.last_byte = b'\n';
+        self.next_file += 1;
+        Ok(())
+    }
 }
 
 impl std::io::Read for MultiFileRead {
@@ -151,24 +203,38 @@ impl std::io::Read for MultiFileRead {
             if self.next_file >= self.files.len() {
                 return Ok(0);
             }
-            let file_name = &self.files[self.next_file];
-            self.current = Some(crate::io_utils::open_bufread_auto_gzip(file_name).map_err(|e| {
-                std::io::Error::new(
-                    e.kind(),
-                    format!(
-                        "EXITING: because of fatal INPUT file error: could not open read file: {}\nSOLUTION: check that this file exists and has read permision.\n",
-                        file_name
-                    ),
-                )
-            })?);
-            self.pending.clear();
-            self.pending_pos = 0;
-            self.pending
-                .extend_from_slice(format!("FILE {}\n", self.next_file).as_bytes());
-            self.last_byte = b'\n';
-            self.next_file += 1;
+            self.open_next_file()?;
         }
     }
+}
+
+/// The shell that runs `--readFilesCommand`.
+pub(crate) fn read_files_command_shell(p: &crate::parameters_chimeric::Parameters) -> &str {
+    if p.sys_shell.is_empty() || p.sys_shell == "-" {
+        "/bin/sh"
+    } else {
+        p.sys_shell.as_str()
+    }
+}
+
+/// Run `<command>   <file_name>` in `shell`, with stdout piped. The command is
+/// shell code, as documented. The file name is an argument of the shell, so
+/// that it reaches the command literally, whatever characters it contains.
+pub(crate) fn spawn_read_files_command(
+    shell: &str,
+    command: &str,
+    file_name: &str,
+    stdin: std::process::Stdio,
+) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(shell)
+        .arg("-c")
+        .arg(format!("{command}   \"$1\"\n"))
+        .arg(shell) // $0
+        .arg(file_name) // $1
+        .stdin(stdin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
 }
 
 /// stdout of a `--readFilesCommand` child process. The exit status is not
@@ -211,9 +277,11 @@ fn read_file_openable_error(file_name: &str) -> String {
 ///   process substitution and /dev/stdin work);
 /// - several files per mate without a command: files are streamed one after
 ///   another with `FILE <i>` markers (gzip detected per file);
-/// - `--readFilesCommand`: like STAR, a shell script `echo FILE i; <cmd> "file"`
-///   is run through `--sysShell` (default /bin/sh) and its stdout is streamed.
-///   The command's exit status is ignored, as in STAR.
+/// - `--readFilesCommand`: `<cmd> "file"` is run through `--sysShell` (default
+///   /bin/sh), once per file, and its stdout is streamed with the same
+///   markers. STAR runs one script for all files, with `echo FILE i` between
+///   them; that script is still what Log.out shows. The command's exit status
+///   is ignored, as in STAR.
 ///
 /// Returns the streams and the Log.out text.
 pub fn parameters_open_read_input_streams(
@@ -283,47 +351,20 @@ pub fn parameters_open_read_input_streams(
         }
         log_main.push_str(&format!("\n   readsCommandsFile:\n{}\n", command_file));
 
-        if builtin_cat {
-            // several files per mate, no command: built-in streaming "cat" with
-            // per-file gzip auto-detection
-            streams.push(Box::new(std::io::BufReader::with_capacity(
-                1 << 16,
-                MultiFileRead {
-                    files,
-                    next_file: 0,
-                    current: None,
-                    pending: Vec::new(),
-                    pending_pos: 0,
-                    last_byte: b'\n',
-                },
-            )));
-            continue;
+        // several files per mate without a command: built-in streaming "cat" with
+        // per-file gzip auto-detection
+        let command = (!builtin_cat).then(|| {
+            (
+                read_files_command_shell(p).to_string(),
+                p.read_files_command_string.clone(),
+            )
+        });
+        let mut reader = MultiFileRead::new(files, command);
+        if !builtin_cat && !reader.files.is_empty() {
+            // start the command now, to report a shell that cannot be run
+            reader.open_next_file().map_err(|e| e.to_string())?;
         }
-
-        let shell = if p.sys_shell.is_empty() || p.sys_shell == "-" {
-            "/bin/sh"
-        } else {
-            p.sys_shell.as_str()
-        };
-        let mut child = std::process::Command::new(shell)
-            .arg("-c")
-            .arg(&command_file)
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "EXITING: because of fatal EXECUTION error: Failed vforking readFilesCommand\n{}: {}\n",
-                    e.raw_os_error().unwrap_or(0),
-                    e
-                )
-            })?;
-        let stdout = child.stdout.take();
-        streams.push(Box::new(std::io::BufReader::with_capacity(
-            1 << 16,
-            CommandRead { child, stdout },
-        )));
+        streams.push(Box::new(std::io::BufReader::with_capacity(1 << 16, reader)));
     }
     Ok((streams, log_main))
 }
