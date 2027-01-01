@@ -282,7 +282,8 @@ pub fn readalign_peoverlapmergemap_l136_transcript_peoverlapsetope(
     transcript.l_gap = t.l_gap;
     transcript.n_del = t.n_del;
     transcript.n_ins = t.n_ins;
-    transcript.l_del = t.n_del;
+    // Upstream copies nDel here (STAR-B023).
+    transcript.l_del = t.l_del;
     transcript.l_ins = t.l_ins;
     transcript.n_unique = t.n_unique;
     transcript.n_anchor = t.n_anchor;

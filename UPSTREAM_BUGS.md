@@ -437,13 +437,13 @@ swap(trAll[iW][iTr1],trAll[iW][0]) should use iW1 (F15).
 - Evidence: read
 - Location: ReadAlign_peOverlapMergeMap.cpp:257
 - Upstream: found in b1edc1208d91; latest checked: b1edc1208d91 (2026-12-27); reported: unknown
-- Port: reproduced
+- Port: fixed
 - Old ID: CORE-U8
 
 lDel = t.nDel (F16).
 
-**Checked:** source.
-**star-rs:** Replicated (parity).
+**Checked:** source. Not intended: `lIns` on the next line is copied from `lIns`, and `lDel` is the "total genomic deletion length" (Transcript.h). It is only used for the deletion rate and length in Log.final.out, and for the NM tag of splice graph output; alignments do not depend on it.
+**star-rs:** Copies `lDel` (test `transcript_pe_overlap_se_to_pe_splits_and_copies_metadata`).
 
 ### STAR-B024: Full-length check in the seed search ignores the start of the piece
 - Type: logic

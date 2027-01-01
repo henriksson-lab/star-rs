@@ -5259,7 +5259,8 @@ fn transcript_pe_overlap_se_to_pe_splits_and_copies_metadata() {
     assert_eq!(out.r_length, 40);
     assert_eq!(out.mapped_length, 40);
     assert_eq!(out.r_start, 5);
-    assert_eq!(out.l_del, 6);
+    // STAR-B023: upstream copies n_del.
+    assert_eq!(out.l_del, 66);
     assert_eq!(out.l_ins, 8);
 }
 
