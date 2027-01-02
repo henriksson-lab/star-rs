@@ -2,6 +2,7 @@
 
 Rust translation of the STAR RNA-seq aligner 
 
+* 2027-01-01: Fixed more upstream bugs, some of which change alignments (STAR-B014, B023, B053, B098, B105, B113 and B118 in [UPSTREAM_BUGS.md](UPSTREAM_BUGS.md))
 * 2026-12-29: Optimized splice-aware mapping and added a [benchmark on 1 million Drosophila RNA-seq reads](#benchmarking-splice-aware-rna-seq-alignment).
 * 2026-12-27: Six audit/fix rounds vs STAR 2.7.11b: uint fixed, upstream bugs not replicated ([list](UPSTREAM_BUGS.md)), faster multithreading, memory on par with upstream
 * 2026-08-01: CI added. Fixed tests. More audit pending
@@ -133,7 +134,8 @@ and inferred splice junctions from the reads.
 Both programs reported **725,933 uniquely mapped reads**, 52,154 reads
 mapping to multiple loci and **29,681 splice events** in every trial.
 In a separate single-thread check, all 1,020,503 SAM alignment records
-were byte-identical after excluding headers.
+were byte-identical after excluding headers. This was at `f8668b4`, before the
+bug fixes of 1 January 2027.
 
 | Threads | Metric | STAR | star-rs | star-rs / STAR |
 | ---: | --- | ---: | ---: | ---: |
